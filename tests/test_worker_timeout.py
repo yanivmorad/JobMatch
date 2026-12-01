@@ -100,7 +100,7 @@ async def test_wait_for_does_not_stop_the_thread():
     try:
         with pytest.raises(asyncio.TimeoutError):
             await asyncio.wait_for(asyncio.to_thread(slow), timeout=0.1)
-        assert slow.started.is_set()
+        assert slow.started.wait(1)
         assert not slow.finished.is_set()  # עדיין חי אחרי ה-timeout
     finally:
         await slow.let_it_finish()
@@ -148,7 +148,7 @@ async def test_hiremetech_resolve_timeout_moves_on_and_ignores_the_late_company_
 # --- scraper ---
 
 
-async def test_scrape_timeout_retries_and_ignores_the_late_result(db, short_timeouts):
+async def test_scrape_timeout_retries_and_ignores_the_late_result(db, short_timeouts, monkeypatch):
     url = "https://careers.example.com/jobs/slow-scrape"
     await add_new_job(url)
     await _set(url, status="WAITING_FOR_SCRAPE")
@@ -160,8 +160,10 @@ async def test_scrape_timeout_retries_and_ignores_the_late_result(db, short_time
         assert row["not_before"] is not None and "Timeout" in row["error_log"]
         assert not slow.finished.is_set()
 
-        # הניסיון החוזר מצליח בזמן שה-thread הישן עדיין רץ
+        # הניסיון החוזר מצליח בזמן שה-thread הישן עדיין רץ. timeout רגיל, כדי שמכונה איטית
+        # (CI) לא תכשיל את הקריאה המהירה
         await _set(url, not_before=None)
+        monkeypatch.setattr(worker_manager, "SCRAPE_TIMEOUT_SECONDS", 5)
         fast = _SlowCall({"source": "jina", "full_description": "GOOD DESCRIPTION " * 20})
         fast.release.set()
         assert await worker_manager.scrape_next(_Scraper(fast)) is True
@@ -189,7 +191,7 @@ async def _ai_job(url):
     await add_new_job(url, manual_text="Requirements: SQL. Experience: 2 years.")
 
 
-async def test_ai_timeout_retries_and_ignores_the_late_result(db, short_timeouts):
+async def test_ai_timeout_retries_and_ignores_the_late_result(db, short_timeouts, monkeypatch):
     url = "https://careers.example.com/jobs/slow-ai"
     await _ai_job(url)
     assert (await get_job_by_url(url))["status"] == "WAITING_FOR_AI"
@@ -202,6 +204,7 @@ async def test_ai_timeout_retries_and_ignores_the_late_result(db, short_timeouts
         assert not slow.finished.is_set()
 
         await _set(url, not_before=None)
+        monkeypatch.setattr(worker_manager, "AI_TIMEOUT_SECONDS", 5)  # כמו בסריקה: לא להכשיל ב-CI איטי
         fast = _SlowCall(GOOD_RESULT)
         fast.release.set()
         assert await worker_manager.analyze_next(_pool(_Analyzer(fast))) is True
