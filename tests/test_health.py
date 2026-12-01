@@ -7,6 +7,8 @@ F17: /health פתוח לכולם והחזיר את טקסט השגיאה של ה
 """
 import os
 import runpy
+import subprocess
+import sys
 
 import httpx
 import pytest
@@ -178,10 +180,83 @@ def test_running_server_py_directly_uses_the_host(monkeypatch, value, expected):
     assert len(calls) == 1 and calls[0]["host"] == expected
 
 
+BAT_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run_server.bat")
+UVICORN_LINE = '"%PY%" -m uvicorn'
+
+
 def test_run_server_bat_listens_on_localhost_by_default():
-    bat_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run_server.bat")
-    with open(bat_path, encoding="utf-8") as f:
+    with open(BAT_PATH, encoding="utf-8") as f:
         bat = f.read()
     assert "--host 0.0.0.0" not in bat
     assert 'set "HOST=127.0.0.1"' in bat  # ברירת המחדל
     assert "--host %HOST%" in bat  # ו-HOST דורס אותה
+
+
+def test_run_server_bat_keeps_its_variables_local():
+    """
+    בלי setlocal, HOST (ו-PY) נשארים בחלון ה-cmd אחרי ההרצה: מי שהסיר HOST=0.0.0.0 מ-.env והריץ
+    שוב באותו חלון היה ממשיך להאזין על 0.0.0.0.
+    """
+    with open(BAT_PATH, encoding="utf-8") as f:
+        lines = [ln.strip().lower() for ln in f]
+    first_set = next(i for i, ln in enumerate(lines) if ln.startswith("set "))
+    assert "setlocal" in lines[:first_set]
+
+
+def _run_bat(tmp_path, dotenv=None, host=None) -> str:
+    """
+    מריץ עותק של run_server.bat שבו שורת uvicorn מוחלפת ב-echo, דרך bat עוטף שבודק אחר כך
+    אם HOST השתנה בחלון שהריץ אותו. מחזיר את הפלט: HOST=[...] ואז LEAK או NOLEAK.
+    """
+    with open(BAT_PATH, encoding="utf-8", newline="") as f:
+        bat = f.read()
+    assert bat.count(UVICORN_LINE) == 1
+    bat = bat.replace(UVICORN_LINE, "echo HOST=[%HOST%] & rem")
+    (tmp_path / "run_server.bat").write_text(bat, encoding="ascii", newline="")
+    driver = [
+        "@echo off",
+        'set "BEFORE=[%HOST%]"',
+        'call "%~dp0run_server.bat"',
+        'if "[%HOST%]"=="%BEFORE%" (echo NOLEAK) else (echo LEAK)',
+        "",
+    ]
+    (tmp_path / "driver.bat").write_text("\r\n".join(driver), encoding="ascii", newline="")
+    if dotenv is not None:
+        (tmp_path / ".env").write_text(dotenv, encoding="ascii", newline="")
+    env = {k: v for k, v in os.environ.items() if k.upper() != "HOST"}
+    if host is not None:
+        env["HOST"] = host
+    out = subprocess.run(
+        ["cmd", "/d", "/c", str(tmp_path / "driver.bat")],
+        env=env, capture_output=True, text=True, timeout=30,
+    )
+    return out.stdout
+
+
+CRLF = "\r\n"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="run_server.bat runs only on Windows")
+@pytest.mark.parametrize(
+    "dotenv, host, expected",
+    [
+        (None, None, "127.0.0.1"),
+        ("GEMINI_API_KEY=x" + CRLF, None, "127.0.0.1"),
+        ("HOST=0.0.0.0" + CRLF, None, "0.0.0.0"),
+        ("# HOST=0.0.0.0" + CRLF, None, "127.0.0.1"),
+        ("HOST=" + CRLF, None, "127.0.0.1"),
+        ("HOST= " + CRLF, None, "127.0.0.1"),
+        ("HOST = 0.0.0.0" + CRLF, None, "0.0.0.0"),
+        ("  HOST=0.0.0.0  " + CRLF, None, "0.0.0.0"),
+        ("HOST=0.0.0.0 # lan" + CRLF, None, "0.0.0.0"),
+        ("HOST='0.0.0.0'" + CRLF, None, "0.0.0.0"),
+        ('HOST="0.0.0.0"' + CRLF, None, "0.0.0.0"),
+        ("HOST=0.0.0.0\n", None, "0.0.0.0"),  # .env עם LF בלבד
+        ("HOST=0.0.0.0" + CRLF, "::1", "::1"),  # משתנה סביבה גובר על .env
+        (None, " 0.0.0.0 ", "0.0.0.0"),
+    ],
+)
+def test_run_server_bat_host(tmp_path, dotenv, host, expected):
+    out = _run_bat(tmp_path, dotenv, host)
+    assert f"HOST=[{expected}]" in out, out
+    assert "NOLEAK" in out, out  # HOST לא נשאר בחלון ה-cmd אחרי ההרצה
