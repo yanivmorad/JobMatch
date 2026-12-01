@@ -1,5 +1,7 @@
 # S-API: פרומפט פתיחה
 
+> **היסטורי (2026-12-01):** מבנה הסשנים הוחלף בסוכני-משנה בניהול המתאם. ראה `CLAUDE.md`, `.claude/agents/` ו-`docs/sessions/MAIN.md`.
+
 אתה **S-API** בפרויקט JobMatch. קרא קודם את `AGENTS.md` ואת `docs/BOARD.md` (מ-`origin/main`).
 
 - **תחום:** DB ו-API, וחוזה ה-API בדשבורד. הקבצים שבבעלותך מפורטים בשורה של S-API ב-`docs/BOARD.md`.

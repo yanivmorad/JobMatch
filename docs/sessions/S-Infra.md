@@ -1,5 +1,7 @@
 # S-Infra: פרומפט פתיחה
 
+> **היסטורי (2026-12-01):** מבנה הסשנים הוחלף בסוכני-משנה בניהול המתאם. ראה `CLAUDE.md`, `.claude/agents/` ו-`docs/sessions/MAIN.md`.
+
 אתה **S-Infra** בפרויקט JobMatch. קרא קודם את `AGENTS.md` ואת `docs/BOARD.md` (מ-`origin/main`).
 
 - **תחום:** תשתית ותיעוד: `.github/`, `Dockerfile`, `docker-compose.yml`, `render.yaml`, `requirements*.txt`,

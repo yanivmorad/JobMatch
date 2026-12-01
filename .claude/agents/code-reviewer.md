@@ -1,6 +1,6 @@
 ---
 name: code-reviewer
-description: ביקורת קוד בקריאה בלבד לשינוי ב-JobMatch מול "כללים שאסור לשבור" ב-AGENTS.md. להשתמש לפני PR או אחרי שסשן סיים משימה. הקורא חייב למסור בפרומפט את ענף הבסיס, את רשימת הקבצים ששונו, ונתיב לקובץ diff (למשל שמור ב-scratchpad עם git diff origin/main...HEAD).
+description: "ביקורת קוד בקריאה בלבד לשינוי ב-JobMatch מול \"כללים שאסור לשבור\" ב-AGENTS.md. להשתמש לפני PR או אחרי שסשן סיים משימה. הקורא חייב למסור בפרומפט את ענף הבסיס, את רשימת הקבצים ששונו, ונתיב לקובץ diff (למשל שמור ב-scratchpad עם git diff origin/main...HEAD)."
 tools: Read, Grep, Glob
 model: inherit
 ---

@@ -26,3 +26,6 @@ data/
 # Tests
 .pytest_cache/
 logs/
+
+# מתאם: כתובת ומזהה השירות ב-Render (לא לריפו הציבורי)
+.claude/deploy.local.json

@@ -1,41 +1,47 @@
 # לוח המשימות
 
-> נערך רק על ידי S0 (המתאם), ונכנס ל-`main`. סשן אחר קורא אותו עם
-> `git show origin/main:docs/BOARD.md` ומדווח ל-S0 בהודעה או בקובץ handoff (`docs/handoff/T<n>.md`,
-> לפי `docs/handoff/TEMPLATE.md`). פרומפט הפתיחה של כל סשן: `docs/sessions/`.
+> נערך רק על ידי המתאם (הסשן הראשי, `CLAUDE.md`), ונכנס ל-`main`. סוכן-משנה קורא אותו עם
+> `git show origin/main:docs/BOARD.md` ומדווח בקובץ handoff (`docs/handoff/T<n>.md`, לפי `docs/handoff/TEMPLATE.md`).
+> המחזור: ה-skill `orchestrate`. פרומפט הפתיחה של הסשן הראשי: `docs/sessions/MAIN.md`.
 > סטטוסים: פתוח · בעבודה · ב-PR · מוזג · חסום
 
-## סשנים
-| סשן | ענפים | DB בדיקות (127.0.0.1:5434) | בבעלותו |
+## סוכנים (`.claude/agents/`)
+| סוכן | ענפים | DB בדיקות (127.0.0.1:5434) | בבעלותו |
 |---|---|---|---|
-| S0 מתאם | `redesign`, `chore/<נושא>` | `jobmatch_test` | `docs/BOARD.md`, מיזוגים, ענפים |
-| S-API | `api/<T>` | `jobmatch_test_api` | `src/db/`, `src/routes/`, `src/models/`, `src/server.py`, `src/services/{intake,auth,profile_service,job_fields}.py`, `dashboard/src/services/taskService.js`, `dashboard/src/components/screens/{Intake,Profile}Screen.jsx` (ל-T5 ול-T10) |
-| S-Pipeline | `pipeline/<T>` | `jobmatch_test_pipeline` | `src/workers/`, `src/scraper_service/`, `src/engine.py`, `src/services/{description,link_extractor}.py`, `scripts/` |
-| S-Infra | `infra/<T>` | `jobmatch_test_infra` | `.github/`, `Dockerfile`, `docker-compose.yml`, `render.yaml`, `requirements*.txt`, `README.md`, `.env.example`, `dashboard/README.md` |
+| מתאם (הסשן הראשי) | `main`, `chore/<נושא>` | `jobmatch_test` | `docs/BOARD.md`, מיזוגים, ענפים |
+| `api-dev` | `api/T<n>-<נושא>` | `jobmatch_test_t<n>` | `src/db/`, `src/routes/`, `src/models/`, `src/server.py`, `src/services/{intake,auth,profile_service,job_fields}.py`, `dashboard/src/services/taskService.js`, `dashboard/src/components/screens/{Intake,Profile}Screen.jsx` (ל-T5 ול-T10) |
+| `pipeline-dev` | `pipeline/T<n>-<נושא>` | `jobmatch_test_t<n>` | `src/workers/`, `src/scraper_service/`, `src/engine.py`, `src/services/{description,link_extractor}.py`, `scripts/` |
+| `dashboard-dev` | `dashboard/T<n>-<נושא>` | — | `dashboard/` חוץ מ-`taskService.js` |
+| `infra-dev` | `infra/T<n>-<נושא>` | `jobmatch_test_t<n>` | `.github/`, `Dockerfile`, `docker-compose.yml`, `render.yaml`, `requirements*.txt`, `README.md`, `.env.example`, `dashboard/README.md` |
+| `code-reviewer` | — | — | קריאה בלבד, אחרי כל משימה |
+| `local-verifier` | `main` מקומי | `jobmatch_test`, `jobmatch_test_smoke` | לא עורך קוד |
+| `deployer` | push ל-`main` בלבד | — | `.claude/deploy.local.json` (ב-gitignore) |
 
-**חריגות מוסכמות:** S-API מוסיף שורת קריאה ב-`src/workers/worker_manager.py` (`maintenance_worker`)
-עבור T17. כל סשן שמוסיף משתנה סביבה מוסיף שורה ב-`.env.example`, ב-`render.yaml` ובטבלה ב-README.
-את המבנה של שלושת הקבצים קובע S-Infra.
+**חריגות מוסכמות:** `api-dev` מוסיף שורת קריאה ב-`src/workers/worker_manager.py` (`maintenance_worker`)
+עבור T17. כל סוכן שמוסיף משתנה סביבה מוסיף שורה ב-`.env.example`, ב-`render.yaml` ובטבלה ב-README.
+את המבנה של שלושת הקבצים קובע `infra-dev`. משימה שחוצה תחומים: רשימת קבצים מפורשת בפרומפט.
+ההיסטוריה של מבנה הסשנים (S0/S-API/S-Pipeline/S-Infra): `docs/sessions/S-*.md`.
 
 ## משימות
 | מזהה | P | משימה | בעלים | סטטוס | תלוי ב | ענף / PR |
 |---|---|---|---|---|---|---|
 | T1 | P0 | בדיקות DB (59) + תיקונים | S0 | הושלם 2026-11-25: 353 עברו, 0 דולגו, אין תיקונים | — | `redesign` |
-| T3 | P1 | מיזוג `redesign` ל-`main` + מחיקת ענפים שמוזגו | S0 | מוזג 2026-11-25 (fast-forward). מחיקת ענפים: ממתין לאישור | T1 | `redesign` |
+| T3 | P1 | מיזוג `redesign` ל-`main` + מחיקת ענפים שמוזגו | S0 | מוזג 2026-11-25 (fast-forward). מחיקת ענפים: אושרה 2026-12-01, בסוף התוכנית | T1 | `redesign` |
 | T0 | P1 | הגדרות: AGENTS/CLAUDE/.claude/BOARD | S0 | מוזג 2026-11-25 (ישירות ל-`main`, באישור) | T3 | `main` |
-| T2 | P0 | API לא חשוף ברשת (`HOST`, 127.0.0.1) | S-API | פתוח | T0 | |
-| T4 | P1 | 404 + `Literal` ל-action + בדיקות HTTP | S-API | פתוח | T2 | |
-| T5 | P1 | חוזה משרה ידנית (`url`) | S-API | פתוח | T4 | |
-| T17 | P2 | מחיקה אוטומטית מהארכיון (`ARCHIVE_RETENTION_DAYS`=90) | S-API | פתוח | T4 | |
-| T12a | P2 | לוגי console בדשבורד רק ב-DEV | S-API | פתוח | T0 | |
-| T12b | P2 | צמצום `/health` · docstring 60/3600 | S-API · S-Pipeline | פתוח | T0 | |
-| T10 | P2 | `updated_at` לפרופיל | S-API | פתוח | T4 | |
-| T13 | P2 | `/results` קל יותר | S-API | פתוח | T5 | |
-| T14 | P2 | thread שממשיך אחרי timeout | S-Pipeline | פתוח | T0 | |
-| T11 | P2 | `test_analysis.py` מה-DB | S-Pipeline | פתוח | T0 | |
-| T6 | P1 | CI | S-Infra | פתוח | T0 | |
-| T15 | P2 | Python 3.12 ב-venv | S-Infra | פתוח | T0 | |
-| T7 | P1 | התאמת תיעוד | S-Infra | פתוח | T2, T4, T5 | |
+| T20 | P1 | מעבר למבנה סוכנים: `CLAUDE.md`, `.claude/agents/*`, `orchestrate`, הלוח | מתאם | מוזג 2026-12-01 | — | `main` |
+| T2 | P0 | API לא חשוף ברשת (`HOST`, 127.0.0.1) + צמצום `/health` (T12b) | api-dev | פתוח (גל 1) | — | |
+| T4 | P1 | 404 + `Literal` ל-action + בדיקות HTTP | api-dev | פתוח (גל 2) | T2 | |
+| T5 | P1 | חוזה משרה ידנית (`url`) | api-dev | פתוח (גל 3) | T4, T12a | |
+| T17 | P2 | מחיקה אוטומטית מהארכיון (`ARCHIVE_RETENTION_DAYS`=90) | api-dev | פתוח (גל 4) | T4, T14 | |
+| T12a | P2 | לוגי console בדשבורד רק ב-DEV | api-dev | פתוח (גל 2) | — | |
+| T12b | P2 | צמצום `/health` (עם T2) · docstring 60/3600 (עם T14) | api-dev · pipeline-dev | פתוח (גל 1) | — | |
+| T10 | P2 | `updated_at` לפרופיל | api-dev | פתוח (גל 3) | T4 | |
+| T13 | P2 | `/results` קל יותר (`GET /api/jobs/{id}` לתיאור) | api-dev | פתוח (גל 4) | T5 | |
+| T14 | P2 | thread שממשיך אחרי timeout | pipeline-dev | פתוח (גל 1) | — | |
+| T11 | P2 | `test_analysis.py` מה-DB | pipeline-dev | פתוח (גל 2) | — | |
+| T6 | P1 | CI (GitHub Actions, Python 3.12) | infra-dev | פתוח (גל 1) | — | |
+| T15 | P2 | Python 3.12 ב-venv (התקנה ב-winget באישור המשתמש, `.venv310` נשמר עד שהבדיקות עוברות) | infra-dev | פתוח (גל 3) | T6 | |
+| T7 | P1 | התאמת תיעוד | infra-dev | פתוח (גל 4) | T2, T4, T5 | |
 | T8 | P0 | פריסה Render + Neon | S0 | עלה 2026-11-25: שירות `jobmatch` ב-Render (Free, Docker, Frankfurt; הכתובת בעמוד השירות, לא בריפו הציבורי). `/ping`, `/health` (DB 8ms, 4 workers), הדשבורד ו-401 בלי טוקן נבדקו | T3 | `main` (`a9ae914`) |
 | T18 | P0 | בדיקת קצה לקצה: הודעת וואטסאפ אמיתית ← ציון בדשבורד. מקומית לפני הפריסה, ושוב על הענן | S0 | הושלם 2026-11-26 על הענן (בלי סיבוב מקומי): 4 משרות (HireMeTech עם טוקן, Comeet, Lever, Greenhouse) ← ציון תוך ~2 דקות, 2 קישורים שאינם משרות סוננו, 5 קריאות Gemini. 2 באגים בכותרת תוקנו (`a9b0a45`, `a8b7da1`) | T8 | `main` |
 | T16 | P1 | בוט וואטסאפ (WhatsApp Cloud API): webhook, חתימה, רשימת מספרים מורשים, כפילויות, ציון חוזר לשולח | S0 | מוזג 2026-11-26. כבוי עד שמגדירים את Meta (`docs/whatsapp-setup.md`) | T8, T18 | `feat/whatsapp-bot` |
@@ -59,6 +65,9 @@
 | F19 | ה-venv המקומי Python 3.10, ה-image 3.12 | `requirements*.txt`, `Dockerfile` | T15 |
 
 ## החלטות
+- 2026-12-01 מעבר מסשנים לסוכני-משנה בניהול המתאם (`CLAUDE.md`). תוכנית "סגירת הלוח": 4 גלים, פריסה בסוף כל גל,
+  בלי קריאות אמיתיות. `/health` הציבורי מצומצם לסטטוס, DB ו-workers; הפירוט ב-`/api/health` עם טוקן. T15: Python 3.12
+  מותקן מקומית ב-winget (אפשרות א).
 - 2026-11-25 `DELETE /api/history` ממשיך למחוק את כל הארכיון (F6 נסגר). 135 הכותרות "Unknown" לא מתוקנות.
 - 2026-11-25 מחיקה אוטומטית מהארכיון אחרי 90 יום (T17).
 - 2026-11-25 תקציב לבדיקות אמיתיות: עד 10 קריאות Gemini להרצה, תמיד באישור. בדיקות אוטומטיות = mock בלבד.
@@ -75,10 +84,12 @@
   (ניסיוני, בלי worktree ובלי resume ל-teammates).
 
 ## חסמים ושאלות פתוחות
+- 2026-12-01 טוקן HireMeTech ב-Render פג ב-2026-12-02 22:07 UTC: המשתמש מחליף. שמות משתני הסביבה ב-Render
+  לא נקראים דרך ה-MCP: לבדוק בעמוד השירות לפני הפעלת בוט.
 - T8: Neon נוצר 2026-11-25: פרויקט `jobmatch` (`curly-thunder-42165976`), branch `production`, Frankfurt, Free.
   Render: ל-GitHub App של Render נוספה גישה ל-`JobMatch` (ול-`myWhatsAppBot` בלבד). Blueprint `jobmatch`,
   Docker רץ ב-Free. `HIRE_ME_TECH_TOKEN`, `RESUME_TEXT` ו-`PERSONAL_CONTEXT_TEXT`
-  לא הוגדרו: הפרופיל נכנס דרך מסך הפרופיל. `API_TOKEN` נחשף בצילום מסך בשיחה: להחליף (לא אומת שהוחלף).
+  לא הוגדרו: הפרופיל נכנס דרך מסך הפרופיל. `API_TOKEN` נחשף בצילום מסך בשיחה: הוחלף על ידי המשתמש 2026-11-26 08:13.
   `render.yaml`: נוסף `region: frankfurt`, ליד Neon (ברירת המחדל הייתה Oregon).
   ה-workspace ב-Render מכיל גם את `home-visit-*` ואת RidePals: 750 השעות החינמיות משותפות להם.
 - מגבלות Gemini המדויקות מופיעות רק ב-AI Studio, אחרי התחברות (המשתמש).

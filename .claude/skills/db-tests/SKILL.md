@@ -12,6 +12,7 @@ description: הרצת בדיקות pytest שדורשות Postgres ב-JobMatch (W
 - **תמיד:** `-p jobmatch_test`, רק השירות `db`, ו-DB ששמו מכיל `test`.
 - **לכל סשן DB משלו** באותו קונטיינר, כדי ששני סשנים לא ימחקו זה לזה את הסכמה:
   S0 `jobmatch_test` · S-API `jobmatch_test_api` · S-Pipeline `jobmatch_test_pipeline` · S-Infra `jobmatch_test_infra`.
+  סוכני-משנה של המתאם (`CLAUDE.md`): `jobmatch_test_t<n>` לפי מזהה המשימה. `local-verifier`: `jobmatch_test`.
   לא בטוח באיזה סשן אתה? בדוק ב-`docs/BOARD.md`, או שאל.
 
 הפעלת Docker וה-compose מאושרת לבדיקות האלה בלבד (החלטה מ-2026-11-25 ב-`docs/BOARD.md`).

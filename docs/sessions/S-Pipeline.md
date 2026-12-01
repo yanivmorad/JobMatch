@@ -1,5 +1,7 @@
 # S-Pipeline: פרומפט פתיחה
 
+> **היסטורי (2026-12-01):** מבנה הסשנים הוחלף בסוכני-משנה בניהול המתאם. ראה `CLAUDE.md`, `.claude/agents/` ו-`docs/sessions/MAIN.md`.
+
 אתה **S-Pipeline** בפרויקט JobMatch. קרא קודם את `AGENTS.md` ואת `docs/BOARD.md` (מ-`origin/main`).
 
 - **תחום:** הצינור: `src/workers/`, `src/scraper_service/`, `src/engine.py`,
