@@ -88,6 +88,7 @@ See `.env.example` for every variable. The important ones:
 | `GEMINI_API_KEY` | Google AI Studio key (free tier). |
 | `JINA_API_KEY` | Jina Reader key (scraper). |
 | `API_TOKEN` | Shared secret: every `/api/*` call needs `Authorization: Bearer <token>`. Unset = open API (local only). |
+| `HOST` | Where the local server listens (`run_server.bat`, `python src/server.py`). Default `127.0.0.1` (this computer only); `0.0.0.0` opens it to your network, so set `API_TOKEN` too. Not used by Docker / Render, which always listen on `0.0.0.0`. |
 | `HIRE_ME_TECH_TOKEN` | `auth_token` from hiremetech.com localStorage (sign in, DevTools → Application → Local Storage). Expires after **7 days**. Without a valid one HireMeTech jobs are still scored from HireMeTech's public API (full description, no company name or apply link). With one, the API gives the company's apply link - no browser needed, so it works on Render free too. |
 | `GEMINI_MODEL` / `GEMINI_MODELS` | One model, or a chain. Default chain: `gemini-3.5-flash-lite, gemini-2.5-flash-lite, gemini-3-flash-preview`. |
 | `GEMINI_RPM` / `GEMINI_RPD` | Local rate limit (default 10/min, no daily cap). |
@@ -113,7 +114,8 @@ roles, mandatory degree...), scoring tiers and how to judge the chance of an int
 | `POST /api/jobs/text` | A job pasted as text (skips scraping). |
 | `POST /api/jobs/retry?url=` | Retry from the failed stage. |
 | `GET/POST /api/profile/resume`, `/api/profile/context` | The profile (stored in the DB). |
-| `GET /health` | DB, workers, AI quota state, HireMeTech token expiry. 503 when degraded. |
+| `GET /health` | No token: `status`, `uptime_seconds`, `db.ok` (+ `latency_ms`) and `running` per worker. No error text. 503 when degraded. |
+| `GET /api/health` | The full detail (token required): DB error, per-worker counters and last error, AI quota state per model, HireMeTech token expiry. Same 200/503 as `/health`. |
 | `GET /ping` | Liveness without touching the DB (for health checks / keep-alive). |
 | `GET /webhooks/whatsapp` | Meta's one-time webhook verification (echoes `hub.challenge`). 404 while the bot is not configured. |
 | `POST /webhooks/whatsapp` | Incoming WhatsApp messages. No `API_TOKEN`: checked by the `X-Hub-Signature-256` signature (App Secret). |
