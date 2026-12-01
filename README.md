@@ -57,6 +57,18 @@ pytest
 DB tests are skipped without `TEST_DATABASE_URL` (its database name must contain `test`: the
 tests drop the schema). Use `127.0.0.1`, not `localhost`, on Windows.
 
+### CI
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `main` and every pull request:
+
+- **pytest** on Python 3.12 against a throwaway `postgres:16-alpine` service (`jobmatch_test`),
+  with Node 22 for the `tests/js/` checks. The job fails if any DB test is skipped with
+  `TEST_DATABASE_URL not set`. No Playwright browser is installed, so `test_playwright_wait.py`
+  is skipped there.
+- **dashboard**: `npm ci`, `npm run lint -- --max-warnings=0`, `npm run build` (Node 22).
+
+No secrets: the workflow has no Gemini / Jina / HireMeTech keys and makes no calls to them.
+
 ### Checking the scraper and the AI on real data
 
 ```bash
