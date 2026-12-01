@@ -16,9 +16,10 @@
 
 timeout של צעד (*_TIMEOUT_SECONDS): resolve / scrape / analyze רצים ב-thread (asyncio.to_thread),
 ו-asyncio.wait_for לא יכול לעצור thread. אחרי ה-timeout המשרה עוברת מיד למסלול ה-retry, וה-thread
-ממשיך עד שהפונקציה מסיימת לבד (כל קריאה בפנים מוגבלת ב-timeout משלה). זה בטוח כל עוד ה-thread
-לא נוגע ב-DB: רק ה-coroutine כותב, והתוצאה המאוחרת נזרקת (tests/test_worker_timeout.py).
-מי שמוסיף כתיבה ל-DB מתוך resolve / scrape / analyze שובר את זה.
+ממשיך עד שהפונקציה מסיימת לבד. כל פעולת רשת בפנים מוגבלת ב-timeout משלה, אבל אין תקרה כוללת:
+timeout של requests מגביל כל פעולת socket ולא את הקריאה כולה, כך שתשובה שמגיעה לאט, טיפין-טיפין,
+יכולה להחזיק את ה-thread הרבה מעבר ל-*_TIMEOUT_SECONDS. זה בטוח כל עוד ה-thread לא נוגע ב-DB:
+רק ה-coroutine כותב, והתוצאה המאוחרת נזרקת (tests/test_worker_timeout.py). מי שמוסיף כתיבה ל-DB מתוך resolve / scrape / analyze שובר את זה.
 
 בוטים: notifier_worker רץ רק כשבוט מוגדר (services/notifier.py). כל צעד שעבד בצינור מעיר
 אותו (NOTIFY_SIGNAL), והוא שולח ציון למי ששלח את המשרה מהבוט כשהמשרה מגיעה למצב סופי.
@@ -100,7 +101,7 @@ def max_attempts() -> int:
         return 3
 
 
-# --- מצב ה-workers (ל-/health) ---
+# --- מצב ה-workers (ל-/api/health) ---
 
 _state: Dict[str, dict] = {}
 _tasks: Dict[str, asyncio.Task] = {}
