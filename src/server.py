@@ -41,6 +41,16 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DASHBOARD_DIR = os.getenv("DASHBOARD_DIR") or os.path.join(PROJECT_ROOT, "dashboard", "dist")
 
 
+def server_host() -> str:
+    """
+    על איזו כתובת השרת מאזין בהרצה מקומית (python server.py; run_server.bat עושה אותו דבר).
+    ברירת מחדל 127.0.0.1: רק המחשב הזה. בלי API_TOKEN ה-API פתוח, ועל 0.0.0.0 כל מי שברשת
+    המקומית היה מגיע אליו ולקורות החיים. HOST=0.0.0.0 למי שרוצה גישה מהרשת (ואז כדאי API_TOKEN).
+    ב-Docker וב-Render לא משתמשים בזה: ה-CMD ב-Dockerfile מאזין על 0.0.0.0, כי Render חייב.
+    """
+    return (os.getenv("HOST") or "").strip() or "127.0.0.1"
+
+
 def _cors_origins() -> list:
     """CORS_ORIGINS="https://a.com,https://b.com" (ברירת מחדל: *). האימות הוא בטוקן ב-header, לא ב-cookies."""
     origins = [o.strip() for o in (os.getenv("CORS_ORIGINS") or "").split(",") if o.strip()]
@@ -80,7 +90,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# כל /api/* דורש את API_TOKEN (כשהוא מוגדר); /health פתוח
+# כל /api/* דורש את API_TOKEN (כשהוא מוגדר); /health פתוח (מצומצם), /api/health עם טוקן
 _auth = [Depends(require_api_token)]
 app.include_router(jobs_router, prefix="/api", dependencies=_auth)
 # הדשבורד קורא ל- /api/profile/resume ו- /api/profile/context
@@ -101,11 +111,10 @@ async def ping():
     return {"ok": True}
 
 
-@app.get("/health")
-async def health():
+async def _health_details() -> tuple:
     """
-    מצב השירות: DB, ה-workers (חיים? מתי עבדו לאחרונה? מכסת Gemini) והטוקן של HireMeTech.
-    503 אם ה-DB לא זמין או ש-worker מת - כך ש-health check של הפלטפורמה יזהה תקלה.
+    המצב המלא: DB (כולל טקסט השגיאה), ה-workers (מתי עבדו, שגיאה אחרונה, מכסת Gemini) והטוקן של
+    HireMeTech. מחזיר (גוף, קוד): 503 אם ה-DB לא זמין או ש-worker מת.
     """
     db = {"ok": False}
     try:
@@ -125,7 +134,37 @@ async def health():
         "workers": workers,
         "hiremetech_token": hiremetech_token_status(),
     }
-    return JSONResponse(body, status_code=200 if body["status"] == "ok" else 503)
+    return body, (200 if body["status"] == "ok" else 503)
+
+
+@app.get("/health")
+async def health():
+    """
+    מצב השירות לכל אחד, בלי טוקן: status, uptime, האם ה-DB עונה, ולכל worker רק האם הוא חי.
+    503 כשמשהו נפל (DB או worker), כך ש-health check חיצוני יזהה תקלה. בלי טקסט שגיאה, בלי
+    last_error, בלי מודלים ובלי תוקף הטוקן של HireMeTech: את אלה רואים ב-/api/health (עם טוקן).
+    """
+    full, code = await _health_details()
+    db = {"ok": full["db"]["ok"]}
+    if "latency_ms" in full["db"]:
+        db["latency_ms"] = full["db"]["latency_ms"]
+    else:
+        # הפירוט לא יוצא החוצה, אבל נשאר בלוג של השרת
+        logger.warning(f"/health: DB unavailable - {full['db'].get('error')}")
+    body = {
+        "status": full["status"],
+        "uptime_seconds": full["uptime_seconds"],
+        "db": db,
+        "workers": {name: {"running": bool(w.get("running"))} for name, w in full["workers"].items()},
+    }
+    return JSONResponse(body, status_code=code)
+
+
+@app.get("/api/health", dependencies=_auth)
+async def health_details():
+    """הפירוט המלא של /health (שגיאות, מודלים, הטוקן של HireMeTech). דורש API_TOKEN כמו כל /api/*."""
+    body, code = await _health_details()
+    return JSONResponse(body, status_code=code)
 
 
 # אחרון: "/" תופס כל נתיב, ולכן נרשם אחרי /api ו-/health
@@ -134,4 +173,4 @@ if os.path.isdir(DASHBOARD_DIR):
 
 
 if __name__ == "__main__":
-    uvicorn.run("server:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("server:app", host=server_host(), port=8000, reload=True)
