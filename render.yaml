@@ -12,6 +12,8 @@ services:
     # this link, and Render's default region is Oregon
     region: frankfurt
     dockerfilePath: ./Dockerfile
+    # No HOST here on purpose: HOST only sets the local listen address (run_server.bat, default
+    # 127.0.0.1). The Dockerfile CMD always listens on 0.0.0.0, which Render requires.
     # free = 0.1 CPU / 512 MB, spins down after 15 min without inbound traffic (see README
     # "Keeping it awake"). starter = 0.5 CPU / 512 MB, no spin-down (paid).
     plan: free
