@@ -43,31 +43,46 @@ apiClient.interceptors.response.use(
   }
 );
 
-// --- Axios Logging Interceptors ---
-apiClient.interceptors.request.use(request => {
-  console.groupCollapsed(`🚀 Request: ${request.method.toUpperCase()} ${request.url}`);
-  console.log('Payload:', request.data);
-  console.log('Params:', request.params);
-  console.groupEnd();
-  return request;
-});
+// --- לוגים של בקשות ותשובות ---
+// הלוגים המפורטים (גוף הבקשה והתשובה: קורות חיים, הודעות גולמיות) רק ב-vite dev.
+// ב-build ייצור import.meta.env.DEV הוא false והקוד הזה נמחק מה-bundle (F16).
+if (import.meta.env.DEV) {
+  apiClient.interceptors.request.use(request => {
+    console.groupCollapsed(`🚀 Request: ${request.method.toUpperCase()} ${request.url}`);
+    console.log('Payload:', request.data);
+    console.log('Params:', request.params);
+    console.groupEnd();
+    return request;
+  });
 
-apiClient.interceptors.response.use(
-  response => {
-    console.groupCollapsed(`✅ Response: ${response.config.method.toUpperCase()} ${response.config.url}`);
-    console.log('Status:', response.status);
-    console.log('Data:', response.data);
-    console.groupEnd();
-    return response;
-  },
-  error => {
-    console.groupCollapsed(`❌ Error: ${error.config?.method.toUpperCase()} ${error.config?.url}`);
-    console.error('Message:', error.message);
-    console.error('Response:', error.response?.data);
-    console.groupEnd();
-    return Promise.reject(error);
-  }
-);
+  apiClient.interceptors.response.use(
+    response => {
+      console.groupCollapsed(`✅ Response: ${response.config.method.toUpperCase()} ${response.config.url}`);
+      console.log('Status:', response.status);
+      console.log('Data:', response.data);
+      console.groupEnd();
+      return response;
+    },
+    error => {
+      console.groupCollapsed(`❌ Error: ${error.config?.method?.toUpperCase()} ${error.config?.url}`);
+      console.error('Message:', error.message);
+      console.error('Response:', error.response?.data);
+      console.groupEnd();
+      return Promise.reject(error);
+    }
+  );
+} else {
+  // בייצור: שורת שגיאה אחת, בלי גוף הבקשה או התשובה
+  apiClient.interceptors.response.use(
+    response => response,
+    error => {
+      const method = error.config?.method?.toUpperCase() ?? '?';
+      const status = error.response?.status ?? 'network';
+      console.error(`API error: ${method} ${error.config?.url ?? '?'} -> ${status}`);
+      return Promise.reject(error);
+    }
+  );
+}
 
 export const taskService = {
   // --- Jobs Methods ---

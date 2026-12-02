@@ -29,17 +29,18 @@
 | T3 | P1 | מיזוג `redesign` ל-`main` + מחיקת ענפים שמוזגו | S0 | מוזג 2026-11-25 (fast-forward). מחיקת ענפים: אושרה 2026-12-01, בסוף התוכנית | T1 | `redesign` |
 | T0 | P1 | הגדרות: AGENTS/CLAUDE/.claude/BOARD | S0 | מוזג 2026-11-25 (ישירות ל-`main`, באישור) | T3 | `main` |
 | T20 | P1 | מעבר למבנה סוכנים: `CLAUDE.md`, `.claude/agents/*`, `orchestrate`, הלוח | מתאם | מוזג 2026-12-01 | — | `main` |
-| T2 | P0 | API לא חשוף ברשת (`HOST`, 127.0.0.1) + צמצום `/health` (T12b) | api-dev | פתוח (גל 1) | — | |
-| T4 | P1 | 404 + `Literal` ל-action + בדיקות HTTP | api-dev | פתוח (גל 2) | T2 | |
+| T2 | P0 | API לא חשוף ברשת (`HOST`, 127.0.0.1) + צמצום `/health` (T12b) | api-dev | מוזג 2026-12-02, נפרס (`9b56c45`). `/health` ציבורי: status, db.ok, workers.running; פירוט ב-`/api/health` | — | `api/T2-local-host-health` |
+| T4 | P1 | 404 + `Literal` ל-action + בדיקות HTTP | api-dev | בעבודה (גל 2) | T2 | |
 | T5 | P1 | חוזה משרה ידנית (`url`) | api-dev | פתוח (גל 3) | T4, T12a | |
 | T17 | P2 | מחיקה אוטומטית מהארכיון (`ARCHIVE_RETENTION_DAYS`=90) | api-dev | פתוח (גל 4) | T4, T14 | |
-| T12a | P2 | לוגי console בדשבורד רק ב-DEV | api-dev | פתוח (גל 2) | — | |
-| T12b | P2 | צמצום `/health` (עם T2) · docstring 60/3600 (עם T14) | api-dev · pipeline-dev | פתוח (גל 1) | — | |
+| T12a | P2 | לוגי console בדשבורד רק ב-DEV | api-dev | בעבודה (גל 2) | — | |
+| T12b | P2 | צמצום `/health` (עם T2) · docstring 60/3600 (עם T14) | api-dev · pipeline-dev | מוזג 2026-12-02 עם T2 ו-T14 (`9b56c45`) | — | |
 | T10 | P2 | `updated_at` לפרופיל | api-dev | פתוח (גל 3) | T4 | |
 | T13 | P2 | `/results` קל יותר (`GET /api/jobs/{id}` לתיאור) | api-dev | פתוח (גל 4) | T5 | |
-| T14 | P2 | thread שממשיך אחרי timeout | pipeline-dev | פתוח (גל 1) | — | |
-| T11 | P2 | `test_analysis.py` מה-DB | pipeline-dev | פתוח (גל 2) | — | |
-| T6 | P1 | CI (GitHub Actions, Python 3.12) | infra-dev | פתוח (גל 1) | — | |
+| T14 | P2 | thread שממשיך אחרי timeout | pipeline-dev | מוזג 2026-12-02 (`9b56c45`). F13 אומת: ה-thread ממשיך אבל לא כותב ל-DB, אין נזק. 6 בדיקות רגרסיה. ממצא משני: F23 | — | `pipeline/T14-thread-timeout` |
+| T11 | P2 | `test_analysis.py` מה-DB | pipeline-dev | בעבודה (גל 2) | — | |
+| T21 | P2 | בדיקות הרמטיות: בלי מפתחות ו-DB אמיתיים מ-`.env`, בלי רשת (F20, F21) | pipeline-dev | בעבודה (גל 2) | — | |
+| T6 | P1 | CI (GitHub Actions, Python 3.12) | infra-dev | מוזג 2026-12-02 (squash, `8ff57d3`), ירוק על `9b56c45` | — | `infra/T6-ci` |
 | T15 | P2 | Python 3.12 ב-venv (התקנה ב-winget באישור המשתמש, `.venv310` נשמר עד שהבדיקות עוברות) | infra-dev | פתוח (גל 3) | T6 | |
 | T7 | P1 | התאמת תיעוד | infra-dev | פתוח (גל 4) | T2, T4, T5 | |
 | T8 | P0 | פריסה Render + Neon | S0 | עלה 2026-11-25: שירות `jobmatch` ב-Render (Free, Docker, Frankfurt; הכתובת בעמוד השירות, לא בריפו הציבורי). `/ping`, `/health` (DB 8ms, 4 workers), הדשבורד ו-401 בלי טוקן נבדקו | T3 | `main` (`a9ae914`) |
@@ -63,6 +64,10 @@
 | F16 | interceptors ב-`taskService.js` כותבים ל-console כל בקשה ותשובה (כולל קורות חיים), גם ב-build ייצור | `dashboard/src/services/taskService.js` | T12a |
 | F17 | `/health` פתוח ומחזיר פירוט שגיאות DB ותוקף טוקן HireMeTech. ה-docstring של `worker_manager` אומר 60 שניות, ברירת המחדל 3600 (`queue_signal.py`) | `src/server.py`, `src/workers/worker_manager.py` | T12b |
 | F19 | ה-venv המקומי Python 3.10, ה-image 3.12 | `requirements*.txt`, `Dockerfile` | T15 |
+| F20 | `tests/conftest.py` ו-`postgres.py` טוענים `.env` כלפי מעלה: מ-worktree נטענים המפתחות האמיתיים ו-`DATABASE_URL` של פורט 1212 | `tests/conftest.py` | T21 |
+| F21 | `test_auth_and_cloud.py`, `test_scraper.py` פונים לרשת אמיתית (`_try_direct_html`) | `tests/` | T21 |
+| F22 | `docker-compose.yml` מפרסם את `app` כ-`8000:8000` על כל הממשקים (כמו F1) | `docker-compose.yml` | T7 |
+| F23 | ב-resolver של HireMeTech (Playwright) ה-timeouts הפנימיים (~108 שנ') ארוכים מ-`RESOLVE_TIMEOUT_SECONDS` (60): Chromium יתום רץ במקביל למשרה הבאה, ו-`requests.Session` משותף. רלוונטי רק כש-Playwright פעיל. שינוי התנהגות: ממתין להחלטה | `src/scraper_service/resolvers.py` | — |
 
 ## החלטות
 - 2026-12-01 מעבר מסשנים לסוכני-משנה בניהול המתאם (`CLAUDE.md`). תוכנית "סגירת הלוח": 4 גלים, פריסה בסוף כל גל,
@@ -99,4 +104,5 @@
 |---|---|---|---|
 | 2026-11-25 | `redesign` | — (fast-forward, באישור המשתמש) | `main` = `ca3c3fa`. כולל את התיקונים Workday 403 וניקוי הכותרת |
 | 2026-11-26 | `feat/whatsapp-bot`, `feat/telegram-bot` | — (merge, באישור המשתמש "תעשה מרג להכל") | 418 בדיקות עברו. כבויים עד שמגדירים את המשתנים |
+| 2026-12-02 | גל 1: T20, `infra/T6-ci` (squash), `api/T2-local-host-health`, `pipeline/T14-thread-timeout` | — (מיזוג מקומי, באישור התוכנית) | `main` = `9b56c45`, נפרס ב-Render, CI ירוק. 453 בדיקות |
 | 2026-11-26 | `fix/e2e-titles` | — (fast-forward, באישור המשתמש לתקן באגים ולהעלות) | `main` = `a8b7da1`, נפרס ב-Render |
