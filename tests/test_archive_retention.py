@@ -12,9 +12,12 @@ import logging
 import pytest
 
 from db.jobs_repository import (
+    ApplicationStatus,
     add_new_job,
+    auto_archive_old_applications,
     delete_archived_older_than,
     get_job_by_url,
+    update_application_status,
     update_user_action,
 )
 from workers import worker_manager
@@ -49,14 +52,17 @@ async def test_deletes_only_archived_jobs_older_than_retention(db, raw_conn):
                   application_status="ghosted")
     await _insert(raw_conn, "https://x/archived-new", archived=True, days_ago=10)
     await _insert(raw_conn, "https://x/archived-89", archived=True, days_ago=89)
-    # לא בארכיון: לא נמחקות לעולם, גם אם ישנות מאוד
+    # ארכוב "שומר את השלב הנוכחי": גם משרה שנכנסה לארכיון בשלב הראיון נמחקת אחרי N ימים
+    await _insert(raw_conn, "https://x/interview-archived-old", archived=True, days_ago=120,
+                  application_status="interview")
+    # לא בארכיון: לא נמחקות לעולם, גם אם ישנות מאוד (כולל הגשה / ראיון שלא הועברו לארכיון)
     await _insert(raw_conn, "https://x/active-old", archived=False, days_ago=400)
     await _insert(raw_conn, "https://x/applied-old", archived=False, days_ago=400,
                   application_status="applied")
     await _insert(raw_conn, "https://x/interview-old", archived=False, days_ago=400,
                   application_status="interview")
 
-    assert await delete_archived_older_than(90) == 2
+    assert await delete_archived_older_than(90) == 3
 
     assert await _urls(raw_conn) == {
         "https://x/archived-new",
@@ -88,6 +94,44 @@ async def test_old_job_archived_today_is_not_deleted(db, raw_conn):
 
     assert await delete_archived_older_than(90) == 0
     assert await get_job_by_url(url) is not None
+
+
+@pytest.mark.db
+async def test_max_retention_does_not_break_the_query(db, raw_conn):
+    """התקרה של archive_retention_days (36500) עדיין בטווח של timestamp ו-int4."""
+    await _insert(raw_conn, "https://x/archived-old", archived=True, days_ago=400)
+    assert await delete_archived_older_than(worker_manager.MAX_ARCHIVE_RETENTION_DAYS) == 0
+
+
+@pytest.mark.db
+@pytest.mark.parametrize(
+    "archive",
+    [
+        lambda url: update_user_action(url, "archive"),
+        lambda url: update_application_status(url, ApplicationStatus.REJECTED),
+        None,  # auto_archive_old_applications
+    ],
+    ids=["update_user_action", "update_application_status", "auto_archive_old_applications"],
+)
+async def test_archiving_sets_updated_at_without_the_trigger(db, raw_conn, archive):
+    """
+    זמן הכניסה לארכיון לא תלוי רק בטריגר: שלושת ה-UPDATE-ים שמעבירים לארכיון כותבים
+    updated_at = NOW() במפורש. בלי זה, בלי הטריגר, משרה ישנה שנכנסה היום לארכיון נמחקת מיד.
+    """
+    url = "https://x/archived-without-trigger"
+    status = "applied" if archive is None else "pending"
+    await _insert(raw_conn, url, archived=False, days_ago=200, application_status=status)
+    await raw_conn.execute("ALTER TABLE jobs DISABLE TRIGGER update_jobs_updated_at")
+    await raw_conn.execute("UPDATE jobs SET applied_at = NOW() - INTERVAL '40 days'")
+
+    if archive is None:
+        assert await auto_archive_old_applications() == 1
+    else:
+        await archive(url)
+
+    job = await get_job_by_url(url)
+    assert job["is_archived"] is True
+    assert await delete_archived_older_than(90) == 0
 
 
 @pytest.mark.db
@@ -138,6 +182,22 @@ def test_retention_days_invalid_falls_back_to_default_with_warning(monkeypatch, 
     assert "ARCHIVE_RETENTION_DAYS" in caplog.text
 
 
+@pytest.mark.parametrize("value", ["36501", "9999999", "99999999999"])
+def test_retention_days_capped_with_warning(monkeypatch, caplog, value):
+    """ערך ענק (למשל כדי "לכבות") שבר את כל סבב התחזוקה: timestamp out of range / int4."""
+    monkeypatch.setenv("ARCHIVE_RETENTION_DAYS", value)
+    with caplog.at_level(logging.WARNING):
+        assert worker_manager.archive_retention_days() == 36500
+    assert "ARCHIVE_RETENTION_DAYS" in caplog.text
+
+
+def test_retention_days_at_cap_is_kept(monkeypatch, caplog):
+    monkeypatch.setenv("ARCHIVE_RETENTION_DAYS", "36500")
+    with caplog.at_level(logging.WARNING):
+        assert worker_manager.archive_retention_days() == 36500
+    assert "ARCHIVE_RETENTION_DAYS" not in caplog.text
+
+
 # --- ה-maintenance_worker (mock לכל קריאת DB) ---
 
 
@@ -170,3 +230,35 @@ async def test_maintenance_worker_deletes_old_archive_each_round(monkeypatch, ca
 
     assert deleted_with == [45, 45]  # פעם בכל סבב, עם הערך מהסביבה
     assert "3 archived jobs older than 45 days deleted" in caplog.text
+
+
+async def test_deletion_error_does_not_stop_the_rest_of_the_round(monkeypatch):
+    """כישלון במחיקה (למשל ערך שה-DB דוחה) לא מדלג על ניקוי ההודעות ועל עדכון מצב ה-worker."""
+    async def zero(*_args):
+        return 0
+
+    async def failing_delete(_days):
+        raise RuntimeError("timestamp out of range")
+
+    pruned = []
+
+    async def fake_prune():
+        pruned.append(1)
+        return 0
+
+    async def stop(_seconds):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(worker_manager, "auto_archive_old_applications", zero)
+    monkeypatch.setattr(worker_manager, "delete_archived_older_than", failing_delete)
+    monkeypatch.setattr(worker_manager, "prune_inbound_messages", fake_prune)
+    monkeypatch.setattr(worker_manager.asyncio, "sleep", stop)
+    monkeypatch.setattr(worker_manager, "_state", {})
+
+    with pytest.raises(asyncio.CancelledError):
+        await worker_manager.maintenance_worker(interval_seconds=1)
+
+    assert pruned == [1]
+    state = worker_manager._state["maintenance_worker"]
+    assert state["last_job_at"] is not None  # הסבב הושלם
+    assert "timestamp out of range" in state["last_error"]  # והכישלון נרשם
