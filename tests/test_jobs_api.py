@@ -672,3 +672,24 @@ async def test_job_id_at_the_int32_limit_is_404_not_500(db):
         r = await client.get(f"/api/jobs/{INT32_MAX}")
         r2 = await client.post(f"/api/jobs/{INT32_MAX}/manual-content", json={"content": "x"})
     assert (r.status_code, r2.status_code) == (404, 404)
+
+
+# --- קישור שאי אפשר לנרמל (פורט מחוץ לטווח, "http://[") ב-/jobs/url: 422 ולא 500 ---
+
+UNPARSABLE_URLS = ["http://a.com:99999/x", "http://a.com:abc/x", "http://[/x"]
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("bad_url", UNPARSABLE_URLS)
+async def test_add_url_that_cannot_be_normalized_returns_422(db, bad_url):
+    """
+    באג: normalize_job_url זורק ValueError על parts.port / IPv6 לא תקין, ול-JobSubmission לא היה
+    validator (בניגוד ל-TextSubmission אחרי T5) -> 500. לא נוספת אף משרה מהבקשה.
+    """
+    async with _client() as client:
+        single = await client.post("/api/jobs/url", json={"urls": [bad_url]})
+        mixed = await client.post(
+            "/api/jobs/url", json={"urls": ["https://jobs.example.com/ok", bad_url]}
+        )
+    assert (single.status_code, mixed.status_code) == (422, 422)
+    assert await get_all_jobs() == []

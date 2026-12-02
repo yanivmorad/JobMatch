@@ -24,6 +24,37 @@ async def test_extract_links_preview_does_not_need_a_db():
     assert all(not u.startswith("https://apps.apple.com") for u in body["jobs"])
 
 
+# קישור שאי אפשר לנרמל (normalize_job_url זורק ValueError: פורט מחוץ לטווח, "http://[") הפיל את כל
+# ההודעה ב-500, גם בתצוגה המקדימה וגם בקליטה (ingest_text, שגם הבוטים משתמשים בו). עכשיו הוא
+# ב-ignored עם "קישור לא תקין", ושאר הקישורים בהודעה נקלטים.
+BAD_LINKS_TEXT = (
+    "משרה 1: http://a.com:99999/x\n"
+    "משרה 2: https://jobs.example.com/good/1\n"
+    "משרה 3: http://[/broken"
+)
+
+
+async def test_extract_links_preview_with_unparsable_link():
+    async with _client() as client:
+        r = await client.post("/api/jobs/extract-links", json={"text": BAD_LINKS_TEXT})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["jobs"] == ["https://jobs.example.com/good/1"]
+    ignored = {i["url"]: i["reason"] for i in body["ignored"]}
+    assert ignored == {"http://a.com:99999/x": "קישור לא תקין", "http://[/broken": "קישור לא תקין"}
+
+
+@pytest.mark.db
+async def test_raw_text_with_unparsable_link_keeps_the_good_links(db):
+    async with _client() as client:
+        r = await client.post("/api/jobs/raw", json={"text": BAD_LINKS_TEXT})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["added_urls"] == ["https://jobs.example.com/good/1"]
+    assert {i["url"] for i in body["ignored"]} == {"http://a.com:99999/x", "http://[/broken"}
+    assert [j["url"] for j in await get_all_jobs()] == ["https://jobs.example.com/good/1"]
+
+
 @pytest.mark.db
 async def test_raw_text_adds_only_job_links(db):
     async with _client() as client:
