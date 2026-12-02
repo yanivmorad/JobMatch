@@ -35,10 +35,15 @@ the Profile tab.
 
 ### Without Docker
 
-Python 3.12 recommended (3.10 works), Node 22, a Postgres 12+.
+Python 3.12 (the same as the Dockerfile and CI; `.python-version` says so too), Node 22, a
+Postgres 12+. The local `.venv` used to be Python 3.10; if yours still is, recreate it with 3.12
+(on Windows: `winget install -e --id Python.Python.3.12 --scope user`, then `py -3.12 -m venv .venv`).
+Playwright's Chromium lives outside the venv (`%LOCALAPPDATA%\ms-playwright`), so a new venv
+with the same `playwright` version reuses it.
 
 ```bash
-python -m venv .venv && .venv/Scripts/activate      # Linux/macOS: source .venv/bin/activate
+py -3.12 -m venv .venv && .venv/Scripts/activate    # Linux/macOS: python3.12 -m venv .venv && source .venv/bin/activate
+python --version                                     # Python 3.12.x
 pip install -r requirements-dev.txt
 playwright install chromium                          # browser for the scraper fallback / HireMeTech
 run_server.bat                                       # or: python -m uvicorn src.server:app --reload
@@ -65,7 +70,10 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `main` and eve
   with Node 22 for the `tests/js/` checks. The job fails if any DB test is skipped with
   `TEST_DATABASE_URL not set`. No Playwright browser is installed, so `test_playwright_wait.py`
   is skipped there.
-- **dashboard**: `npm ci`, `npm run lint -- --max-warnings=0`, `npm run build` (Node 22).
+- **dashboard**: `npm ci`, `npm run lint -- --max-warnings=0`, `npm run build` (Node 22), and a
+  scan of the built `dist/assets/*.js` that fails if the detailed API request/response logging
+  (`console.groupCollapsed`, `"Payload:"`, `"Data:"`...) reached the production bundle. It uses the
+  same patterns as `tests/test_dashboard_prod_logging.py`, which the pytest job skips (no `npm ci` there).
 
 No secrets: the workflow has no Gemini / Jina / HireMeTech keys and makes no calls to them.
 
