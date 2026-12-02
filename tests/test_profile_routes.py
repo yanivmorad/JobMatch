@@ -133,3 +133,21 @@ async def test_saving_the_same_content_still_updates_updated_at(db, files):
     await pool.execute("UPDATE profile SET updated_at = $1 WHERE key = 'resume'", old)
     await profile_service.set_profile("resume", "זהה")
     assert await pool.fetchval("SELECT updated_at FROM profile WHERE key = 'resume'") > old
+
+
+@pytest.mark.parametrize("path,func", [("resume", "update_resume_content"), ("context", "update_context_content")])
+async def test_save_error_does_not_leak_exception_text(db, files, monkeypatch, path, func):
+    """F25: detail=str(e) שלח ללקוח טקסט של שגיאת DB. עכשיו הודעה קבועה, והפרטים רק בלוג."""
+    secret = "password=hunter2 host=db.internal.example"
+
+    async def boom(_content):
+        raise RuntimeError(secret)
+
+    from routes import profile_routes
+
+    monkeypatch.setattr(profile_routes, func, boom)
+    async with _client() as client:
+        r = await client.post(f"/api/profile/{path}", json={"content": "x"})
+    assert r.status_code == 500
+    assert secret not in r.text
+    assert r.json()["detail"] == "שמירת הפרופיל נכשלה"

@@ -260,3 +260,34 @@ def test_run_server_bat_host(tmp_path, dotenv, host, expected):
     out = _run_bat(tmp_path, dotenv, host)
     assert f"HOST=[{expected}]" in out, out
     assert "NOLEAK" in out, out  # HOST לא נשאר בחלון ה-cmd אחרי ההרצה
+
+
+# F24: /docs, /redoc ו-/openapi.json פתוחים בלי טוקן גם בענן
+_DOC_PATHS = ("/docs", "/redoc", "/openapi.json")
+
+
+async def _status_by_path(monkeypatch, token):
+    import importlib
+
+    if token is None:
+        monkeypatch.delenv("API_TOKEN", raising=False)
+    else:
+        monkeypatch.setenv("API_TOKEN", token)
+    importlib.reload(server)  # ה-app נוצר ברמת module: בונים אותו מחדש עם ההגדרה החדשה
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=server.app), base_url="http://test"
+        ) as client:
+            return {p: (await client.get(p)).status_code for p in _DOC_PATHS}
+    finally:
+        monkeypatch.undo()
+        importlib.reload(server)
+
+
+async def test_api_docs_are_closed_when_api_token_is_set(monkeypatch):
+    assert await _status_by_path(monkeypatch, TOKEN) == {p: 404 for p in _DOC_PATHS}
+
+
+async def test_api_docs_stay_open_without_api_token(monkeypatch):
+    codes = await _status_by_path(monkeypatch, None)
+    assert codes["/openapi.json"] == 200
