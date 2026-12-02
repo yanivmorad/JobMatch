@@ -17,6 +17,7 @@ import { taskService } from '../services/taskService';
 import { isFailed, isInPipeline, isProcessing } from '../constants/jobStatus';
 import { AUTO_ARCHIVE_STATUSES } from '../constants/statusConfig';
 import { currentRun, pollDelay, shouldRefetch } from '../utils/queueView';
+import { actionErrorMessage, deleteAllowingNotFound, isNotFound } from '../utils/apiErrors';
 import { verdictOf, relativeTime } from '../utils/jobView';
 
 // משרות שממתינות לניתוח בזמן שמכסת ה-AI נגמרה: בלי ההסבר הזה הן נראות "תקועות"
@@ -162,7 +163,8 @@ const Dashboard = () => {
       return true;
     } catch (err) {
       console.error('Update Failed:', err);
-      toast('העדכון נכשל. בדוק שהשרת פועל ונסה שוב.', 'danger');
+      // 404: המשרה כבר לא קיימת. הרענון שאחרי ההודעה מוריד אותה מהרשימה
+      toast(actionErrorMessage(err, 'העדכון נכשל. בדוק שהשרת פועל ונסה שוב.'), 'danger');
       await fetchJobs();
       return false;
     }
@@ -182,16 +184,17 @@ const Dashboard = () => {
       return true;
     } catch (err) {
       console.error('Status Update Failed:', err);
-      toast('עדכון הסטטוס נכשל. בדוק שהשרת פועל ונסה שוב.', 'danger');
+      toast(actionErrorMessage(err, 'עדכון הסטטוס נכשל. בדוק שהשרת פועל ונסה שוב.'), 'danger');
       await fetchJobs();
       return false;
     }
   };
 
-  // האישור נעשה בממשק (דיאלוג) לפני הקריאה הזו
+  // האישור נעשה בממשק (דיאלוג) לפני הקריאה הזו.
+  // 404 = המשרה כבר לא קיימת: גם זו הצלחה, והכרטיס יורד
   const handleDeleteJob = async (job) => {
     try {
-      await taskService.deleteJob(job.url);
+      await deleteAllowingNotFound(() => taskService.deleteJob(job.url));
       setJobs((prev) => prev.filter((j) => j.url !== job.url));
       toast('המשרה נמחקה');
       return true;
@@ -210,7 +213,9 @@ const Dashboard = () => {
       return true;
     } catch (err) {
       console.error('Retry Failed', err);
-      toast('לא הצלחתי להחזיר את המשרה לתור', 'danger');
+      toast(actionErrorMessage(err, 'לא הצלחתי להחזיר את המשרה לתור'), 'danger');
+      // משרה שכבר לא קיימת: מרעננים כדי שהכרטיס שלה ירד
+      if (isNotFound(err)) await fetchJobs();
       return false;
     }
   };
