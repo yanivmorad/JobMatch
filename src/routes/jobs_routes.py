@@ -119,13 +119,14 @@ async def add_text_job(submission: TextSubmission):
     לכל משרה ידנית מזהה ייחודי: קודם ה-URL נבנה מהשם בלבד, ומשרות עם אותו שם
     (למשל כל המשרות בלי כותרת) נבלעו בשקט ב-ON CONFLICT DO NOTHING.
 
-    url (לא חובה): הקישור למשרה. מנורמל כמו ב-/jobs/url ונשמר כ-url וכ-source_url של המשרה,
+    url (לא חובה): הקישור למשרה. מנורמל כמו ב-/jobs/url (כבר באימות של TextSubmission, כך שקישור
+    שאי אפשר לנרמל הוא 422 ולא 500) ונשמר כ-url וכ-source_url של המשרה,
     כך שהדשבורד מציג אותו כקישור, ומשרה שנשלחת אחר כך עם אותו קישור (ידנית או כקישור) מזוהה
     ככפולה. קישור שכבר קיים -> 409, כמו ב-/jobs/url (ולא שורה נוספת). המשרה לא נסרקת: הטקסט
     שהמשתמש הדביק הוא התיאור, והיא הולכת ישר ל-AI.
     """
     if submission.url:
-        job_url = normalize_job_url(submission.url)
+        job_url = submission.url  # מנורמל ב-TextSubmission
         await _raise_if_duplicate(job_url)
     else:
         job_url = f"manual://{uuid.uuid4().hex}"
