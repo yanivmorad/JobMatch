@@ -105,3 +105,32 @@ def test_intake_hook_retry_refreshes_and_explains_on_404():
     assert "isNotFound(" in after_catch
     assert "onJobAdded()" in after_catch
     assert "JOB_GONE_MESSAGE" in after_catch
+
+
+# --- T26: שדה קישור בטקסט ידני ---
+_MANUAL_LINK_JS = Path(__file__).resolve().parent / "js" / "manual_text_link.test.mjs"
+
+
+@needs_node
+def test_manual_text_link_logic_in_node():
+    result = subprocess.run(["node", "--test", str(_MANUAL_LINK_JS)], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_intake_sends_manual_link_and_clears_it_only_on_success():
+    src = _read("components/screens/IntakeScreen.jsx")
+    assert "textUrl" in src and 'type="url"' in src
+    # הקישור מועבר ל-handleTextSubmit (לא null קבוע), ומתנקה רק ב-callback של ההצלחה
+    assert "handleTextSubmit(text, title, url, () => {" in src
+    assert "setTextUrl('')" in src.split("handleTextSubmit(text, title, url")[1]
+    assert 'dir="ltr"' in src
+
+
+def test_manual_text_409_does_not_reach_rescan_flow():
+    hook = _read("hooks/useJobActions.js")
+    body = _function_body(hook, "handleTextSubmit")
+    assert "manualTextErrorMessage" in body
+    # ה-409 הידני נתפס לפני הענף שממלא duplicateJobs (שמציג "סריקה מחדש")
+    wrapper = _function_body(hook, "handleActionWrapper")
+    assert wrapper.index("options.errorMessage") < wrapper.index("response?.status === 409")
+    assert "else if (isNotFound(e))" in wrapper
