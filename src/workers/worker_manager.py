@@ -32,6 +32,7 @@ from typing import Callable, Dict
 
 from db.jobs_repository import (
     auto_archive_old_applications,
+    delete_archived_older_than,
     fail_or_retry,
     fetch_next_job,
     find_existing_job,
@@ -381,11 +382,44 @@ async def notifier_worker():
 
 
 MAINTENANCE_INTERVAL_SECONDS = 24 * 60 * 60
+DEFAULT_ARCHIVE_RETENTION_DAYS = 90
+# תקרה: 100 שנה. ערך גדול יותר שבר את כל סבב התחזוקה ("timestamp out of range", ומעל 2^31-1
+# שגיאת int4), כך שגם ניקוי ההודעות לא רץ.
+MAX_ARCHIVE_RETENTION_DAYS = 36500
+
+
+def archive_retention_days() -> int:
+    """
+    ARCHIVE_RETENTION_DAYS: אחרי כמה ימים בארכיון משרה נמחקת (T17, ברירת מחדל 90).
+    ריק / לא מוגדר -> ברירת המחדל. ערך לא תקין, 0 או שלילי -> ברירת המחדל עם אזהרה, בלי קריסה.
+    מעל MAX_ARCHIVE_RETENTION_DAYS -> התקרה, עם אזהרה.
+    אין "0 = כבוי": זו מחיקה, ו-0 היה יכול להתפרש גם כ"מחק מיד". לכיבוי בפועל: 36500 (100 שנה).
+    """
+    raw = (os.getenv("ARCHIVE_RETENTION_DAYS") or "").strip()
+    if not raw:
+        return DEFAULT_ARCHIVE_RETENTION_DAYS
+    try:
+        days = int(raw)
+    except ValueError:
+        days = 0
+    if days < 1:
+        logger.warning(
+            f"Invalid ARCHIVE_RETENTION_DAYS={raw!r} (expected a positive integer), "
+            f"using {DEFAULT_ARCHIVE_RETENTION_DAYS}"
+        )
+        return DEFAULT_ARCHIVE_RETENTION_DAYS
+    if days > MAX_ARCHIVE_RETENTION_DAYS:
+        logger.warning(
+            f"ARCHIVE_RETENTION_DAYS={raw!r} is above the maximum, using {MAX_ARCHIVE_RETENTION_DAYS}"
+        )
+        return MAX_ARCHIVE_RETENTION_DAYS
+    return days
 
 
 async def maintenance_worker(interval_seconds: float = MAINTENANCE_INTERVAL_SECONDS):
     """
     תחזוקה יומית: הגשות בלי מענה מעל 30 יום -> ghosted (לפי applied_at).
+    ומשרות בארכיון יותר מ-ARCHIVE_RETENTION_DAYS ימים (ברירת מחדל 90) נמחקות, בכל שלב.
     רץ מיד בהפעלה ואז פעם ב-interval. בשירות שנרדם (Render חינמי) הריצה בהפעלה
     היא זו שמבטיחה שזה קורה גם כשהשרת לא היה ער 24 שעות ברצף.
     """
@@ -395,6 +429,14 @@ async def maintenance_worker(interval_seconds: float = MAINTENANCE_INTERVAL_SECO
             count = await auto_archive_old_applications()
             if count:
                 logger.info(f"👻 Maintenance: {count} applications marked as ghosted")
+            try:
+                # try נפרד: כישלון במחיקה לא מדלג על ניקוי ההודעות ועל עדכון מצב ה-worker
+                retention = archive_retention_days()
+                deleted = await delete_archived_older_than(retention)
+                logger.info(f"🗑️ Maintenance: {deleted} archived jobs older than {retention} days deleted")
+            except Exception as e:
+                logger.error(f"❌ Maintenance: archive retention failed: {e}")
+                _touch("maintenance_worker", last_error=str(e)[:300])
             await prune_inbound_messages()
             _touch("maintenance_worker", last_job_at=time.time())
         except Exception as e:

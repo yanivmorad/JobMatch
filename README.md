@@ -27,8 +27,11 @@ cp .env.example .env          # fill in GEMINI_API_KEY, JINA_API_KEY (HIRE_ME_TE
 docker compose up --build
 ```
 
-Open http://localhost:8000 - the server serves the dashboard too. Postgres runs in the `db`
-container (exposed on `127.0.0.1:5434`); the schema is created on start-up. Your resume and
+Open http://127.0.0.1:8000 - the server serves the dashboard too. Postgres runs in the `db`
+container (exposed on `127.0.0.1:5434`); the schema is created on start-up. Both ports are
+published on `127.0.0.1` only, so other devices on your network can't reach the API (open without
+`API_TOKEN`) or the database. To use it from another device, change the `app` port in
+`docker-compose.yml` to `"8000:8000"` and set `API_TOKEN`. Your resume and
 personal context are read once from `data/resume.txt` and `data/Personal Context.txt` (or the
 `RESUME_TEXT` / `PERSONAL_CONTEXT_TEXT` env vars) and then live in the database - edit them in
 the Profile tab.
@@ -90,20 +93,30 @@ Reports go to `logs/`.
 
 ## Configuration
 
-See `.env.example` for every variable. The important ones:
+Every variable the server reads (`src/`); `.env.example` has the same list with comments. Empty =
+the default.
 
 | Variable | Purpose |
 |---|---|
 | `DATABASE_URL` | Postgres connection string (Neon/Supabase). Or `PG_*` locally. |
+| `PG_USER`, `PG_PASSWORD`, `PG_DB`, `PG_HOST`, `PG_PORT` | Local Postgres without Docker, used only when `DATABASE_URL` is empty (default host `localhost`, port `5432`). |
+| `DB_POOL_MAX` | Most connections in the server's DB pool (default `5`, at least 1). The pool opens one and closes idle ones after a minute, so Neon can sleep. |
 | `GEMINI_API_KEY` | Google AI Studio key (free tier). |
 | `JINA_API_KEY` | Jina Reader key (scraper). |
 | `API_TOKEN` | Shared secret: every `/api/*` call needs `Authorization: Bearer <token>`. Unset = open API (local only). |
+| `CORS_ORIGINS` | Browser origins allowed to call the API, comma separated. Default `*` (the auth is the header token, not cookies). |
 | `HOST` | Where the local server listens (`run_server.bat`, `python src/server.py`). Default `127.0.0.1` (this computer only); `0.0.0.0` opens it to your network, so set `API_TOKEN` too. Not used by Docker / Render, which always listen on `0.0.0.0`. |
+| `DASHBOARD_DIR` | The built dashboard the server serves at `/`. Default `dashboard/dist` (what `npm run build` and the Dockerfile produce). When the folder doesn't exist the server runs without it (API only). |
 | `HIRE_ME_TECH_TOKEN` | `auth_token` from hiremetech.com localStorage (sign in, DevTools → Application → Local Storage). Expires after **7 days**. Without a valid one HireMeTech jobs are still scored from HireMeTech's public API (full description, no company name or apply link). With one, the API gives the company's apply link - no browser needed, so it works on Render free too. |
 | `GEMINI_MODEL` / `GEMINI_MODELS` | One model, or a chain. Default chain: `gemini-3.5-flash-lite, gemini-2.5-flash-lite, gemini-3-flash-preview`. |
 | `GEMINI_RPM` / `GEMINI_RPD` | Local rate limit (default 10/min, no daily cap). |
+| `MAX_DESCRIPTION_CHARS` | The job description sent to the AI is cleaned and cut to this many characters (default 8000). |
+| `MAX_JOB_ATTEMPTS` | Automatic retries for transient failures (timeouts, 5xx, a crash mid-job) before `FAILED_*` (default 3). |
 | `ENABLE_PLAYWRIGHT` | `false` = no browser (saves ~300 MB RAM). |
 | `IDLE_POLL_MAX_SECONDS` | Safety-net queue polling when idle (default 3600). |
+| `ARCHIVE_RETENTION_DAYS` | Archived jobs are deleted automatically after this many days in the archive (default 90), by the daily maintenance. Any archived job, whatever its stage (archiving keeps the current stage, e.g. interview); jobs that are not archived are never deleted. Counted from the last change to the job, so it never deletes earlier. Max 36500 (100 years = keep forever). Invalid, 0 or negative = 90; above the max = 36500; both with a warning. |
+| `DEBUG_SCREENSHOTS` | `true` = the resolver saves debug screenshots to `$LOG_DIR/debug` (default off). |
+| `LOG_DIR` | Base folder for logs and debug output (default `logs/` in the project). |
 | `RESUME_TEXT`, `PERSONAL_CONTEXT_TEXT` (or `*_FILE`) | Seed the profile on first run. |
 | `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ALLOWED_NUMBERS` | The WhatsApp bot (all five, or the bot is off). See [WhatsApp bot](#whatsapp-bot). `WHATSAPP_GRAPH_VERSION` is optional (default `v27.0`). |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_CHAT_IDS` | The Telegram bot: the token from @BotFather turns it on; only the listed chat ids get answers (until then the bot answers only `/id`). See [Telegram bot](#telegram-bot). |
@@ -114,6 +127,21 @@ roles, mandatory degree...), scoring tiers and how to judge the chance of an int
 
 ## API (for the dashboard and future bots)
 
+Every route the server has (`src/routes/*`, `src/server.py`). The common rules:
+
+- **Token.** When `API_TOKEN` is set, every `/api/*` call needs `Authorization: Bearer <token>`
+  (or `X-API-Key: <token>`), otherwise 401 `Missing or invalid API token`. `/health`, `/ping`,
+  `/webhooks/*` and the dashboard itself need no token.
+- **Errors** are `HTTPException`s: `{"detail": ...}` with the status code.
+- **422** when the body or query does not validate: a missing field, a wrong type, an unknown
+  `action` (`/jobs/action`) or `status` (`/jobs/application-status`), `text` over 200,000
+  characters (`/jobs/raw`, `/jobs/extract-links`), a non-numeric `{id}` in `/jobs/{id}/manual-content`.
+- **404 `{"detail": "Job not found"}`** from every route that updates or deletes one job by
+  `url` / `id` (`DELETE /jobs`, `/jobs/action`, `/jobs/application-status`, `/jobs/manual-update`,
+  `/jobs/{id}/manual-content`, `/jobs/retry`), and from `GET /jobs/{id}`.
+- **409** for a link that already exists, matched by the job's `url` or `source_url` (the link it
+  was sent with): `detail: {message, url, date}`. The dashboard shows it as "scanned before".
+
 | Endpoint | |
 |---|---|
 | `POST /api/jobs/raw` `{text}` | Extract job links from raw text and queue them. Returns `added_jobs: [{id, url}]`, `skipped_urls` (existing jobs, with `id`) and `ignored` (non-job links with a reason; a link that cannot be parsed, e.g. a port out of range, is ignored as invalid and the rest of the message is still queued). |
@@ -122,16 +150,24 @@ roles, mandatory degree...), scoring tiers and how to judge the chance of an int
 | `GET /api/jobs/{id}` | One job, complete: `status`, `suitability_score`, `recommendation`, `showstoppers`, `model`..., plus what `/results` leaves out (`full_description`, `formatted_message`, `job_summary_hebrew`, `analysis_result`). The dashboard loads it when a job is opened. 404 when there is no such job, 422 for an id outside 1..2^31-1. |
 | `GET /api/results` | All jobs, light: without `full_description`, the raw `analysis_result`, `formatted_message` and `job_summary_hebrew` (get them from `GET /api/jobs/{id}`). |
 | `GET /api/jobs/queue` | Counts per status + a version (cheap polling) + whether the AI is paused by the quota. |
-| `POST /api/jobs/text` `{text, title?, company?, url?}` | A job pasted as text (skips scraping, straight to the AI). Returns `{id, url}`. `url` (optional) is the job's link: normalized like `/jobs/url` and saved as the job's `url`, so the dashboard links to it. An existing link (`url` or `source_url`) -> 409 as in `/jobs/url`; not an http(s) link -> 422. Without it the job gets a `manual://` id. |
+| `POST /api/jobs/url` `{urls: [...]}` | Queue a ready list of links (the browser extension). Each link is normalized like in `/jobs/raw`; non-http(s) links and repeats in the list are dropped. Returns `added`, `added_jobs: [{id, url}]`, `added_urls`, `skipped`, `skipped_urls` (existing jobs, with `id`). With a **single** link that already exists: 409. |
+| `POST /api/jobs/text` `{text, title?, company?, url?}` | A job pasted as text (skips scraping, straight to the AI). Returns `{message, url, id}`. `url` (optional) is the job's link: normalized like `/jobs/url` and saved as the job's `url`, so the dashboard links to it. An existing link (`url` or `source_url`) -> 409 as in `/jobs/url`; not an http(s) link -> 422. Without it the job gets a `manual://` id. |
+| `POST /api/jobs/{id}/manual-content` `{content}` | Text pasted for an existing job (e.g. after a failed scrape) becomes its description, and the job goes straight to the AI (`WAITING_FOR_AI`). Returns `{status: "success", message}`. 404 when there is no such job. |
+| `POST /api/jobs/manual-update` `{url, company, title, description}` | Edit a job's details and send it to the AI again. The job becomes `source=manual` (a later retry re-analyzes this text instead of scraping) and leaves the archive. 404 when there is no such job. |
+| `POST /api/jobs/retry?url=` | Retry from the failed stage. Returns `{message, status}` (the status it went back to). 404 when there is no such job. |
+| `POST /api/jobs/action` `{url, action}` | The user's decision. `action`: `applied` (application status `applied`, archived), `ignored` (`not_relevant`, archived), `archive` (archived, status `pending`), `none` (back to the board: `pending`, not archived). Anything else -> 422. 404 when there is no such job. |
+| `POST /api/jobs/application-status` `{url, status, is_archived?}` | The application status: `pending`, `not_relevant`, `applied`, `phone_screen`, `interview`, `rejected`, `ghosted` (anything else -> 422). Without `is_archived`, `not_relevant` / `rejected` / `ghosted` are archived and the rest are not. 404 when there is no such job. |
 | `DELETE /api/jobs?url=` | Delete by the job's current `url` or by the link it was sent with (`source_url`, e.g. a HireMeTech / short link already resolved), the same match as the duplicate check. Returns `deleted` (normally 1; every job matching the link). 404 when nothing matches. |
-| `POST /api/jobs/retry?url=` | Retry from the failed stage. 404 when there is no such job (as in every route that updates or deletes one job by `url`/`id`). |
+| `DELETE /api/history` | Delete every archived job. Returns `{message, deleted}`; an empty archive is not an error (200, `deleted: 0`). |
 | `GET/POST /api/profile/resume`, `/api/profile/context` | The profile (stored in the DB). `GET` returns `{content, updated_at}`, `POST {content}` returns `{message, updated_at}`. `updated_at` is ISO 8601 (UTC), set on every save, `null` when nothing was saved yet. |
 | `GET /health` | No token: `status`, `uptime_seconds`, `db.ok` (+ `latency_ms`) and `running` per worker. No error text. 503 when degraded. |
 | `GET /api/health` | The full detail (token required): DB error, per-worker counters and last error, AI quota state per model, HireMeTech token expiry. Same 200/503 as `/health`. |
 | `GET /ping` | Liveness without touching the DB (for health checks / keep-alive). |
-| `GET /webhooks/whatsapp` | Meta's one-time webhook verification (echoes `hub.challenge`). 404 while the bot is not configured. |
-| `POST /webhooks/whatsapp` | Incoming WhatsApp messages. No `API_TOKEN`: checked by the `X-Hub-Signature-256` signature (App Secret). |
-| `POST /webhooks/telegram` | Incoming Telegram updates. No `API_TOKEN`: checked by the `X-Telegram-Bot-Api-Secret-Token` header (derived from the bot token). 404 while the bot is not configured. |
+| `GET /webhooks/whatsapp` | Meta's one-time webhook verification (echoes `hub.challenge`; a wrong verify token -> 403). 404 while the bot is not configured. |
+| `POST /webhooks/whatsapp` | Incoming WhatsApp messages. No `API_TOKEN`: checked by the `X-Hub-Signature-256` signature (App Secret) -> 401 when it doesn't match. Answers `{ok: true}` at once and works in the background. 413 over 4 MB, 400 for invalid JSON, 404 while the bot is not configured. |
+| `POST /webhooks/telegram` | Incoming Telegram updates. No `API_TOKEN`: checked by the `X-Telegram-Bot-Api-Secret-Token` header (derived from the bot token) -> 401 when it doesn't match. Answers `{ok: true}` at once and works in the background. 413 over 4 MB, 400 for invalid JSON, 404 while the bot is not configured. |
+| `GET /` (and any other path) | The built dashboard (`dashboard/dist`, or `DASHBOARD_DIR`), when that folder exists. Registered last, so it never hides a route above. |
+| `GET /docs`, `/docs/oauth2-redirect`, `/redoc`, `/openapi.json` | FastAPI's generated API docs (no token; they describe the routes, they don't return data). |
 
 A bot only needs `POST /api/jobs/raw` with the message text and then `GET /api/jobs/{id}` until
 the status is `COMPLETED` (or a failure status). The WhatsApp bot does this inside the server: it
