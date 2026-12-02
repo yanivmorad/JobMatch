@@ -18,6 +18,7 @@ import { isFailed, isInPipeline, isProcessing } from '../constants/jobStatus';
 import { AUTO_ARCHIVE_STATUSES } from '../constants/statusConfig';
 import { currentRun, pollDelay, shouldRefetch } from '../utils/queueView';
 import { actionErrorMessage, deleteAllowingNotFound, isNotFound } from '../utils/apiErrors';
+import { describeError } from '../utils/errorLog';
 import { verdictOf, relativeTime } from '../utils/jobView';
 
 // משרות שממתינות לניתוח בזמן שמכסת ה-AI נגמרה: בלי ההסבר הזה הן נראות "תקועות"
@@ -61,7 +62,7 @@ const Dashboard = () => {
       setOffline(false);
       setLoadState('ready');
     } catch (err) {
-      console.error('Connection Error', err);
+      console.error('Connection Error', describeError(err));
       setOffline(true);
     }
   };
@@ -78,7 +79,7 @@ const Dashboard = () => {
         setLoadState('ready');
       })
       .catch((err) => {
-        console.error('Connection Error', err);
+        console.error('Connection Error', describeError(err));
         if (!cancelled) setLoadState('error');
       });
     return () => { cancelled = true; };
@@ -117,7 +118,7 @@ const Dashboard = () => {
           else setSyncedAt(Date.now());
           queueVersion.current = snapshot.version;
         } catch (err) {
-          console.error('Queue poll failed', err);
+          console.error('Queue poll failed', describeError(err));
           if (!stopped) setOffline(true);
         }
       }
@@ -162,7 +163,7 @@ const Dashboard = () => {
       if (action === 'manual_update') toast('נשמר. המשרה נשלחה לניתוח');
       return true;
     } catch (err) {
-      console.error('Update Failed:', err);
+      console.error('Update Failed:', describeError(err));
       // 404: המשרה כבר לא קיימת. הרענון שאחרי ההודעה מוריד אותה מהרשימה
       toast(actionErrorMessage(err, 'העדכון נכשל. בדוק שהשרת פועל ונסה שוב.'), 'danger');
       await fetchJobs();
@@ -183,7 +184,7 @@ const Dashboard = () => {
       await fetchJobs();
       return true;
     } catch (err) {
-      console.error('Status Update Failed:', err);
+      console.error('Status Update Failed:', describeError(err));
       toast(actionErrorMessage(err, 'עדכון הסטטוס נכשל. בדוק שהשרת פועל ונסה שוב.'), 'danger');
       await fetchJobs();
       return false;
@@ -199,7 +200,7 @@ const Dashboard = () => {
       toast('המשרה נמחקה');
       return true;
     } catch (err) {
-      console.error('Delete Failed', err);
+      console.error('Delete Failed', describeError(err));
       toast('המחיקה נכשלה', 'danger');
       return false;
     }
@@ -212,7 +213,7 @@ const Dashboard = () => {
       toast('המשרה חזרה לתור');
       return true;
     } catch (err) {
-      console.error('Retry Failed', err);
+      console.error('Retry Failed', describeError(err));
       toast(actionErrorMessage(err, 'לא הצלחתי להחזיר את המשרה לתור'), 'danger');
       // משרה שכבר לא קיימת: מרעננים כדי שהכרטיס שלה ירד
       if (isNotFound(err)) await fetchJobs();
@@ -226,7 +227,7 @@ const Dashboard = () => {
       await fetchJobs();
       toast('הארכיון נוקה');
     } catch (err) {
-      console.error('Clear history failed', err);
+      console.error('Clear history failed', describeError(err));
       toast('ניקוי הארכיון נכשל', 'danger');
     }
   };

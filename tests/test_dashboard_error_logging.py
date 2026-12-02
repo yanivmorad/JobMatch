@@ -77,6 +77,29 @@ def _is_raw_error(arg: str) -> bool:
     return False
 
 
+def _strip_comments(src: str) -> str:
+    """מוחק הערות // ו-/* */ (בהערות מותר לכתוב console.error(..., err)), ושומר על מספרי השורות."""
+    out, i = [], 0
+    while i < len(src):
+        ch = src[i]
+        if ch in "'\"`":
+            j = _skip_string(src, i)
+            out.append(src[i:j])
+            i = j
+        elif src.startswith("//", i):
+            j = src.find("\n", i)
+            i = len(src) if j == -1 else j
+        elif src.startswith("/*", i):
+            j = src.find("*/", i + 2)
+            j = len(src) if j == -1 else j + 2
+            out.append("\n" * src.count("\n", i, j))
+            i = j
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
 def _strip_dev_block(src: str) -> str:
     """מוחק את הבלוק `if (import.meta.env.DEV) { ... }` (הלוגים המפורטים, רק ב-vite dev)."""
     m = re.search(r"if \(import\.meta\.env\.DEV\) \{", src)
@@ -110,7 +133,7 @@ def _raw_error_logs(src: str) -> list[str]:
 def _sources():
     for path in sorted(DASHBOARD_SRC.rglob("*")):
         if path.suffix in (".js", ".jsx") and path.is_file():
-            src = path.read_text(encoding="utf-8")
+            src = _strip_comments(path.read_text(encoding="utf-8"))
             if path == TASK_SERVICE:
                 src = _strip_dev_block(src)
             yield path.relative_to(ROOT).as_posix(), src
@@ -156,6 +179,9 @@ def test_scanner_flags_raw_errors_and_allows_descriptions():
         assert _raw_error_logs(snippet), snippet
     for snippet in allowed:
         assert not _raw_error_logs(snippet), snippet
+    # הערה שמתארת את הבאג אינה קריאה, אבל קוד אחרי הערה כן נסרק
+    assert not _raw_error_logs(_strip_comments("// console.error(..., err)\n/* console.log(e) */"))
+    assert _raw_error_logs(_strip_comments("const u = 'http://x'; // c\nconsole.error(err);"))
 
 
 def test_dev_block_is_the_only_exception():

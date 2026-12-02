@@ -3,6 +3,7 @@ import { AlertCircle, Check, Loader2, RefreshCw } from 'lucide-react';
 import Button from '../ui/Button';
 import { taskService } from '../../services/taskService';
 import { formatUpdatedAt, saveDirtyFields } from './profileSave';
+import { describeError } from '../../utils/errorLog';
 
 // "עודכן לאחרונה": updated_at מה-API. null = לא נשמר עדיין. ערך שלא מתפרש = לא מציגים כלום
 // (לא "לא נשמר עדיין", כי הוא כן נשמר).
@@ -66,7 +67,7 @@ const ProfileScreen = () => {
     return Promise.all([taskService.getResume(), taskService.getContext()])
       .then(([r, c]) => applyLoaded(r, c))
       .catch((error) => {
-        console.error('Error loading profile:', error);
+        console.error('Error loading profile:', describeError(error));
         setLoadError(true);
       })
       .finally(() => setLoading(false));
@@ -79,7 +80,7 @@ const ProfileScreen = () => {
         if (!cancelled) applyLoaded(r, c);
       })
       .catch((error) => {
-        console.error('Error loading profile:', error);
+        console.error('Error loading profile:', describeError(error));
         if (!cancelled) setLoadError(true);
       })
       .finally(() => { if (!cancelled) setLoading(false); });
@@ -110,7 +111,7 @@ const ProfileScreen = () => {
         setTimeout(() => setMessage(null), 4000);
       }
     } catch (error) {
-      console.error('Error saving profile:', error);
+      console.error('Error saving profile:', describeError(error));
       setMessage({ type: 'error', text: 'השמירה נכשלה. השינויים עדיין כאן. בדוק שהשרת פועל ונסה שוב.' });
     } finally {
       setSaving(false);
