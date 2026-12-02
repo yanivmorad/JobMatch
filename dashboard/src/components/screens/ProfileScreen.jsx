@@ -1,15 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, Check, Loader2, RefreshCw } from 'lucide-react';
 import Button from '../ui/Button';
 import { taskService } from '../../services/taskService';
+import { formatUpdatedAt, saveDirtyFields } from './profileSave';
 
-// "עודכן לאחרונה": updated_at מה-API (ISO), בתאריך ושעה עבריים
-const updatedFmt = new Intl.DateTimeFormat('he-IL', { dateStyle: 'short', timeStyle: 'short' });
-
+// "עודכן לאחרונה": updated_at מה-API. null = לא נשמר עדיין. ערך שלא מתפרש = לא מציגים כלום
+// (לא "לא נשמר עדיין", כי הוא כן נשמר).
 const LastUpdated = ({ updatedAt }) => {
-  const date = updatedAt ? new Date(updatedAt) : null;
-  if (!date || Number.isNaN(date.getTime())) return <span>לא נשמר עדיין</span>;
-  return <span>עודכן לאחרונה: <time dateTime={updatedAt}>{updatedFmt.format(date)}</time></span>;
+  if (updatedAt == null) return <span>לא נשמר עדיין</span>;
+  const text = formatUpdatedAt(updatedAt);
+  if (!text) return null;
+  return <span>עודכן לאחרונה: <time dateTime={updatedAt}>{text}</time></span>;
 };
 
 const Editor = ({ id, label, hint, value, onChange, dirty, placeholder, loading, updatedAt }) => (
@@ -51,12 +52,13 @@ const ProfileScreen = () => {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState(null);
 
-  const applyLoaded = (r, c) => {
+  // רק setters (יציבים), ולכן useCallback בלי תלויות, ו-useEffect יכול להשתמש בה
+  const applyLoaded = useCallback((r, c) => {
     setResume(r.content || '');
     setContext(c.content || '');
     setSaved({ resume: r.content || '', context: c.content || '' });
-    setUpdatedAt({ resume: r.updated_at || null, context: c.updated_at || null });
-  };
+    setUpdatedAt({ resume: r.updated_at ?? null, context: c.updated_at ?? null });
+  }, []);
 
   const load = () => {
     setLoading(true);
@@ -74,11 +76,7 @@ const ProfileScreen = () => {
     let cancelled = false;
     Promise.all([taskService.getResume(), taskService.getContext()])
       .then(([r, c]) => {
-        if (cancelled) return;
-        setResume(r.content || '');
-        setContext(c.content || '');
-        setSaved({ resume: r.content || '', context: c.content || '' });
-        setUpdatedAt({ resume: r.updated_at || null, context: c.updated_at || null });
+        if (!cancelled) applyLoaded(r, c);
       })
       .catch((error) => {
         console.error('Error loading profile:', error);
@@ -86,7 +84,7 @@ const ProfileScreen = () => {
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, []);
+  }, [applyLoaded]);
 
   const dirtyResume = resume !== saved.resume;
   const dirtyContext = context !== saved.context;
@@ -96,11 +94,21 @@ const ProfileScreen = () => {
     setSaving(true);
     setMessage(null);
     try {
-      const [r, c] = await Promise.all([taskService.saveResume(resume), taskService.saveContext(context)]);
-      setSaved({ resume, context });
-      setUpdatedAt({ resume: r?.updated_at || null, context: c?.updated_at || null });
-      setMessage({ type: 'success', text: 'נשמר. הניתוחים הבאים ישתמשו בגרסה הזו.' });
-      setTimeout(() => setMessage(null), 4000);
+      // רק שדה שנערך נשמר ומקבל updated_at חדש. בכישלון חלקי השדה שנשמר נשאר שמור,
+      // והשדה שנכשל נשאר מסומן "נערך" (saved שלו לא השתנה).
+      const result = await saveDirtyFields(
+        { resume, context },
+        { resume: dirtyResume, context: dirtyContext },
+        { resume: taskService.saveResume, context: taskService.saveContext },
+      );
+      setSaved((prev) => ({ ...prev, ...result.saved }));
+      setUpdatedAt((prev) => ({ ...prev, ...result.updatedAt }));
+      if (result.failed.length) {
+        setMessage({ type: 'error', text: 'השמירה נכשלה. השינויים עדיין כאן. בדוק שהשרת פועל ונסה שוב.' });
+      } else {
+        setMessage({ type: 'success', text: 'נשמר. הניתוחים הבאים ישתמשו בגרסה הזו.' });
+        setTimeout(() => setMessage(null), 4000);
+      }
     } catch (error) {
       console.error('Error saving profile:', error);
       setMessage({ type: 'error', text: 'השמירה נכשלה. השינויים עדיין כאן. בדוק שהשרת פועל ונסה שוב.' });
