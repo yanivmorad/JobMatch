@@ -37,9 +37,11 @@ the Profile tab.
 
 Python 3.12 (the same as the Dockerfile and CI; `.python-version` says so too), Node 22, a
 Postgres 12+. The local `.venv` used to be Python 3.10; if yours still is, recreate it with 3.12
-(on Windows: `winget install -e --id Python.Python.3.12 --scope user`, then `py -3.12 -m venv .venv`).
-Playwright's Chromium lives outside the venv (`%LOCALAPPDATA%\ms-playwright`), so a new venv
-with the same `playwright` version reuses it.
+(on Windows: `winget install -e --id Python.Python.3.12 --scope user`, then
+`py -3.12 -m venv --clear .venv`). Without `--clear` the old 3.10 packages stay in the folder and
+the venv is broken; alternatively rename or delete the old `.venv` first (e.g. `ren .venv .venv310`).
+Then reinstall `requirements-dev.txt` as below. On Windows, Playwright's Chromium lives outside the
+venv (`%LOCALAPPDATA%\ms-playwright`), so a new venv with the same `playwright` version reuses it.
 
 ```bash
 py -3.12 -m venv .venv && .venv/Scripts/activate    # Linux/macOS: python3.12 -m venv .venv && source .venv/bin/activate

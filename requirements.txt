@@ -1,4 +1,4 @@
-# Runtime dependencies (pinned to the versions verified in this project's venv, Python 3.12, like the Dockerfile and CI)
+# Runtime dependencies (pinned to the versions verified in CI and the Docker image, Python 3.12)
 fastapi==0.128.0
 uvicorn==0.40.0
 pydantic==2.12.5
