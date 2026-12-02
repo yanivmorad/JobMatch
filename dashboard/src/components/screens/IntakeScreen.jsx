@@ -106,10 +106,20 @@ const RawImport = ({ rawInput, setRawInput, duplicateJobs, setDuplicateJobs, sub
 };
 
 // --- טקסט של משרה (בלי קישור) ---
-const ManualText = ({ textTitle, setTextTitle, textInput, setTextInput, submitStatus, onSubmit }) => (
+const ManualText = ({ textTitle, setTextTitle, textUrl, setTextUrl, textInput, setTextInput, submitStatus, onSubmit }) => (
   <div className="flex flex-col gap-3 flex-1 min-h-0">
     <label className="flex flex-col gap-1.5 text-xs font-semibold text-ink-2">כותרת או שם החברה (לא חובה)
       <input value={textTitle} onChange={(e) => setTextTitle(e.target.value)} className={`${fieldCls} py-2.5 text-sm font-normal text-ink`} dir="auto" />
+    </label>
+    <label className="flex flex-col gap-1.5 text-xs font-semibold text-ink-2">קישור למשרה (לא חובה)
+      <input
+        type="url"
+        value={textUrl}
+        onChange={(e) => setTextUrl(e.target.value)}
+        placeholder="https://… הקישור שממנו הגיע הטקסט"
+        className={`${fieldCls} py-2.5 text-sm font-normal text-ink text-start`}
+        dir="ltr"
+      />
     </label>
     <label className="flex flex-col gap-1.5 text-xs font-semibold text-ink-2 flex-1">תיאור המשרה
       <textarea
@@ -125,7 +135,7 @@ const ManualText = ({ textTitle, setTextTitle, textInput, setTextInput, submitSt
     {submitStatus === 'success' && <p role="status" className="text-[13px] text-go font-medium">נשלח לניתוח.</p>}
     <div className="pt-3 border-t border-line flex items-center gap-3">
       <span className="flex-1 text-xs text-ink-3 num">{textInput.length.toLocaleString('he-IL')} תווים</span>
-      <Button variant="primary" onClick={() => onSubmit(textInput, textTitle)} disabled={!textInput.trim() || submitStatus === 'sending'}>
+      <Button variant="primary" onClick={() => onSubmit(textInput, textTitle, textUrl)} disabled={!textInput.trim() || submitStatus === 'sending'}>
         {submitStatus === 'sending' ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <Sparkles size={16} aria-hidden />}
         ניתוח הטקסט
       </Button>
@@ -180,6 +190,7 @@ const IntakeScreen = ({ pendingJobs, runJobs, onJobAdded, onOpenJob }) => {
   const [rawInput, setRawInput] = useState('');
   const [textInput, setTextInput] = useState('');
   const [textTitle, setTextTitle] = useState('');
+  const [textUrl, setTextUrl] = useState('');
   const [jobToFix, setJobToFix] = useState(null);
   const [busyUrl, setBusyUrl] = useState(null);
   const [confirm, confirmEl] = useConfirm();
@@ -256,10 +267,12 @@ const IntakeScreen = ({ pendingJobs, runJobs, onJobAdded, onOpenJob }) => {
             <ManualText
               textTitle={textTitle}
               setTextTitle={setTextTitle}
+              textUrl={textUrl}
+              setTextUrl={setTextUrl}
               textInput={textInput}
               setTextInput={setTextInput}
               submitStatus={submitStatus}
-              onSubmit={(text, title) => handleTextSubmit(text, title, null, () => { setTextInput(''); setTextTitle(''); })}
+              onSubmit={(text, title, url) => handleTextSubmit(text, title, url, () => { setTextInput(''); setTextTitle(''); setTextUrl(''); })}
             />
           )}
         </div>
