@@ -104,6 +104,7 @@ See `.env.example` for every variable. The important ones:
 | `GEMINI_RPM` / `GEMINI_RPD` | Local rate limit (default 10/min, no daily cap). |
 | `ENABLE_PLAYWRIGHT` | `false` = no browser (saves ~300 MB RAM). |
 | `IDLE_POLL_MAX_SECONDS` | Safety-net queue polling when idle (default 3600). |
+| `ARCHIVE_RETENTION_DAYS` | Archived jobs are deleted automatically after this many days in the archive (default 90), by the daily maintenance. Any archived job, whatever its stage (archiving keeps the current stage, e.g. interview); jobs that are not archived are never deleted. Counted from the last change to the job, so it never deletes earlier. Max 36500 (100 years = keep forever). Invalid, 0 or negative = 90; above the max = 36500; both with a warning. |
 | `RESUME_TEXT`, `PERSONAL_CONTEXT_TEXT` (or `*_FILE`) | Seed the profile on first run. |
 | `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ALLOWED_NUMBERS` | The WhatsApp bot (all five, or the bot is off). See [WhatsApp bot](#whatsapp-bot). `WHATSAPP_GRAPH_VERSION` is optional (default `v27.0`). |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_CHAT_IDS` | The Telegram bot: the token from @BotFather turns it on; only the listed chat ids get answers (until then the bot answers only `/id`). See [Telegram bot](#telegram-bot). |

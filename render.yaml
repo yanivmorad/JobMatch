@@ -61,5 +61,8 @@ services:
       # Workers are woken by new jobs; rare polling lets Neon scale to zero (CU-hours)
       - key: IDLE_POLL_MAX_SECONDS
         value: "3600"
+      # Archived jobs older than this many days are deleted by the daily maintenance (same as the default)
+      - key: ARCHIVE_RETENTION_DAYS
+        value: "90"
       - key: GEMINI_RPM
         value: "10"
