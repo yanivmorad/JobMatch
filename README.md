@@ -116,10 +116,11 @@ roles, mandatory degree...), scoring tiers and how to judge the chance of an int
 
 | Endpoint | |
 |---|---|
-| `POST /api/jobs/raw` `{text}` | Extract job links from raw text and queue them. Returns `added_jobs: [{id, url}]`, `skipped_urls` (existing jobs, with `id`) and `ignored` (non-job links with a reason). |
+| `POST /api/jobs/raw` `{text}` | Extract job links from raw text and queue them. Returns `added_jobs: [{id, url}]`, `skipped_urls` (existing jobs, with `id`) and `ignored` (non-job links with a reason; a link that cannot be parsed, e.g. a port out of range, is ignored as invalid and the rest of the message is still queued). |
+| `POST /api/jobs/url` `{urls}` | A ready list of links (the browser extension). A single link that already exists -> 409. A link that cannot be parsed (port out of range, `http://[`) -> 422 for the whole request. |
 | `POST /api/jobs/extract-links` `{text}` | Preview only, nothing saved. |
-| `GET /api/jobs/{id}` | One job: `status`, `suitability_score`, `recommendation`, `showstoppers`, `model`... |
-| `GET /api/results` | All jobs. |
+| `GET /api/jobs/{id}` | One job, complete: `status`, `suitability_score`, `recommendation`, `showstoppers`, `model`..., plus what `/results` leaves out (`full_description`, `formatted_message`, `job_summary_hebrew`, `analysis_result`). The dashboard loads it when a job is opened. 404 when there is no such job, 422 for an id outside 1..2^31-1. |
+| `GET /api/results` | All jobs, light: without `full_description`, the raw `analysis_result`, `formatted_message` and `job_summary_hebrew` (get them from `GET /api/jobs/{id}`). |
 | `GET /api/jobs/queue` | Counts per status + a version (cheap polling) + whether the AI is paused by the quota. |
 | `POST /api/jobs/text` `{text, title?, company?, url?}` | A job pasted as text (skips scraping, straight to the AI). Returns `{id, url}`. `url` (optional) is the job's link: normalized like `/jobs/url` and saved as the job's `url`, so the dashboard links to it. An existing link (`url` or `source_url`) -> 409 as in `/jobs/url`; not an http(s) link -> 422. Without it the job gets a `manual://` id. |
 | `DELETE /api/jobs?url=` | Delete by the job's current `url` or by the link it was sent with (`source_url`, e.g. a HireMeTech / short link already resolved), the same match as the duplicate check. Returns `deleted` (normally 1; every job matching the link). 404 when nothing matches. |
