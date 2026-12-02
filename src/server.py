@@ -81,7 +81,19 @@ async def lifespan(app: FastAPI):
     await close_pool()
 
 
-app = FastAPI(title="JobMatch Lite", lifespan=lifespan)
+def _docs_settings() -> dict:
+    """
+    /docs, /redoc ו-/openapi.json חושפים את מבנה ה-API ללא טוקן, לכן כשהשירות מוגן ב-API_TOKEN
+    (כמו בענן) הם כבויים (404). בלי API_TOKEN (פיתוח מקומי) הם נשארים.
+    ההחלטה נלקחת פעם אחת, בזמן יצירת ה-app (ה-.env כבר נטען ב-import של db.postgres), בניגוד ל-auth
+    שקורא את הטוקן בכל בקשה: שינוי הטוקן דורש עלייה מחדש של השירות, וב-Render זה קורה ממילא.
+    """
+    if configured_token():
+        return {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    return {}
+
+
+app = FastAPI(title="JobMatch Lite", lifespan=lifespan, **_docs_settings())
 
 app.add_middleware(
     CORSMiddleware,

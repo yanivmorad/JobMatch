@@ -166,7 +166,7 @@ Every route the server has (`src/routes/*`, `src/server.py`). The common rules:
 | `POST /webhooks/whatsapp` | Incoming WhatsApp messages. No `API_TOKEN`: checked by the `X-Hub-Signature-256` signature (App Secret) -> 401 when it doesn't match. Answers `{ok: true}` at once and works in the background. 413 over 4 MB, 400 for invalid JSON, 404 while the bot is not configured. |
 | `POST /webhooks/telegram` | Incoming Telegram updates. No `API_TOKEN`: checked by the `X-Telegram-Bot-Api-Secret-Token` header (derived from the bot token) -> 401 when it doesn't match. Answers `{ok: true}` at once and works in the background. 413 over 4 MB, 400 for invalid JSON, 404 while the bot is not configured. |
 | `GET /` (and any other path) | The built dashboard (`dashboard/dist`, or `DASHBOARD_DIR`), when that folder exists. Registered last, so it never hides a route above. |
-| `GET /docs`, `/docs/oauth2-redirect`, `/redoc`, `/openapi.json` | FastAPI's generated API docs (no token; they describe the routes, they don't return data). |
+| `GET /docs`, `/docs/oauth2-redirect`, `/redoc`, `/openapi.json` | FastAPI's generated API docs. Only served when `API_TOKEN` is not set (local dev); with `API_TOKEN` (cloud) they answer 404, since they describe the routes. Decided at startup, so changing the token needs a restart. |
 
 A bot only needs `POST /api/jobs/raw` with the message text and then `GET /api/jobs/{id}` until
 the status is `COMPLETED` (or a failure status). The WhatsApp bot does this inside the server: it
