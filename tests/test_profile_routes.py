@@ -2,6 +2,8 @@
 הפרופיל (קורות חיים + הקשר) נשמר ב-DB.
 באג (שלב 6): עריכה בלשונית הפרופיל נכתבה לקובץ ב-data/, שנמחק בכל דיפלוי ב-Render.
 """
+from datetime import datetime, timezone
+
 import httpx
 import pytest
 
@@ -34,8 +36,8 @@ def _client():
 async def test_profile_routes_are_mounted_under_api_profile(db, files):
     """באג: profile_routes לא היה מחובר, והדשבורד קיבל 404 על /api/profile/*."""
     async with _client() as client:
-        assert (await client.get("/api/profile/resume")).json() == {"content": "קורות חיים מקובץ"}
-        assert (await client.get("/api/profile/context")).json() == {"content": "הקשר מקובץ"}
+        assert (await client.get("/api/profile/resume")).json()["content"] == "קורות חיים מקובץ"
+        assert (await client.get("/api/profile/context")).json()["content"] == "הקשר מקובץ"
 
 
 async def test_first_read_seeds_the_db_and_edits_stay_in_the_db(db, files):
@@ -44,7 +46,7 @@ async def test_first_read_seeds_the_db_and_edits_stay_in_the_db(db, files):
         await client.get("/api/profile/resume")  # seed מהקובץ
         r = await client.post("/api/profile/resume", json={"content": "קורות חיים חדשים"})
         assert r.status_code == 200
-        assert (await client.get("/api/profile/resume")).json() == {"content": "קורות חיים חדשים"}
+        assert (await client.get("/api/profile/resume")).json()["content"] == "קורות חיים חדשים"
 
     pool = await get_pool()
     assert await pool.fetchval("SELECT content FROM profile WHERE key = 'resume'") == "קורות חיים חדשים"
@@ -77,3 +79,56 @@ async def test_missing_profile_returns_empty(db, files):
     for f in files:
         f.unlink()
     assert await profile_service.get_profile("resume") == ""
+
+
+# T10: "עודכן לאחרונה" במסך הפרופיל. ה-API מחזיר updated_at (ISO 8601 עם אזור זמן), או null כשאין שורה.
+
+def _parse_iso(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    assert parsed.tzinfo is not None, f"updated_at without a time zone: {value}"
+    return parsed
+
+
+async def test_get_returns_null_updated_at_when_nothing_was_saved(db, files):
+    for f in files:
+        f.unlink()
+    async with _client() as client:
+        for path in ("/api/profile/resume", "/api/profile/context"):
+            assert (await client.get(path)).json() == {"content": "", "updated_at": None}
+
+
+async def test_get_returns_updated_at_as_iso(db, files):
+    async with _client() as client:
+        body = (await client.get("/api/profile/context")).json()  # seed מהקובץ = השמירה הראשונה ב-DB
+    assert body["content"] == "הקשר מקובץ"
+    stored = await (await get_pool()).fetchval("SELECT updated_at FROM profile WHERE key = 'context'")
+    assert _parse_iso(body["updated_at"]) == stored
+
+
+@pytest.mark.parametrize("key", ["resume", "context"])
+async def test_save_updates_updated_at_and_returns_it(db, files, key):
+    pool = await get_pool()
+    await profile_service.set_profile(key, "גרסה ישנה")
+    old = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    await pool.execute("UPDATE profile SET updated_at = $1 WHERE key = $2", old, key)
+
+    async with _client() as client:
+        r = await client.post(f"/api/profile/{key}", json={"content": "גרסה חדשה"})
+        assert r.status_code == 200
+        saved_at = _parse_iso(r.json()["updated_at"])
+        got = (await client.get(f"/api/profile/{key}")).json()
+
+    assert saved_at > old
+    assert got["content"] == "גרסה חדשה"
+    assert _parse_iso(got["updated_at"]) == saved_at
+    assert await pool.fetchval("SELECT updated_at FROM profile WHERE key = $1", key) == saved_at
+
+
+async def test_saving_the_same_content_still_updates_updated_at(db, files):
+    """כל שמירה מעדכנת, גם בלי שינוי בתוכן (המשתמש רואה מתי לחץ "שמירה" לאחרונה)."""
+    pool = await get_pool()
+    await profile_service.set_profile("resume", "זהה")
+    old = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    await pool.execute("UPDATE profile SET updated_at = $1 WHERE key = 'resume'", old)
+    await profile_service.set_profile("resume", "זהה")
+    assert await pool.fetchval("SELECT updated_at FROM profile WHERE key = 'resume'") > old
