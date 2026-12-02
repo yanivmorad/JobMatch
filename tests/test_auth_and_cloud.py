@@ -71,13 +71,30 @@ async def test_cors_preflight_does_not_need_the_token(monkeypatch):
 # --- ENABLE_PLAYWRIGHT=false (שרת עם מעט זיכרון) ---
 
 
+class _SpaShellSession:
+    """במקום requests.Session: הורדת ה-HTML הישירה מקבלת שלד SPA ריק (כמו רוב אתרי ה-ATS)."""
+
+    def __init__(self):
+        self.calls = []
+
+    def get(self, url, headers=None, timeout=None):
+        self.calls.append(url)
+        resp = type("Resp", (), {})()
+        resp.status_code, resp.url = 200, url
+        resp.headers = {"content-type": "text/html"}
+        resp.text = "<html><head><title>Careers</title></head><body><div id='root'></div></body></html>"
+        return resp
+
+
 def test_scraper_skips_the_browser_when_disabled(monkeypatch):
     monkeypatch.setenv("ENABLE_PLAYWRIGHT", "false")
     monkeypatch.setattr(scraper_module, "HAS_PLAYWRIGHT", True)
     s = scraper_module.Scraper()
+    s.session = _SpaShellSession()  # F21: בלי זה _try_direct_html יצא לרשת עם requests.Session אמיתי
     monkeypatch.setattr(s, "_try_jina", lambda url, tag, trace: None)
     monkeypatch.setattr(s, "_scrape_with_playwright", lambda *a, **k: pytest.fail("browser launched"))
     assert s.scrape("https://careers.example.com/jobs/1", trace=[]) is None
+    assert s.session.calls == ["https://careers.example.com/jobs/1"]
 
 
 def test_hiremetech_uses_the_public_page_when_the_browser_is_disabled(monkeypatch):
