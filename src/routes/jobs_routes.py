@@ -28,8 +28,8 @@ from models.job_models import (
     RawTextSubmission,
     TextSubmission,
 )
-from services.intake import duplicate_info, ingest_text, ingest_urls
-from services.link_extractor import extract_job_links, normalize_job_url
+from services.intake import duplicate_info, extract_links, ingest_text, ingest_urls
+from services.link_extractor import normalize_job_url
 from workers.queue_signal import notify
 from workers.worker_manager import ai_availability
 
@@ -114,7 +114,7 @@ async def add_raw_text(submission: RawTextSubmission):
 @router.post("/jobs/extract-links")
 async def preview_links(submission: RawTextSubmission):
     """תצוגה מקדימה: אילו קישורים יוכנסו ואילו יסוננו - בלי לשמור כלום."""
-    links = extract_job_links(submission.text)
+    links = extract_links(submission.text)  # קישור שאי אפשר לנרמל -> ignored, לא 500
     return {"jobs": links.jobs, "ignored": links.ignored, "titles": links.titles}
 
 

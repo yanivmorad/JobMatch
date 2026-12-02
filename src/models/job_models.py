@@ -17,6 +17,21 @@ JobId = Annotated[int, Path(ge=1, le=INT32_MAX)]
 class JobSubmission(BaseModel):
     urls: List[str]
 
+    @field_validator("urls")
+    @classmethod
+    def _normalizable_urls(cls, urls: List[str]) -> List[str]:
+        """
+        קישור שאי אפשר לנרמל (פורט מחוץ לטווח, "http://[") -> 422 לכל הבקשה, כמו ב-TextSubmission.
+        קודם ה-ValueError של normalize_job_url עלה מ-ingest_urls והפך ל-500. הקישורים נשארים כפי
+        שנשלחו: הנרמול עצמו ב-ingest_urls (ובבדיקת הכפילות ב-route), כמו קודם.
+        """
+        for url in urls:
+            try:
+                normalize_job_url(url)
+            except ValueError as e:
+                raise ValueError(f"invalid url {url!r}: {e}") from e
+        return urls
+
 
 class RawTextSubmission(BaseModel):
     """טקסט גולמי (הודעות וואטסאפ / פוסטים) - השרת מחלץ ממנו את קישורי המשרות."""

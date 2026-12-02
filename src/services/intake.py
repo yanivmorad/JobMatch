@@ -11,8 +11,16 @@
 from typing import Dict, Iterable, Optional
 
 from db.jobs_repository import add_new_job, find_existing_job
-from services.link_extractor import extract_job_links, normalize_job_url
+from services.link_extractor import (
+    _URL_RE,
+    ExtractedLinks,
+    _trim,
+    extract_job_links,
+    normalize_job_url,
+)
 from workers.queue_signal import notify
+
+INVALID_LINK_REASON = "קישור לא תקין"
 
 
 def _scan_date(job: dict) -> str:
@@ -70,8 +78,31 @@ async def ingest_urls(
     }
 
 
+def extract_links(text: str) -> ExtractedLinks:
+    """
+    extract_job_links, בלי ליפול על קישור שאי אפשר לנרמל (פורט מחוץ לטווח, "http://["):
+    normalize_job_url זורק עליו ValueError, וקודם כל ההודעה נפלה ב-500 (גם בתצוגה המקדימה ובבוטים).
+    קישור כזה מוחלף ברווחים (המיקומים בטקסט נשמרים, בשביל זיהוי הכותרות), ומופיע ב-ignored
+    עם "קישור לא תקין". שאר הקישורים בהודעה מחולצים כרגיל.
+    """
+    text = text or ""
+    bad = []
+    chars = list(text)
+    for match in _URL_RE.finditer(text):
+        raw = _trim(match.group(0))
+        try:
+            normalize_job_url(raw)
+        except ValueError:
+            bad.append(raw)
+            chars[match.start() : match.start() + len(raw)] = " " * len(raw)
+    links = extract_job_links("".join(chars) if bad else text)
+    for raw in dict.fromkeys(bad):
+        links.ignored.append({"url": raw, "reason": INVALID_LINK_REASON})
+    return links
+
+
 async def ingest_text(text: str, source: str = "web") -> dict:
-    links = extract_job_links(text)
+    links = extract_links(text)
     result = await ingest_urls(links.jobs, source=source, titles=links.titles)
     result["ignored"] = links.ignored
     return result
