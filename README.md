@@ -114,6 +114,21 @@ roles, mandatory degree...), scoring tiers and how to judge the chance of an int
 
 ## API (for the dashboard and future bots)
 
+Every route the server has (`src/routes/*`, `src/server.py`). The common rules:
+
+- **Token.** When `API_TOKEN` is set, every `/api/*` call needs `Authorization: Bearer <token>`
+  (or `X-API-Key: <token>`), otherwise 401 `Missing or invalid API token`. `/health`, `/ping`,
+  `/webhooks/*` and the dashboard itself need no token.
+- **Errors** are `HTTPException`s: `{"detail": ...}` with the status code.
+- **422** when the body or query does not validate: a missing field, a wrong type, an unknown
+  `action` (`/jobs/action`) or `status` (`/jobs/application-status`), `text` over 200,000
+  characters (`/jobs/raw`, `/jobs/extract-links`), a non-numeric `{id}` in `/jobs/{id}/manual-content`.
+- **404 `{"detail": "Job not found"}`** from every route that updates or deletes one job by
+  `url` / `id` (`DELETE /jobs`, `/jobs/action`, `/jobs/application-status`, `/jobs/manual-update`,
+  `/jobs/{id}/manual-content`, `/jobs/retry`), and from `GET /jobs/{id}`.
+- **409** for a link that already exists, matched by the job's `url` or `source_url` (the link it
+  was sent with): `detail: {message, url, date}`. The dashboard shows it as "scanned before".
+
 | Endpoint | |
 |---|---|
 | `POST /api/jobs/raw` `{text}` | Extract job links from raw text and queue them. Returns `added_jobs: [{id, url}]`, `skipped_urls` (existing jobs, with `id`) and `ignored` (non-job links with a reason). |
@@ -121,16 +136,24 @@ roles, mandatory degree...), scoring tiers and how to judge the chance of an int
 | `GET /api/jobs/{id}` | One job: `status`, `suitability_score`, `recommendation`, `showstoppers`, `model`... |
 | `GET /api/results` | All jobs. |
 | `GET /api/jobs/queue` | Counts per status + a version (cheap polling) + whether the AI is paused by the quota. |
-| `POST /api/jobs/text` `{text, title?, company?, url?}` | A job pasted as text (skips scraping, straight to the AI). Returns `{id, url}`. `url` (optional) is the job's link: normalized like `/jobs/url` and saved as the job's `url`, so the dashboard links to it. An existing link (`url` or `source_url`) -> 409 as in `/jobs/url`; not an http(s) link -> 422. Without it the job gets a `manual://` id. |
+| `POST /api/jobs/url` `{urls: [...]}` | Queue a ready list of links (the browser extension). Each link is normalized like in `/jobs/raw`; non-http(s) links and repeats in the list are dropped. Returns `added`, `added_jobs: [{id, url}]`, `added_urls`, `skipped`, `skipped_urls` (existing jobs, with `id`). With a **single** link that already exists: 409. |
+| `POST /api/jobs/text` `{text, title?, company?, url?}` | A job pasted as text (skips scraping, straight to the AI). Returns `{message, url, id}`. `url` (optional) is the job's link: normalized like `/jobs/url` and saved as the job's `url`, so the dashboard links to it. An existing link (`url` or `source_url`) -> 409 as in `/jobs/url`; not an http(s) link -> 422. Without it the job gets a `manual://` id. |
+| `POST /api/jobs/{id}/manual-content` `{content}` | Text pasted for an existing job (e.g. after a failed scrape) becomes its description, and the job goes straight to the AI (`WAITING_FOR_AI`). Returns `{status: "success", message}`. 404 when there is no such job. |
+| `POST /api/jobs/manual-update` `{url, company, title, description}` | Edit a job's details and send it to the AI again. The job becomes `source=manual` (a later retry re-analyzes this text instead of scraping) and leaves the archive. 404 when there is no such job. |
+| `POST /api/jobs/retry?url=` | Retry from the failed stage. Returns `{message, status}` (the status it went back to). 404 when there is no such job. |
+| `POST /api/jobs/action` `{url, action}` | The user's decision. `action`: `applied` (application status `applied`, archived), `ignored` (`not_relevant`, archived), `archive` (archived, status `pending`), `none` (back to the board: `pending`, not archived). Anything else -> 422. 404 when there is no such job. |
+| `POST /api/jobs/application-status` `{url, status, is_archived?}` | The application status: `pending`, `not_relevant`, `applied`, `phone_screen`, `interview`, `rejected`, `ghosted` (anything else -> 422). Without `is_archived`, `not_relevant` / `rejected` / `ghosted` are archived and the rest are not. 404 when there is no such job. |
 | `DELETE /api/jobs?url=` | Delete by the job's current `url` or by the link it was sent with (`source_url`, e.g. a HireMeTech / short link already resolved), the same match as the duplicate check. Returns `deleted` (normally 1; every job matching the link). 404 when nothing matches. |
-| `POST /api/jobs/retry?url=` | Retry from the failed stage. 404 when there is no such job (as in every route that updates or deletes one job by `url`/`id`). |
+| `DELETE /api/history` | Delete every archived job. Returns `{message, deleted}`; an empty archive is not an error (200, `deleted: 0`). |
 | `GET/POST /api/profile/resume`, `/api/profile/context` | The profile (stored in the DB). `GET` returns `{content, updated_at}`, `POST {content}` returns `{message, updated_at}`. `updated_at` is ISO 8601 (UTC), set on every save, `null` when nothing was saved yet. |
 | `GET /health` | No token: `status`, `uptime_seconds`, `db.ok` (+ `latency_ms`) and `running` per worker. No error text. 503 when degraded. |
 | `GET /api/health` | The full detail (token required): DB error, per-worker counters and last error, AI quota state per model, HireMeTech token expiry. Same 200/503 as `/health`. |
 | `GET /ping` | Liveness without touching the DB (for health checks / keep-alive). |
-| `GET /webhooks/whatsapp` | Meta's one-time webhook verification (echoes `hub.challenge`). 404 while the bot is not configured. |
-| `POST /webhooks/whatsapp` | Incoming WhatsApp messages. No `API_TOKEN`: checked by the `X-Hub-Signature-256` signature (App Secret). |
-| `POST /webhooks/telegram` | Incoming Telegram updates. No `API_TOKEN`: checked by the `X-Telegram-Bot-Api-Secret-Token` header (derived from the bot token). 404 while the bot is not configured. |
+| `GET /webhooks/whatsapp` | Meta's one-time webhook verification (echoes `hub.challenge`; a wrong verify token -> 403). 404 while the bot is not configured. |
+| `POST /webhooks/whatsapp` | Incoming WhatsApp messages. No `API_TOKEN`: checked by the `X-Hub-Signature-256` signature (App Secret) -> 401 when it doesn't match. Answers `{ok: true}` at once and works in the background. 413 over 4 MB, 400 for invalid JSON, 404 while the bot is not configured. |
+| `POST /webhooks/telegram` | Incoming Telegram updates. No `API_TOKEN`: checked by the `X-Telegram-Bot-Api-Secret-Token` header (derived from the bot token) -> 401 when it doesn't match. Answers `{ok: true}` at once and works in the background. 413 over 4 MB, 400 for invalid JSON, 404 while the bot is not configured. |
+| `GET /` (and any other path) | The built dashboard (`dashboard/dist`, or `DASHBOARD_DIR`), when that folder exists. Registered last, so it never hides a route above. |
+| `GET /docs`, `/docs/oauth2-redirect`, `/redoc`, `/openapi.json` | FastAPI's generated API docs (no token; they describe the routes, they don't return data). |
 
 A bot only needs `POST /api/jobs/raw` with the message text and then `GET /api/jobs/{id}` until
 the status is `COMPLETED` (or a failure status). The WhatsApp bot does this inside the server: it
