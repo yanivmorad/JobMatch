@@ -1,7 +1,10 @@
 import { useState } from 'react';
 import { taskService } from '../services/taskService';
+import { useToast } from './useToast';
+import { deleteAllowingNotFound, isNotFound, JOB_GONE_MESSAGE } from '../utils/apiErrors';
 
 export const useJobActions = (onJobAdded) => {
+  const toast = useToast();
   const [submitStatus, setSubmitStatus] = useState(null);
   const [duplicateJobs, setDuplicateJobs] = useState([]);
 
@@ -23,8 +26,13 @@ export const useJobActions = (onJobAdded) => {
       // תמיד רענן את הרשימה גם במקרה של שגיאה
       onJobAdded();
       
+      // 404: המשרה כבר לא קיימת (למשל תוכן ידני למשרה שנמחקה). הרענון למעלה מוריד אותה
+      if (isNotFound(e)) {
+        toast(JOB_GONE_MESSAGE, 'danger');
+        setSubmitStatus(null);
+      }
       // בדיקה אם זו שגיאת כפילות מותאמת (מכמה לינקים)
-      if (e.isDuplicateError && e.duplicateData?.urls) {
+      else if (e.isDuplicateError && e.duplicateData?.urls) {
         setDuplicateJobs(e.duplicateData.urls);
         setSubmitStatus(null);
       } 
@@ -79,14 +87,16 @@ export const useJobActions = (onJobAdded) => {
     });
   };
 
+  // סריקה מחדש = מחיקה ואז הוספה. 404 במחיקה (המשרה כבר לא קיימת) לא עוצר את ההוספה
   const handleRescan = (url) => handleActionWrapper(async () => {
-    await taskService.deleteJob(url);
+    await deleteAllowingNotFound(() => taskService.deleteJob(url));
     await taskService.addJobUrls([url]);
   });
 
+  // ביטול = מחיקה. 404 = המשרה כבר לא קיימת, וזו הצלחה
   const handleCancel = async (url) => {
     try {
-      await taskService.deleteJob(url);
+      await deleteAllowingNotFound(() => taskService.deleteJob(url));
       onJobAdded();
     } catch (err) { console.error(err); }
   };
@@ -95,7 +105,13 @@ export const useJobActions = (onJobAdded) => {
     try {
       await taskService.retryJob(url);
       onJobAdded();
-    } catch (err) { console.error(err); }
+    } catch (err) {
+      if (isNotFound(err)) {
+        // המשרה כבר לא קיימת: מרעננים כדי שתרד מהרשימה, ואומרים למה
+        onJobAdded();
+        toast(JOB_GONE_MESSAGE, 'danger');
+      } else console.error(err);
+    }
   };
 
   const handleDismissDuplicate = (url) => {
