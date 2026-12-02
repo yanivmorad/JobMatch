@@ -76,6 +76,7 @@ def test_only_the_detail_screen_reads_the_omitted_fields():
         rel = path.relative_to(DASHBOARD_SRC).as_posix()
         if rel in allowed:
             continue
-        text = path.read_text(encoding="utf-8")
+        # בלי הערות: מותר לתעד את השדות (למשל ב-taskService.js), רק לא לקרוא אותם
+        text = re.sub(r"//[^\n]*|/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.S)
         offenders += [f"{rel}: {f}" for f in OMITTED_FIELDS if f in text]
     assert not offenders, offenders
