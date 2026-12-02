@@ -182,6 +182,11 @@ async def test_maintenance_worker_runs_at_startup_and_survives_errors(monkeypatc
     monkeypatch.setattr(worker_manager, "auto_archive_old_applications", fake_archive)
     # כל קריאה ל-DB בלולאה חייבת להיות מוחלפת: בלי fixture של DB, DATABASE_URL מצביע על כתובת בלי DB (conftest)
     monkeypatch.setattr(worker_manager, "prune_inbound_messages", fake_prune)
+
+    async def fake_delete_archived(_days):
+        return 0
+
+    monkeypatch.setattr(worker_manager, "delete_archived_older_than", fake_delete_archived)
     monkeypatch.setattr(worker_manager.asyncio, "sleep", fake_sleep)
 
     with pytest.raises(asyncio.CancelledError):
