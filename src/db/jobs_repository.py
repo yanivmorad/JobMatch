@@ -431,7 +431,8 @@ async def update_user_action(url: str, action: str) -> bool:
         f"""
         UPDATE jobs
         SET user_action = $1, is_archived = $2, application_status = $3,
-            applied_at = {_applied_at_sql("$3")}
+            applied_at = {_applied_at_sql("$3")},
+            updated_at = NOW()  -- זמן הכניסה לארכיון (T17), לא רק דרך הטריגר
         WHERE url = $4
         """,
         action,
@@ -468,7 +469,8 @@ async def update_application_status(
         f"""
         UPDATE jobs
         SET application_status = $1, user_action = $2, is_archived = $3,
-            applied_at = {_applied_at_sql("$1")}
+            applied_at = {_applied_at_sql("$1")},
+            updated_at = NOW()  -- זמן הכניסה לארכיון (T17), לא רק דרך הטריגר
         WHERE url = $4
         """,
         status.value,
@@ -585,7 +587,8 @@ async def auto_archive_old_applications(days: int = 30) -> int:
     pool = await get_pool()
     result = await pool.execute(
         """
-        UPDATE jobs SET application_status = 'ghosted', is_archived = TRUE
+        UPDATE jobs SET application_status = 'ghosted', is_archived = TRUE,
+            updated_at = NOW()  -- זמן הכניסה לארכיון (T17), לא רק דרך הטריגר
         WHERE application_status = 'applied'
           AND applied_at < NOW() - make_interval(days => $1)
         """,
@@ -603,10 +606,13 @@ async def clear_archived_jobs() -> int:
 async def delete_archived_older_than(days: int) -> int:
     """
     מחיקה אוטומטית מהארכיון (T17): משרות בארכיון יותר מ-`days` ימים. מחזיר כמה נמחקו.
-    אין עמודה של "מתי נכנסה לארכיון", ולכן נמדד לפי updated_at: הטריגר update_jobs_updated_at
-    מעדכן אותו בכל UPDATE, והכניסה לארכיון היא UPDATE, כך ש-updated_at >= זמן הכניסה לארכיון.
-    נגיעה מאוחרת בשורה (למשל שינוי סטטוס בתוך הארכיון) רק דוחה את המחיקה, אף פעם לא מקדימה אותה.
-    משרות שאינן בארכיון (פעילות, בהגשה, בראיון) לא נמחקות כאן לעולם.
+    אין עמודה של "מתי נכנסה לארכיון", ולכן נמדד לפי updated_at: שלושת ה-UPDATE-ים שמעבירים לארכיון
+    (update_user_action, update_application_status, auto_archive_old_applications) כותבים
+    updated_at = NOW() במפורש, והטריגר update_jobs_updated_at מעדכן אותו בכל UPDATE אחר, כך
+    ש-updated_at >= זמן הכניסה לארכיון. נגיעה מאוחרת בשורה (למשל שינוי סטטוס בתוך הארכיון) רק
+    דוחה את המחיקה, אף פעם לא מקדימה אותה.
+    כל משרה בארכיון נמחקת, בכל שלב: גם הגשה או ראיון שהועברו לארכיון (הארכוב שומר את השלב
+    הנוכחי). רק משרות שאינן בארכיון (is_archived = FALSE) לא נמחקות כאן לעולם, בכל שלב.
     """
     pool = await get_pool()
     return _affected(
