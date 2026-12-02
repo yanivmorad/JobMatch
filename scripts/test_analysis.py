@@ -8,6 +8,11 @@
     python scripts/test_analysis.py --from-db             # משרות שכבר נותחו במערכת (DATABASE_URL / PG_*)
 
 המשרות נלקחות מהדוח של scripts/test_scraper.py (הטקסט המלא נשמר שם), כך שאין סריקה מחדש.
+קורות החיים וההקשר האישי נקראים מטבלת profile ב-DB (DATABASE_URL / PG_*) דרך profile_service,
+בדיוק כמו ב-AI worker, כך שהבדיקה הידנית משקפת את מה שרץ בענן. בלי קורות חיים: יציאה בלי קריאה ל-Gemini.
+שימו לב, הסקריפט כותב ל-DB: הוא מתחבר ל-DB שב-.env (מקומית: ה-DB האמיתי), ובחיבור הראשון get_pool
+מריץ את init_db (ה-migrations). אם אין שורת פרופיל, get_profile מאתחל אותה ממשתני הסביבה / Secret File / data/.
+כדי לשקף את הענן, מגדירים DATABASE_URL של Neon בסביבה (הוא גובר על PG_* מה-.env).
 הקצב נשמר לפי GEMINI_RPM (ברירת מחדל 10), ו-429 ממתין ומנסה שוב.
 הדוח: logs/analysis_report_<timestamp>.md + .json
 טבלה: משרה | חברה | ציון | המלצה | חוסמים, ועמודת פער בין הריצות.
@@ -30,7 +35,8 @@ from dotenv import load_dotenv  # noqa: E402
 load_dotenv(os.path.join(ROOT, ".env"))
 
 from engine import JobAnalyzer, RateLimitError  # noqa: E402
-from services.file_utils import CONTEXT_PATH, RESUME_PATH, read_text_file  # noqa: E402
+from db.postgres import close_pool  # noqa: E402
+from services.profile_service import get_profile  # noqa: E402
 from workers.rate_limiter import AIRateLimiter  # noqa: E402
 
 # ציונים של אותה משרה שרחוקים יותר מזה = לא עקבי
@@ -62,6 +68,21 @@ def jobs_from_report(path: str, urls: list, limit: int) -> list:
     return [{"url": r.get("resolved_url") or r["url"], "site": r["site"], "full_description": r["text"]} for r in rows[:limit]]
 
 
+async def load_profile() -> tuple:
+    """
+    קורות החיים וההקשר מאותו מקור שה-AI worker משתמש בו (get_profile: טבלת profile ב-DB).
+    כמו ב-worker, DB בלי שורה מאותחל פעם אחת ממשתני הסביבה / Secret File / data/ (ראה profile_service).
+    """
+    resume = await get_profile("resume")
+    context = await get_profile("context")
+    if not resume:
+        sys.exit(
+            "no resume in the profile (DB table 'profile') - add it in the dashboard Profile tab. "
+            "Gemini was not called."
+        )
+    return resume, context
+
+
 async def jobs_from_db(limit: int) -> list:
     from db.postgres import get_pool
 
@@ -74,12 +95,9 @@ async def jobs_from_db(limit: int) -> list:
     return [{**dict(r), "site": "db"} for r in rows]
 
 
-async def analyze_all(jobs: list, runs: int) -> list:
-    analyzer = JobAnalyzer()
+async def analyze_all(jobs: list, runs: int, resume: str, context: str, analyzer=None) -> list:
+    analyzer = analyzer or JobAnalyzer()
     limiter = AIRateLimiter(analyzer.model_name)
-    resume, context = read_text_file(RESUME_PATH), read_text_file(CONTEXT_PATH)
-    if not resume:
-        sys.exit("resume is empty - data/resume.txt")
 
     results = []
     for i, job in enumerate(jobs, 1):
@@ -168,13 +186,19 @@ async def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
 
-    jobs = await jobs_from_db(args.limit) if args.from_db else jobs_from_report(args.report or latest_report(), args.url, args.limit)
-    if not jobs:
-        sys.exit("no jobs to analyze")
-    print(f"Analyzing {len(jobs)} jobs x {args.runs} runs\n")
-    results = await analyze_all(jobs, args.runs)
-    base = write_report(results, args.runs, JobAnalyzer().model_name)
-    print(f"\nReport: {base}.md\n        {base}.json")
+    try:
+        # הפרופיל נבדק לפני הכל: בלי קורות חיים אין טעם לטעון משרות או ליצור את ה-engine
+        resume, context = await load_profile()
+        jobs = await jobs_from_db(args.limit) if args.from_db else jobs_from_report(args.report or latest_report(), args.url, args.limit)
+        if not jobs:
+            sys.exit("no jobs to analyze")
+        print(f"Analyzing {len(jobs)} jobs x {args.runs} runs\n")
+        analyzer = JobAnalyzer()
+        results = await analyze_all(jobs, args.runs, resume, context, analyzer)
+        base = write_report(results, args.runs, analyzer.model_name)
+        print(f"\nReport: {base}.md\n        {base}.json")
+    finally:
+        await close_pool()
 
 
 if __name__ == "__main__":

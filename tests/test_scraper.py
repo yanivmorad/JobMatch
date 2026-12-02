@@ -189,6 +189,8 @@ def test_scrape_falls_back_to_playwright_through_the_public_method(monkeypatch):
     from scraper_service.scraper import Scraper
 
     s = Scraper()
+    # F21: בלי זה _try_direct_html יצא לרשת עם requests.Session אמיתי. דף SPA ריק = כישלון רך -> Playwright
+    s.session = _Session(None)
     monkeypatch.setattr(scraper_module, "HAS_PLAYWRIGHT", True)
     monkeypatch.setattr(s, "_try_jina", lambda url, tag, trace: None)
     seen = {}
@@ -203,6 +205,7 @@ def test_scrape_falls_back_to_playwright_through_the_public_method(monkeypatch):
     assert result["source"] == "local_browser"
     assert seen["job_id"] == 42
     assert trace[-1]["method"] == "playwright" and trace[-1]["valid"] is True
+    assert s.session.direct_calls == ["https://careers.example.com/jobs/1"]
 
 
 # --- הורדת ה-HTML הישירה (בלי Jina ובלי דפדפן) ---
