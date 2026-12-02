@@ -354,14 +354,40 @@ async def manual_update_job_content(job_id: int, manual_description: str) -> boo
 # --- פונקציות קריאה (API & UI) ---
 
 
+# הרשימה (/results) קלה (T13, F14): בלי התיאור המלא ובלי הטקסטים הארוכים של ה-AI. מסך הפרטים טוען
+# אותם לפי id (get_job_by_id). עמודה חדשה ב-jobs מתווספת כאן, אחרת היא לא תגיע לדשבורד
+# (test_results_list_keeps_every_light_column נכשלת).
+_LIST_COLUMNS = (
+    "id, url, source_url, status, company, job_title, source, user_action, application_status, "
+    "applied_at, is_archived, error_log, retry_count, not_before, created_at, updated_at, "
+    "scraped_at, analyzed_at"
+)
+# מפתחות ב-analysis_result שלא נשלחים ברשימה. נשארים: ציון, סיכוי, המלצה, חוסמים ופערים (שורת הרשימה והספירות)
+_LIST_OMITTED_ANALYSIS_KEYS = ["formatted_message", "job_summary_hebrew"]
+
+
 async def get_all_jobs() -> List[dict]:
     """
-    יכולת: שליפת כל המשרות לממשק המשתמש.
+    יכולת: שליפת כל המשרות לרשימות בממשק (GET /results).
     לוגיקה: הופכת את ה-JSON של הניתוח לשדות שטוחים (כמו score, summary) כדי להקל על ה-Frontend.
+    בלי full_description, בלי analysis_result הגולמי (השדות שלו כבר שטוחים) ובלי הטקסטים הארוכים של
+    ה-AI: הם נטענים במסך הפרטים דרך get_job_by_id. ה-JSON מקוצר כבר ב-DB, כך שגם לא עובר ברשת מ-Neon.
+    analysis_result שאינו אובייקט (נתונים ישנים) -> NULL, כמו ש-_flatten מתעלם ממנו.
     """
     pool = await get_pool()
-    rows = await pool.fetch("SELECT * FROM jobs ORDER BY created_at DESC")
-    return [_flatten(row) for row in rows]
+    rows = await pool.fetch(
+        f"""
+        SELECT {_LIST_COLUMNS},
+               CASE WHEN jsonb_typeof(analysis_result) = 'object'
+                    THEN analysis_result - $1::text[] END AS analysis_result
+        FROM jobs ORDER BY created_at DESC
+        """,
+        _LIST_OMITTED_ANALYSIS_KEYS,
+    )
+    jobs = [_flatten(row) for row in rows]
+    for job in jobs:
+        job.pop("analysis_result", None)
+    return jobs
 
 
 def _flatten(row) -> dict:
@@ -379,7 +405,10 @@ def _flatten(row) -> dict:
 
 
 async def get_job_by_id(job_id: int) -> Optional[dict]:
-    """משרה אחת עם תוצאת הניתוח (לבוט: מעקב אחרי משרה שנשלחה עד שיש ציון)."""
+    """
+    משרה אחת, מלאה: התיאור, הניתוח המלא והשדות השטוחים שלו. למסך הפרטים בדשבורד (מה שהוסר מהרשימה
+    ב-get_all_jobs), ולבוט (מעקב אחרי משרה שנשלחה עד שיש ציון).
+    """
     pool = await get_pool()
     row = await pool.fetchrow("SELECT * FROM jobs WHERE id = $1", job_id)
     return _flatten(row) if row else None

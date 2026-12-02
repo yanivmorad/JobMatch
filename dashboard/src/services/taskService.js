@@ -87,9 +87,15 @@ if (import.meta.env.DEV) {
 export const taskService = {
   // --- Jobs Methods ---
   
-  // שליפת כל המשרות
+  // שליפת כל המשרות, לרשימות. קלה: בלי full_description, formatted_message ו-job_summary_hebrew
   getJobs: async () => {
     const response = await apiClient.get('/results');
+    return response.data;
+  },
+
+  // משרה אחת, מלאה (כולל מה ש-getJobs לא מחזיר) - למסך הפרטים. לא קיימת -> 404 (isNotFound)
+  getJob: async (jobId) => {
+    const response = await apiClient.get(`/jobs/${jobId}`);
     return response.data;
   },
 

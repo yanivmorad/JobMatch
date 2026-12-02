@@ -8,6 +8,7 @@ import { HeroScore, VerdictBadge } from '../ui/Score';
 import { Menu, MenuItem } from '../ui/Feedback';
 import { useToast } from '../../hooks/useToast';
 import { useConfirm } from '../../hooks/useConfirm';
+import { useJobDetails } from '../../hooks/useJobDetails';
 import { PIPELINE_STEPS, stepStates } from '../../utils/pipeline';
 import ApplicationStepper from './ApplicationStatus';
 import {
@@ -16,6 +17,7 @@ import {
 import {
   blockersOf, gapsOf, isManualJob, jobHeading, jobHost, shortDate, verdictOf,
 } from '../../utils/jobView';
+import { mergeJobDetails } from '../../utils/jobDetails';
 
 // --- חלקים ---
 
@@ -139,6 +141,40 @@ const FullDescription = ({ text }) => {
   );
 };
 
+// פרטי המשרה (תיאור, הסבר ה-AI, סיכום) נטענים לפי id כשפותחים משרה (T13): /results בלעדיהם
+const DetailsLoading = () => (
+  <p role="status" className="flex items-center gap-2 text-sm text-ink-3">
+    <Loader2 size={16} className="animate-spin" aria-hidden />טוען את פרטי המשרה…
+  </p>
+);
+
+const DetailsError = ({ onRetry }) => (
+  <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-ink-2">
+    <span className="flex items-center gap-2"><AlertCircle size={16} className="text-danger" aria-hidden />לא הצלחתי לטעון את פרטי המשרה.</span>
+    <Button size="sm" variant="secondary" onClick={onRetry}><RefreshCw size={14} aria-hidden />נסה שוב</Button>
+  </div>
+);
+
+const JobGone = () => (
+  <div role="alert" className="flex gap-2.5 px-4 py-3 rounded-[10px] bg-danger-soft text-sm">
+    <AlertCircle size={18} className="text-danger shrink-0 mt-0.5" aria-hidden />
+    <span>המשרה כבר לא קיימת (אולי נמחקה ממקום אחר). היא תרד מהרשימה בעדכון הבא.</span>
+  </div>
+);
+
+// ההסבר, הסיכום והתיאור המלא: מהפרטים שנטענו. בטעינה חוזרת (השורה השתנתה) הקודמים נשארים
+const AnalysisTexts = ({ job, status, onRetry }) => {
+  if (status === 'loading') return <DetailsLoading />;
+  return (
+    <>
+      {status === 'error' && <DetailsError onRetry={onRetry} />}
+      {job.formatted_message && <Reading id="why-h" title="ההסבר של ה-AI">{job.formatted_message}</Reading>}
+      {job.job_summary_hebrew && <Reading id="sum-h" title="על המשרה">{job.job_summary_hebrew}</Reading>}
+      <FullDescription text={job.full_description} />
+    </>
+  );
+};
+
 // משרה שעוד בצינור: איפה היא עומדת, ומקום שמור לציון
 const ProcessingState = ({ job }) => {
   const states = stepStates(job.status);
@@ -168,7 +204,9 @@ const ProcessingState = ({ job }) => {
 };
 
 // משרה שנכשלה: מה קרה, ותיקון במקום (הדבקת תוכן / ניסיון חוזר)
-const FailedState = ({ job, onAction, onRetry }) => {
+// descLoading: התיאור עוד נטען. הטופס מוצג רק אחריו, כדי שימולא מראש בתיאור שנסרק.
+// descError: הטעינה נכשלה. הטופס מוצג ריק (אפשר להדביק), עם הודעה וניסיון חוזר לטעינה (onRetryDesc).
+const FailedState = ({ job, onAction, onRetry, descLoading = false, descError = false, onRetryDesc }) => {
   const manual = needsManualContent(job.status);
   const [title, setTitle] = useState(job.job_title && job.job_title !== 'Unknown' ? job.job_title : '');
   const [company, setCompany] = useState(job.company && !/^https?:/.test(job.company) && job.company !== 'Unknown' ? job.company : '');
@@ -198,7 +236,9 @@ const FailedState = ({ job, onAction, onRetry }) => {
           {manual && <span className="text-ink">אם יש לך את טקסט המשרה, הדבק אותו כאן והניתוח ירוץ ישירות.</span>}
         </div>
       </div>
-      {manual && (
+      {manual && descLoading && <DetailsLoading />}
+      {manual && descError && <DetailsError onRetry={onRetryDesc} />}
+      {manual && !descLoading && (
         <div className="flex flex-col gap-3">
           <div className="grid grid-cols-2 max-sm:grid-cols-1 gap-3">
             <label className="flex flex-col gap-1.5 text-xs font-semibold text-ink-2">כותרת המשרה
@@ -221,14 +261,15 @@ const FailedState = ({ job, onAction, onRetry }) => {
         </div>
       )}
       <div className="flex flex-wrap gap-2">
-        {manual && (
+        {manual && !descLoading && (
           <Button variant="primary" onClick={save} disabled={!canSave || busy}>
             {busy === 'save' ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <Sparkles size={16} aria-hidden />}
             שמירה וניתוח
           </Button>
         )}
+        {/* לא בזמן טעינת התיאור: בסופה הרכיב נטען מחדש (key), ולחיצה שנייה הייתה אפשרית */}
         {!isManualJob(job) && (
-          <Button variant={manual ? 'secondary' : 'primary'} onClick={retry} disabled={Boolean(busy)}>
+          <Button variant={manual ? 'secondary' : 'primary'} onClick={retry} disabled={Boolean(busy) || descLoading}>
             {busy === 'retry' ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <RefreshCw size={16} aria-hidden />}
             נסה שוב
           </Button>
@@ -245,6 +286,10 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
   const toast = useToast();
   const [confirm, confirmEl] = useConfirm();
   const [busy, setBusy] = useState(null);
+  // התיאור והטקסטים של ה-AI לא ב-/results: נטענים כאן לפי id. view = הרשימה + הפרטים
+  const { status: detailsStatus, details, retry: retryDetails } = useJobDetails(job);
+  const view = mergeJobDetails(job, details);
+  const gone = detailsStatus === 'gone';
   const processing = isProcessing(job.status);
   const failed = isFailed(job.status);
   const completed = !processing && !failed;
@@ -297,10 +342,21 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
       <div className={`flex-1 min-h-0 flex flex-col gap-6 [&>*]:shrink-0 ${layout === 'pane' ? 'scroll-area px-9 max-xl:px-7 py-7' : 'px-5 max-sm:px-4 pb-6 pt-1'}`}>
         <Header job={job} />
 
-        {processing && <ProcessingState job={job} />}
-        {failed && <FailedState key={job.status} job={job} onAction={onAction} onRetry={onRetry} />}
+        {gone && <JobGone />}
+        {!gone && processing && <ProcessingState job={job} />}
+        {!gone && failed && (
+          <FailedState
+            key={`${job.status}:${detailsStatus === 'loading'}`}
+            job={view}
+            onAction={onAction}
+            onRetry={onRetry}
+            descLoading={detailsStatus === 'loading'}
+            descError={detailsStatus === 'error'}
+            onRetryDesc={retryDetails}
+          />
+        )}
 
-        {completed && (
+        {!gone && completed && (
           <>
             {context !== 'review' && !pending && (
               <section aria-label="סטטוס ההגשה" className="flex flex-col gap-2">
@@ -311,9 +367,7 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
             <VerdictBlock job={job} />
             <Blockers job={job} />
             <Gaps job={job} />
-            {job.formatted_message && <Reading id="why-h" title="ההסבר של ה-AI">{job.formatted_message}</Reading>}
-            {job.job_summary_hebrew && <Reading id="sum-h" title="על המשרה">{job.job_summary_hebrew}</Reading>}
-            <FullDescription text={job.full_description} />
+            <AnalysisTexts job={view} status={detailsStatus} onRetry={retryDetails} />
           </>
         )}
       </div>

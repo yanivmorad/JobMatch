@@ -22,6 +22,7 @@ from db.jobs_repository import (
 from models.job_models import (
     ActionRequest,
     ApplicationStatusUpdateRequest,
+    JobId,
     JobSubmission,
     ManualUpdate,
     RawTextSubmission,
@@ -58,15 +59,20 @@ async def _raise_if_duplicate(url: str) -> None:
 
 @router.get("/results")
 async def get_jobs():
-    """שליפת כל המשרות מה-SQL"""
+    """
+    כל המשרות, לרשימות בדשבורד. קלה: בלי full_description, בלי analysis_result הגולמי ובלי
+    formatted_message / job_summary_hebrew. אותם טוענים לפי id ב-GET /jobs/{id} (get_all_jobs).
+    """
     return await get_all_jobs()
 
 
 @router.get("/jobs/{job_id:int}")
-async def get_job(job_id: int):
+async def get_job(job_id: JobId):
     """
-    משרה אחת: סטטוס, ציון וניתוח. לערוצים כמו בוט: שולחים הודעה ל-/jobs/raw, מקבלים
-    added_jobs עם id, ושואלים כאן עד ש-status הוא COMPLETED (או סטטוס כישלון).
+    משרה אחת, מלאה: סטטוס, ציון, התיאור והניתוח המלא. הדשבורד טוען כאן את פרטי המשרה כשפותחים
+    אותה (מה ש-/results לא מחזיר). לערוצים כמו בוט: שולחים הודעה ל-/jobs/raw, מקבלים added_jobs
+    עם id, ושואלים כאן עד ש-status הוא COMPLETED (או סטטוס כישלון).
+    לא קיימת -> 404. id מחוץ לטווח של int32 (או 0) -> 422 (JobId).
     """
     job = await get_job_by_id(job_id)
     if not job:
@@ -78,7 +84,7 @@ async def get_job(job_id: int):
 async def get_queue_snapshot():
     """
     מצב התור בבקשה קטנה: ספירה לפי סטטוס + version. הדשבורד בודק את זה בזמן עיבוד
-    ומושך את /results (כל המשרות, כולל תיאורים מלאים) רק כש-version השתנה.
+    ומושך את /results (כל המשרות, בלי התיאורים) רק כש-version השתנה.
     ai.paused_until: כל מודלי ה-AI בהפסקה (למשל המכסה היומית נוצלה) - עד מתי.
     """
     snapshot = await queue_snapshot()
@@ -210,9 +216,9 @@ async def update_job_status(req: ApplicationStatusUpdateRequest):
 
 
 @router.post("/jobs/{job_id}/manual-content")
-async def update_job_manually(job_id: int, content: str = Body(..., embed=True)):
+async def update_job_manually(job_id: JobId, content: str = Body(..., embed=True)):
     """
-    תוכן שהמשתמש הדביק למשרה קיימת -> ישר ל-AI. משרה שלא קיימת -> 404.
+    תוכן שהמשתמש הדביק למשרה קיימת -> ישר ל-AI. משרה שלא קיימת -> 404. id מחוץ לטווח -> 422.
     (קודם except כללי הפך כל תקלה ל-500 עם טקסט השגיאה; עכשיו תקלה לא צפויה מגיעה ל-handler הרגיל.)
     """
     if not await manual_update_job_content(job_id, content):

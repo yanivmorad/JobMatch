@@ -1,14 +1,36 @@
 # src/models/job_models.py
-from typing import List, Literal, Optional
+from typing import Annotated, List, Literal, Optional
 from urllib.parse import urlsplit
 
+from fastapi import Path
 from pydantic import BaseModel, Field, field_validator
 
 from services.link_extractor import normalize_job_url
 
 
+# מזהה משרה בנתיב (/jobs/{job_id}): העמודה id היא SERIAL (int32). ערך מחוץ לטווח הגיע ל-asyncpg
+# (DataError) והחזיר 500; עכשיו האימות של FastAPI עונה 422 לפני השאילתה.
+INT32_MAX = 2**31 - 1
+JobId = Annotated[int, Path(ge=1, le=INT32_MAX)]
+
+
 class JobSubmission(BaseModel):
     urls: List[str]
+
+    @field_validator("urls")
+    @classmethod
+    def _normalizable_urls(cls, urls: List[str]) -> List[str]:
+        """
+        קישור שאי אפשר לנרמל (פורט מחוץ לטווח, "http://[") -> 422 לכל הבקשה, כמו ב-TextSubmission.
+        קודם ה-ValueError של normalize_job_url עלה מ-ingest_urls והפך ל-500. הקישורים נשארים כפי
+        שנשלחו: הנרמול עצמו ב-ingest_urls (ובבדיקת הכפילות ב-route), כמו קודם.
+        """
+        for url in urls:
+            try:
+                normalize_job_url(url)
+            except ValueError as e:
+                raise ValueError(f"invalid url {url!r}: {e}") from e
+        return urls
 
 
 class RawTextSubmission(BaseModel):

@@ -2,7 +2,8 @@
 // (tests/js/api_errors.test.mjs).
 //
 // 404 על משרה: השרת מחזיר אותו כשהמשרה כבר לא קיימת (נמחקה בטאב אחר, בטלפון, או ע"י התחזוקה)
-// ב-delete, action, application-status, manual-update, manual-content ו-retry.
+// ב-delete, action, application-status, manual-update, manual-content, retry, וב-GET /jobs/{id}
+// (פרטי המשרה, utils/jobDetails.js).
 // כל הנתיבים האלה מחזירים את אותו detail (_job_not_found ב-src/routes/jobs_routes.py).
 
 export const JOB_NOT_FOUND_DETAIL = 'Job not found';
@@ -42,9 +43,10 @@ export const rescanWasQueued = (data, url) => {
   return !skipped.some((s) => (typeof s === 'string' ? s : s?.url) === url);
 };
 
-// המחיקה היא לפי url בלבד, אבל בדיקת הכפילות בהוספה היא לפי url או source_url. קישור שכבר פוענח
-// (קישור מקוצר, HireMeTech) לא נמחק (404), וההוספה מוצאת את המשרה הקיימת: 409 לקישור בודד,
-// או added: 0. אז המשרה עדיין קיימת ולא נסרקה מחדש - 'still_exists', ולא הצלחה.
+// המחיקה (מאז T5) ובדיקת הכפילות בהוספה הן שתיהן לפי url או source_url, כך שבדרך כלל המחיקה
+// מפנה את הדרך גם לקישור שכבר פוענח (קישור מקוצר, HireMeTech). אם ההוספה בכל זאת מוצאת משרה
+// קיימת (409 לקישור בודד, או added: 0 - למשל משרה עם אותו קישור שנוספה במקביל), המשרה עדיין
+// קיימת ולא נסרקה מחדש - 'still_exists', ולא הצלחה.
 // service: אובייקט עם deleteJob ו-addJobUrls (taskService בדשבורד, מזויף בבדיקות).
 export const rescanJob = async (service, url) => {
   await deleteAllowingNotFound(() => service.deleteJob(url));
