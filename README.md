@@ -90,20 +90,29 @@ Reports go to `logs/`.
 
 ## Configuration
 
-See `.env.example` for every variable. The important ones:
+Every variable the server reads (`src/`); `.env.example` has the same list with comments. Empty =
+the default.
 
 | Variable | Purpose |
 |---|---|
 | `DATABASE_URL` | Postgres connection string (Neon/Supabase). Or `PG_*` locally. |
+| `PG_USER`, `PG_PASSWORD`, `PG_DB`, `PG_HOST`, `PG_PORT` | Local Postgres without Docker, used only when `DATABASE_URL` is empty (default host `localhost`, port `5432`). |
+| `DB_POOL_MAX` | Most connections in the server's DB pool (default `5`, at least 1). The pool opens one and closes idle ones after a minute, so Neon can sleep. |
 | `GEMINI_API_KEY` | Google AI Studio key (free tier). |
 | `JINA_API_KEY` | Jina Reader key (scraper). |
 | `API_TOKEN` | Shared secret: every `/api/*` call needs `Authorization: Bearer <token>`. Unset = open API (local only). |
+| `CORS_ORIGINS` | Browser origins allowed to call the API, comma separated. Default `*` (the auth is the header token, not cookies). |
 | `HOST` | Where the local server listens (`run_server.bat`, `python src/server.py`). Default `127.0.0.1` (this computer only); `0.0.0.0` opens it to your network, so set `API_TOKEN` too. Not used by Docker / Render, which always listen on `0.0.0.0`. |
+| `DASHBOARD_DIR` | The built dashboard the server serves at `/`. Default `dashboard/dist` (what `npm run build` and the Dockerfile produce). When the folder doesn't exist the server runs without it (API only). |
 | `HIRE_ME_TECH_TOKEN` | `auth_token` from hiremetech.com localStorage (sign in, DevTools → Application → Local Storage). Expires after **7 days**. Without a valid one HireMeTech jobs are still scored from HireMeTech's public API (full description, no company name or apply link). With one, the API gives the company's apply link - no browser needed, so it works on Render free too. |
 | `GEMINI_MODEL` / `GEMINI_MODELS` | One model, or a chain. Default chain: `gemini-3.5-flash-lite, gemini-2.5-flash-lite, gemini-3-flash-preview`. |
 | `GEMINI_RPM` / `GEMINI_RPD` | Local rate limit (default 10/min, no daily cap). |
+| `MAX_DESCRIPTION_CHARS` | The job description sent to the AI is cleaned and cut to this many characters (default 8000). |
+| `MAX_JOB_ATTEMPTS` | Automatic retries for transient failures (timeouts, 5xx, a crash mid-job) before `FAILED_*` (default 3). |
 | `ENABLE_PLAYWRIGHT` | `false` = no browser (saves ~300 MB RAM). |
 | `IDLE_POLL_MAX_SECONDS` | Safety-net queue polling when idle (default 3600). |
+| `DEBUG_SCREENSHOTS` | `true` = the resolver saves debug screenshots to `$LOG_DIR/debug` (default off). |
+| `LOG_DIR` | Base folder for logs and debug output (default `logs/` in the project). |
 | `RESUME_TEXT`, `PERSONAL_CONTEXT_TEXT` (or `*_FILE`) | Seed the profile on first run. |
 | `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ALLOWED_NUMBERS` | The WhatsApp bot (all five, or the bot is off). See [WhatsApp bot](#whatsapp-bot). `WHATSAPP_GRAPH_VERSION` is optional (default `v27.0`). |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_CHAT_IDS` | The Telegram bot: the token from @BotFather turns it on; only the listed chat ids get answers (until then the bot answers only `/id`). See [Telegram bot](#telegram-bot). |
