@@ -49,7 +49,7 @@ def test_api_errors_logic_in_node():
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert re.search(r"# fail 0", proc.stdout), proc.stdout
     passed = int(re.search(r"# pass (\d+)", proc.stdout).group(1))
-    assert passed >= 8, proc.stdout
+    assert passed >= 20, proc.stdout
 
 
 def test_dashboard_delete_treats_404_as_success():
@@ -66,14 +66,36 @@ def test_dashboard_actions_show_job_gone_message_on_404():
         assert "fetchJobs()" in body.split("catch", 1)[1], f"{name}: no refresh after an error"
 
 
-def test_intake_hook_delete_and_rescan_tolerate_404():
+def test_intake_hook_delete_tolerates_404():
     src = _read("hooks/useJobActions.js")
-    rescan = _function_body(src, "handleRescan")
-    assert "deleteAllowingNotFound(" in rescan
-    # ההוספה אחרי המחיקה, לא בתוך ה-catch שלה
-    assert rescan.index("deleteAllowingNotFound(") < rescan.index("taskService.addJobUrls(")
     cancel = _function_body(src, "handleCancel")
     assert "deleteAllowingNotFound(" in cancel
+
+
+def test_intake_hook_rescan_uses_rescan_job_and_reports_still_exists():
+    """
+    סקירה, סבב 1: מחיקה לפי url בלבד, כפילות לפי url או source_url. קישור שכבר פוענח: המחיקה 404,
+    וההוספה מוצאת את המשרה הקיימת (409 / added: 0). קודם: "נשלח" והכפילות נעלמה, בלי שקרה כלום.
+    הלוגיקה ב-rescanJob (נבדקת ב-Node), וכאן: שה-hook משתמש בה ולא מציג הצלחה על still_exists.
+    """
+    src = _read("hooks/useJobActions.js")
+    rescan = _function_body(src, "handleRescan")
+    assert "rescanJob(taskService, url)" in rescan
+    assert "'still_exists'" in rescan
+    assert "taskService.deleteJob(" not in rescan  # לא עוקפים את rescanJob
+    wrapper = _function_body(src, "handleActionWrapper")
+    assert "JOB_STILL_EXISTS_MESSAGE" in wrapper
+    # הכפילות חוזרת לרשימה (DuplicateLinkItem מסיר אותה מיד בלחיצה)
+    assert re.search(r"setDuplicateJobs\(e\.restoreDuplicates\)", wrapper)
+
+
+def test_intake_hook_manual_fix_closes_when_job_is_gone():
+    """IntakeScreen סוגר את ManualFixDialog רק כש-handleManualUpdate מחזיר true."""
+    src = _read("hooks/useJobActions.js")
+    body = _function_body(src, "handleManualUpdate")
+    assert "goneIsDone: true" in body
+    wrapper = _function_body(src, "handleActionWrapper")
+    assert "resultAfterError(e, options)" in wrapper
 
 
 def test_intake_hook_retry_refreshes_and_explains_on_404():
