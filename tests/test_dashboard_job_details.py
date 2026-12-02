@@ -65,6 +65,35 @@ def test_job_detail_screen_loads_details_and_handles_gone():
         assert state in src, state
 
 
+def _failed_state(src: str) -> str:
+    m = re.search(r"const FailedState = .*?\n\};\n", src, re.S)
+    assert m, "FailedState not found"
+    return m.group(0)
+
+
+def test_failed_job_shows_an_error_when_the_details_fail_to_load():
+    """סקירה, סבב 1: הטעינה נכשלה -> טופס ריק בלי שום הודעה. עכשיו DetailsError עם ניסיון חוזר לטעינה."""
+    src = _read("components/job/JobDetail.jsx")
+    failed = _failed_state(src)
+    assert re.search(r"descError && <DetailsError onRetry=\{onRetryDesc\}", failed), failed
+    assert "descError={detailsStatus === 'error'}" in src
+    assert "onRetryDesc={retryDetails}" in src
+
+
+def test_failed_job_retry_is_disabled_while_the_description_loads():
+    """סקירה, סבב 1: בסוף הטעינה FailedState נטען מחדש (key), ולחיצה שנייה על "נסה שוב" הייתה אפשרית."""
+    failed = _failed_state(_read("components/job/JobDetail.jsx"))
+    assert re.search(r"onClick=\{retry\} disabled=\{[^}]*descLoading", failed), failed
+
+
+def test_details_retry_shows_loading_right_away():
+    """סקירה, סבב 1: "נסה שוב" אחרי שגיאה לא הראה שום שינוי עד שהבקשה חזרה."""
+    src = _read("hooks/useJobDetails.js")
+    m = re.search(r"const retry = useCallback\(\(\) => \{(.*?)\}, \[\]\);", src, re.S)
+    assert m, "retry not found"
+    assert "status: 'loading'" in m.group(1)
+
+
 def test_only_the_detail_screen_reads_the_omitted_fields():
     """
     באג אפשרי אחרי T13: קומפוננטה שקוראת שדה שהוסר מ-/results מקבלת undefined בשקט.
