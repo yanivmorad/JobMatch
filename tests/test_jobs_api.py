@@ -431,13 +431,68 @@ async def test_manual_job_url_matching_a_resolved_source_url_returns_409(db):
 
 @pytest.mark.db
 @pytest.mark.parametrize(
-    "bad", ["not a url", "ftp://jobs.example.com/a", "javascript:alert(1)", "https://", "manual://abc"]
+    "bad",
+    [
+        "not a url",
+        "ftp://jobs.example.com/a",
+        "javascript:alert(1)",
+        "https://",
+        "manual://abc",
+        # ביקורת T5, סבב 1: פורט לא תקין עבר את האימות ונפל ב-normalize_job_url בתוך ה-route -> 500
+        "https://jobs.example.com:99999/x",
+        "https://jobs.example.com:abc/x",
+    ],
 )
 async def test_manual_job_invalid_url_returns_422(db, bad):
     async with _client() as client:
         r = await client.post("/api/jobs/text", json={"text": "t", "url": bad})
     assert r.status_code == 422
     assert await get_all_jobs() == []
+
+
+@pytest.mark.db
+async def test_manual_job_url_from_www_is_saved_with_https(db):
+    async with _client() as client:
+        r = await client.post("/api/jobs/text", json={"text": "t", "url": "www.jobs.example.com/manual/2"})
+    assert r.status_code == 200
+    assert r.json()["url"] == "https://www.jobs.example.com/manual/2"
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("failed", ["FAILED_ANALYSIS", "FAILED_SCRAPE"])
+async def test_retry_manual_job_with_real_url_goes_to_ai(db, failed):
+    """
+    משרה ידנית עם קישור אמיתי (http) נשארת source='manual': retry מחזיר אותה ל-AI עם הטקסט שהודבק,
+    ולא לסריקה של הקישור (שהייתה דורסת את התיאור).
+    """
+    async with _client() as client:
+        added = await client.post("/api/jobs/text", json={"text": "pasted", "url": MANUAL_URL})
+        await mark_failed(added.json()["id"], failed, "boom")
+        r = await client.post("/api/jobs/retry", params={"url": MANUAL_URL})
+    assert r.status_code == 200
+    assert r.json()["status"] == "WAITING_FOR_AI"
+    job = await get_job_by_url(MANUAL_URL)
+    assert (job["status"], job["full_description"]) == ("WAITING_FOR_AI", "pasted")
+
+
+@pytest.mark.db
+async def test_manual_job_url_added_concurrently_returns_409(db, monkeypatch):
+    """
+    הכנסה מקבילה: בדיקת הכפילות לא מצאה כלום, ובינתיים משרה אחרת נכנסה עם אותו קישור
+    (add_new_job מחזיר None על ON CONFLICT). התשובה 409 כמו בכפילות רגילה, ולא 500.
+    """
+    import routes.jobs_routes as jobs_routes
+
+    async def _add_lost_race(url, **kwargs):
+        await add_new_job(url)  # "הבקשה המקבילה" נכנסה ראשונה
+        return await add_new_job(url, **kwargs)  # ההכנסה שלנו: ON CONFLICT -> None
+
+    monkeypatch.setattr(jobs_routes, "add_new_job", _add_lost_race)
+    async with _client() as client:
+        r = await client.post("/api/jobs/text", json={"text": "t", "url": MANUAL_URL})
+    assert r.status_code == 409
+    assert r.json()["detail"]["url"] == MANUAL_URL
+    assert len(await _jobs_matching(MANUAL_URL)) == 1
 
 
 @pytest.mark.db
