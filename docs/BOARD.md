@@ -42,6 +42,8 @@
 | T21 | P2 | בדיקות הרמטיות: בלי מפתחות ו-DB אמיתיים מ-`.env`, בלי רשת (F20, F21) | pipeline-dev | מוזג 2026-12-02 (`a12e0c5`). `DATABASE_URL` לא נגיש מחוץ ל-fixture `db`, פרופיל מבודד, פורט 1212 נדחה, שומר רשת | — | `pipeline/T11-T21-script-hermetic-tests` |
 | T22 | P1 | הדשבורד מטפל ב-404 של T4: מחיקה = הצלחה, שאר הפעולות = רענון והודעה; rescan של קישור שפוענח לא מדווח הצלחה שקרית | dashboard-dev | מוזג 2026-12-02, נפרס (`a12e0c5`) | T4 | `dashboard/T22-handle-404` |
 | T23 | P2 | `console.error(..., err)` בדשבורד מדפיס את אובייקט axios כולל גוף הבקשה: רק method/url/status | dashboard-dev | מוזג 2026-12-02 (`bf15257`). `describeError` ב-15 קריאות + סורק מבני ב-`tests/test_dashboard_error_logging.py` | T5 | `dashboard/T23-console-error-scrub` |
+| T24 | P2 | `/docs`, `/redoc`, `/openapi.json` כבויים כש-`API_TOKEN` מוגדר (F24) + שגיאת פרופיל בלי טקסט DB (F25) | api-dev | מוזג 2026-12-02 | — | `api/T24-docs-profile-errors` |
+| T26 | P2 | שדה "קישור למשרה" בטאב טקסט של משרה; 409/422 בלי לאבד את הטקסט (F26) | dashboard-dev | מוזג 2026-12-02 | T5 | `dashboard/T26-manual-link-field` |
 | T6 | P1 | CI (GitHub Actions, Python 3.12) | infra-dev | מוזג 2026-12-02 (squash, `8ff57d3`), ירוק על `9b56c45` | — | `infra/T6-ci` |
 | T15 | P2 | Python 3.12 ב-venv | infra-dev | חלקי: CI בודק שאין לוגים ב-bundle, תיעוד 3.12, `.venv*/` ב-gitignore – מוזג ונפרס (`7b85544`). **חסום:** התקנת Python 3.12 מקומית מחכה לאישור UAC של המשתמש; ה-venv המקומי עדיין 3.10 | T6 | `infra/T15-python312` |
 | T7 | P1 | התאמת תיעוד | infra-dev | מוזג 2026-12-02, נפרס (`7172469`). טבלת API מלאה, 37 משתני סביבה, `dashboard/README.md`, compose על 127.0.0.1 + `tests/test_compose.py` | T2, T4, T5 | `infra/T7-docs` |
@@ -70,9 +72,9 @@
 | F21 | `test_auth_and_cloud.py`, `test_scraper.py` פונים לרשת אמיתית (`_try_direct_html`) | `tests/` | T21 |
 | F22 | `docker-compose.yml` מפרסם את `app` כ-`8000:8000` על כל הממשקים (כמו F1) | `docker-compose.yml` | T7 |
 | F23 | ב-resolver של HireMeTech (Playwright) ה-timeouts הפנימיים (~108 שנ') ארוכים מ-`RESOLVE_TIMEOUT_SECONDS` (60): Chromium יתום רץ במקביל למשרה הבאה, ו-`requests.Session` משותף. רלוונטי רק כש-Playwright פעיל. שינוי התנהגות: ממתין להחלטה | `src/scraper_service/resolvers.py` | — |
-| F24 | `/docs`, `/redoc`, `/openapi.json` פתוחים בלי טוקן גם בענן (חושפים את מבנה ה-API, לא נתונים). תיקון: `FastAPI(docs_url=None, ...)` או מאחורי טוקן. שינוי התנהגות: ממתין להחלטה | `src/server.py` | — |
-| F25 | `profile_routes.py` מחזיר `detail=str(e)` בשגיאה (טקסט שגיאת DB ללקוח). תיקון: detail קבוע + `logger` | `src/routes/profile_routes.py` | — |
-| F26 | אין שדה קישור בטאב "טקסט של משרה" – ה-API תומך ב-`url` (T5) אבל הדשבורד לא שולח. שינוי UX: ממתין להחלטה | `IntakeScreen.jsx` | — |
+| F24 | `/docs`, `/redoc`, `/openapi.json` פתוחים בלי טוקן גם בענן (חושפים את מבנה ה-API, לא נתונים). תיקון: `FastAPI(docs_url=None, ...)` או מאחורי טוקן. שינוי התנהגות: ממתין להחלטה | `src/server.py` | T24 (מוזג 2026-12-02) |
+| F25 | `profile_routes.py` מחזיר `detail=str(e)` בשגיאה (טקסט שגיאת DB ללקוח). תיקון: detail קבוע + `logger` | `src/routes/profile_routes.py` | T24 (מוזג 2026-12-02) |
+| F26 | אין שדה קישור בטאב "טקסט של משרה" – ה-API תומך ב-`url` (T5) אבל הדשבורד לא שולח. שינוי UX: ממתין להחלטה | `IntakeScreen.jsx` | T26 (מוזג 2026-12-02) |
 
 ## החלטות
 - 2026-12-01 מעבר מסשנים לסוכני-משנה בניהול המתאם (`CLAUDE.md`). תוכנית "סגירת הלוח": 4 גלים, פריסה בסוף כל גל,
@@ -109,6 +111,7 @@
 |---|---|---|---|
 | 2026-11-25 | `redesign` | — (fast-forward, באישור המשתמש) | `main` = `ca3c3fa`. כולל את התיקונים Workday 403 וניקוי הכותרת |
 | 2026-11-26 | `feat/whatsapp-bot`, `feat/telegram-bot` | — (merge, באישור המשתמש "תעשה מרג להכל") | 418 בדיקות עברו. כבויים עד שמגדירים את המשתנים |
+| 2026-12-02 | מצב חסכוני: `api/T24-docs-profile-errors`, `dashboard/T26-manual-link-field` (בלי ביקורת, sonnet) | — | `main` = `ebc5e44`. F23 נדחה (HireMeTech, לבקשת המשתמש) |
 | 2026-12-02 | גל 5: `dashboard/T23-console-error-scrub` | — (מיזוג מקומי, באישור התוכנית) | `main` = `bf15257` |
 | 2026-12-02 | גל 4: `api/T17-archive-retention`, `infra/T7-docs`, `api/T13-light-results` | — (מיזוג מקומי, באישור התוכנית) | `main` = `7172469`, נפרס. 604 בדיקות. `ARCHIVE_RETENTION_DAYS=90` הוגדר ב-Render דרך ה-Blueprint |
 | 2026-12-02 | גל 3: `infra/T15-python312`, `api/T5-manual-url`, `api/T10-profile-updated-at` | — (מיזוג מקומי, באישור התוכנית) | `main` = `7b85544`, נפרס, CI ירוק. 546 בדיקות. migration additive על profile |
