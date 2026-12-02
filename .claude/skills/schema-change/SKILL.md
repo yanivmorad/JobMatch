@@ -22,7 +22,7 @@ description: הוספה או שינוי של סטטוס משרה, עמודה א�
 ## 2. גישה: `src/db/jobs_repository.py`
 - כל קריאה או כתיבה, וכל מעבר סטטוס, רק כאן. משרה נתפסת מהתור רק ב-`fetch_next_job`.
 - עדכון לפי url/id: להחזיר אם שורה נמצאה (`RETURNING` או בדיקת `UPDATE 0`), כדי שה-route יחזיר 404.
-- שדה חדש שהדשבורד צריך: לוודא שהוא נבחר ב-`get_all_jobs`/`_flatten` וב-`get_job_by_id`.
+- עמודה חדשה ב-`jobs`: להוסיף אותה ל-`_LIST_COLUMNS` ב-`jobs_repository.py` (הרשימה של `/results`; טקסט כבד – רק ב-`get_job_by_id`). `test_results_list_keeps_every_light_column` נכשלת אם שוכחים.
 
 ## 3. ה-workers (רק לסטטוס)
 - איזה worker מעביר אליו וממנו: `src/workers/worker_manager.py`, ולעדכן את ה-docstring שבראשו.
