@@ -10,6 +10,7 @@ import {
   resultAfterError,
 } from '../utils/apiErrors';
 import { describeError } from '../utils/errorLog';
+import { manualTextErrorMessage } from '../utils/manualTextErrors';
 
 export const useJobActions = (onJobAdded) => {
   const toast = useToast();
@@ -35,8 +36,14 @@ export const useJobActions = (onJobAdded) => {
       // תמיד רענן את הרשימה גם במקרה של שגיאה
       onJobAdded();
       
+      // שגיאה ידועה של הפעולה (למשל קישור כפול בטקסט ידני): הודעה, בלי זרימת הכפילויות
+      const known = options.errorMessage?.(e);
+      if (known) {
+        toast(known, 'danger');
+        setSubmitStatus(null);
+      }
       // 404: המשרה כבר לא קיימת (למשל תוכן ידני למשרה שנמחקה). הרענון למעלה מוריד אותה
-      if (isNotFound(e)) {
+      else if (isNotFound(e)) {
         toast(JOB_GONE_MESSAGE, 'danger');
         setSubmitStatus(null);
       }
@@ -89,10 +96,11 @@ export const useJobActions = (onJobAdded) => {
   };
 
   const handleTextSubmit = async (text, title, originalUrl = null, callback) => {
+    const url = originalUrl?.trim() || null;
     return handleActionWrapper(async () => {
-      await taskService.addManualJob(text, title, originalUrl);
+      await taskService.addManualJob(text, title, url);
       if (callback) callback();
-    });
+    }, { errorMessage: (e) => manualTextErrorMessage(e, Boolean(url)) });
   };
   
   // תוכן ידני למשרה שנכשלה. משרה שכבר לא קיימת: אין מה לתקן, מחזירים true והדיאלוג נסגר
