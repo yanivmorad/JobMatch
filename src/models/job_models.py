@@ -1,10 +1,17 @@
 # src/models/job_models.py
-from typing import List, Literal, Optional
+from typing import Annotated, List, Literal, Optional
 from urllib.parse import urlsplit
 
+from fastapi import Path
 from pydantic import BaseModel, Field, field_validator
 
 from services.link_extractor import normalize_job_url
+
+
+# מזהה משרה בנתיב (/jobs/{job_id}): העמודה id היא SERIAL (int32). ערך מחוץ לטווח הגיע ל-asyncpg
+# (DataError) והחזיר 500; עכשיו האימות של FastAPI עונה 422 לפני השאילתה.
+INT32_MAX = 2**31 - 1
+JobId = Annotated[int, Path(ge=1, le=INT32_MAX)]
 
 
 class JobSubmission(BaseModel):
