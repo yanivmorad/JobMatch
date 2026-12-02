@@ -149,10 +149,11 @@ async def test_update_application_status_reports_whether_found(db):
 
 
 async def test_delete_job_by_url_reports_whether_found(db):
+    """מחזיר כמה נמחקו (T5: int במקום bool, כי קישור יכול להתאים גם לפי source_url)."""
     await _job()
-    assert await delete_job_by_url(URL) is True
+    assert await delete_job_by_url(URL) == 1
     assert await get_job_by_url(URL) is None
-    assert await delete_job_by_url(URL) is False
+    assert await delete_job_by_url(URL) == 0
 
 
 async def test_retry_job_missing_returns_none(db):

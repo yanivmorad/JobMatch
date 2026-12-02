@@ -600,10 +600,18 @@ async def clear_archived_jobs() -> int:
     return _affected(await pool.execute("DELETE FROM jobs WHERE is_archived = TRUE"))
 
 
-async def delete_job_by_url(url: str) -> bool:
-    """מחיקת משרה לפי כתובת URL. מחזיר False אם לא הייתה משרה כזו."""
+async def delete_job_by_url(url: str) -> int:
+    """
+    מחיקת משרה לפי קישור: url הנוכחי או source_url (הקישור המקורי שנשלח) - אותו תנאי כמו
+    find_existing_job. קודם רק url = $1: קישור שכבר פוענח (מקוצר / HireMeTech) לא נמחק, ובדיקת
+    הכפילות עדיין מצאה אותו, כך ש"סריקה מחדש" שלו לא עשתה כלום.
+    קישור שתואם ליותר משורה אחת (רק בנתונים ישנים - ה-intake וה-resolver בודקים כפילות): כולן
+    נמחקות, כדי שאחרי המחיקה הקישור באמת לא יהיה במערכת. מחזיר כמה נמחקו (0 = לא הייתה משרה כזו).
+    """
     pool = await get_pool()
-    return _affected(await pool.execute("DELETE FROM jobs WHERE url = $1", url)) > 0
+    return _affected(
+        await pool.execute("DELETE FROM jobs WHERE url = $1 OR source_url = $1", url)
+    )
 
 
 async def delete_job_by_id(job_id: int):
