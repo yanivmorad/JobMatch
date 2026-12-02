@@ -10,6 +10,7 @@
 """
 import logging
 import os
+from datetime import datetime
 from typing import Optional
 
 from db.postgres import get_pool
@@ -43,51 +44,66 @@ def _initial_content(key: str) -> Optional[str]:
     return None
 
 
-async def get_profile(key: str) -> str:
+async def get_profile_entry(key: str) -> dict:
+    """
+    התוכן ומתי נשמר לאחרונה: {"content": str, "updated_at": datetime | None}.
+    updated_at הוא None כשאין שורה (ואין ממה לאתחל), או בשורה ישנה שנוצרה לפני העמודה.
+    אתחול מקובץ / משתנה סביבה נחשב שמירה ראשונה ל-DB, ולכן מקבל את זמן האתחול.
+    """
     if key not in _SOURCES:
         raise KeyError(key)
     pool = await get_pool()
-    content = await pool.fetchval("SELECT content FROM profile WHERE key = $1", key)
-    if content is not None:
-        return content
+    query = "SELECT content, updated_at FROM profile WHERE key = $1"
+    row = await pool.fetchrow(query, key)
+    if row is not None:
+        return dict(row)
     initial = _initial_content(key)
     if initial is None:
         logger.warning(f"⚠️ Profile '{key}' is empty (no DB row, env var, secret file or data/ file)")
-        return ""
+        return {"content": "", "updated_at": None}
     # ON CONFLICT: אם בקשה אחרת שמרה בינתיים - לא דורסים
     await pool.execute(
-        "INSERT INTO profile (key, content) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING", key, initial
+        "INSERT INTO profile (key, content, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (key) DO NOTHING",
+        key,
+        initial,
     )
     logger.info(f"📄 Profile '{key}' seeded into the DB ({len(initial)} chars)")
-    return await pool.fetchval("SELECT content FROM profile WHERE key = $1", key)
+    return dict(await pool.fetchrow(query, key))
 
 
-async def set_profile(key: str, content: str) -> None:
+async def get_profile(key: str) -> str:
+    return (await get_profile_entry(key))["content"]
+
+
+async def set_profile(key: str, content: str) -> datetime:
+    """שומר ומחזיר את updated_at החדש. כל שמירה מעדכנת אותו, גם כשהתוכן לא השתנה."""
     if key not in _SOURCES:
         raise KeyError(key)
     pool = await get_pool()
-    await pool.execute(
+    updated_at = await pool.fetchval(
         """
         INSERT INTO profile (key, content, updated_at) VALUES ($1, $2, NOW())
         ON CONFLICT (key) DO UPDATE SET content = EXCLUDED.content, updated_at = NOW()
+        RETURNING updated_at
         """,
         key,
         content,
     )
     logger.info(f"✅ Profile '{key}' updated: {len(content)} characters")
+    return updated_at
 
 
 async def get_resume_content() -> str:
     return await get_profile("resume")
 
 
-async def update_resume_content(content: str):
-    await set_profile("resume", content)
+async def update_resume_content(content: str) -> datetime:
+    return await set_profile("resume", content)
 
 
 async def get_context_content() -> str:
     return await get_profile("context")
 
 
-async def update_context_content(content: str):
-    await set_profile("context", content)
+async def update_context_content(content: str) -> datetime:
+    return await set_profile("context", content)

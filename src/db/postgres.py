@@ -225,6 +225,12 @@ async def init_db(conn):
         )
         """
     )
+    # updated_at = מתי התוכן נשמר לאחרונה ("עודכן לאחרונה" במסך הפרופיל). הטבלה נוצרה איתו, וזו רשת
+    # ביטחון לטבלה שנוצרה בלעדיו. בלי DEFAULT בכוונה: שורה קיימת נשארת NULL ("לא ידוע") ולא מקבלת
+    # את זמן הדיפלוי כאילו נשמרה עכשיו. profile_service כותב updated_at במפורש בכל INSERT / UPDATE.
+    await conn.execute(
+        "ALTER TABLE profile ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE"
+    )
 
     # שימוש יומי ב-API של ה-AI (לפי יום פסיפיק - כמו איפוס המכסה של Gemini), שורד הפעלה מחדש
     await conn.execute(

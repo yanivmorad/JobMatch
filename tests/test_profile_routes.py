@@ -84,7 +84,8 @@ async def test_missing_profile_returns_empty(db, files):
 # T10: "עודכן לאחרונה" במסך הפרופיל. ה-API מחזיר updated_at (ISO 8601 עם אזור זמן), או null כשאין שורה.
 
 def _parse_iso(value: str) -> datetime:
-    parsed = datetime.fromisoformat(value)
+    # Pydantic כותב UTC עם "Z" (ISO 8601 תקני, ו-Date ב-JS מבין). fromisoformat של Python 3.10 לא מכיר "Z".
+    parsed = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
     assert parsed.tzinfo is not None, f"updated_at without a time zone: {value}"
     return parsed
 
