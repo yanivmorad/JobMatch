@@ -17,7 +17,10 @@ from models.job_models import ActionRequest, ApplicationStatusUpdateRequest
 
 @pytest.fixture(autouse=True)
 def _open_api(monkeypatch):
-    """conftest טוען את .env: אם יש בו API_TOKEN, כל /api/* היה עונה 401 בבדיקות."""
+    """
+    API_TOKEN מהסביבה היה גורם לכל /api/* לענות 401. conftest כבר מוחק אותו (_hermetic_env, ו-.env לא נטען),
+    וזה נשאר כאן כדי שהקובץ לא יהיה תלוי בזה.
+    """
     monkeypatch.delenv("API_TOKEN", raising=False)
 
 

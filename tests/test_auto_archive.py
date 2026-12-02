@@ -180,7 +180,7 @@ async def test_maintenance_worker_runs_at_startup_and_survives_errors(monkeypatc
         return 0
 
     monkeypatch.setattr(worker_manager, "auto_archive_old_applications", fake_archive)
-    # כל קריאה ל-DB בלולאה חייבת להיות מוחלפת: בלי fixture של DB, get_pool מתחבר לפי .env
+    # כל קריאה ל-DB בלולאה חייבת להיות מוחלפת: בלי fixture של DB, DATABASE_URL מצביע על כתובת בלי DB (conftest)
     monkeypatch.setattr(worker_manager, "prune_inbound_messages", fake_prune)
     monkeypatch.setattr(worker_manager.asyncio, "sleep", fake_sleep)
 
