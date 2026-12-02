@@ -26,8 +26,10 @@ async def update_resume(data: ProfileContent):
     try:
         updated_at = await update_resume_content(data.content)
         return {"message": "Resume updated successfully", "updated_at": updated_at}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        # הטקסט המלא (עלול לכלול פרטי DB) רק בלוג, ללקוח הודעה קבועה
+        logger.exception("profile save failed")
+        raise HTTPException(status_code=500, detail="שמירת הפרופיל נכשלה")
 
 
 @router.get("/context", response_model=ProfileEntry)
@@ -42,5 +44,7 @@ async def update_context(data: ProfileContent):
     try:
         updated_at = await update_context_content(data.content)
         return {"message": "Context updated successfully", "updated_at": updated_at}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        # הטקסט המלא (עלול לכלול פרטי DB) רק בלוג, ללקוח הודעה קבועה
+        logger.exception("profile save failed")
+        raise HTTPException(status_code=500, detail="שמירת הפרופיל נכשלה")
