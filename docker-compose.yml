@@ -34,8 +34,12 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    # Exposed on localhost only, like the db above and like run_server.bat (HOST=127.0.0.1): with an
+    # empty API_TOKEN anyone on the local network would otherwise reach the API and the resume.
+    # Inside the container uvicorn still listens on 0.0.0.0 (Docker needs it); this line decides
+    # who outside can connect. For access from another device, change it to "8000:8000" and set API_TOKEN.
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       # resume.txt + "Personal Context.txt": seed the profile on first run
       # (after that the profile lives in the DB and the Profile tab edits it there)

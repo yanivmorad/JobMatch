@@ -28,7 +28,10 @@ docker compose up --build
 ```
 
 Open http://localhost:8000 - the server serves the dashboard too. Postgres runs in the `db`
-container (exposed on `127.0.0.1:5434`); the schema is created on start-up. Your resume and
+container (exposed on `127.0.0.1:5434`); the schema is created on start-up. Both ports are
+published on `127.0.0.1` only, so other devices on your network can't reach the API (open without
+`API_TOKEN`) or the database. To use it from another device, change the `app` port in
+`docker-compose.yml` to `"8000:8000"` and set `API_TOKEN`. Your resume and
 personal context are read once from `data/resume.txt` and `data/Personal Context.txt` (or the
 `RESUME_TEXT` / `PERSONAL_CONTEXT_TEXT` env vars) and then live in the database - edit them in
 the Profile tab.
