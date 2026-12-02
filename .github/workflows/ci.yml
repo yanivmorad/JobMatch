@@ -109,3 +109,35 @@ jobs:
         run: npm run build
         env:
           VITE_API_URL: ""
+
+      # F16 (T12a): הלוגים המפורטים של taskService.js (בקשה, תשובה, גוף) רק ב-DEV.
+      # אותם סימנים כמו ב-tests/test_dashboard_prod_logging.py: שם הבדיקה מדלגת, כי ב-job של
+      # Python אין npm ci. כאן ה-bundle כבר נבנה, אז הבדיקה זולה ולא בונה פעם שנייה.
+      - name: no request/response logging in the production bundle
+        run: |
+          shopt -s nullglob
+          bundle=(dist/assets/*.js)
+          if [ ${#bundle[@]} -eq 0 ]; then
+            echo "::error::no JS in dist/assets after npm run build"
+            exit 1
+          fi
+          markers=(
+            'console\.groupCollapsed'
+            'Request: \$\{'
+            'Response: \$\{'
+            $'[`\'"](Payload|Params|Status|Data|Message|Response):[`\'"]'
+          )
+          leaked=0
+          for m in "${markers[@]}"; do
+            if grep -E -o -H -- "$m" "${bundle[@]}"; then leaked=1; fi
+          done
+          if [ "$leaked" -ne 0 ]; then
+            echo "::error::detailed API logging leaked into the production bundle (matches above)"
+            exit 1
+          fi
+          # שגיאה אמיתית עדיין מדווחת בייצור, בשורה אחת
+          if ! grep -q -F "API error:" "${bundle[@]}"; then
+            echo "::error::the production bundle no longer reports failed requests (API error:)"
+            exit 1
+          fi
+          echo "OK: ${#bundle[@]} JS file(s), no detailed API logging"
