@@ -600,6 +600,27 @@ async def clear_archived_jobs() -> int:
     return _affected(await pool.execute("DELETE FROM jobs WHERE is_archived = TRUE"))
 
 
+async def delete_archived_older_than(days: int) -> int:
+    """
+    מחיקה אוטומטית מהארכיון (T17): משרות בארכיון יותר מ-`days` ימים. מחזיר כמה נמחקו.
+    אין עמודה של "מתי נכנסה לארכיון", ולכן נמדד לפי updated_at: הטריגר update_jobs_updated_at
+    מעדכן אותו בכל UPDATE, והכניסה לארכיון היא UPDATE, כך ש-updated_at >= זמן הכניסה לארכיון.
+    נגיעה מאוחרת בשורה (למשל שינוי סטטוס בתוך הארכיון) רק דוחה את המחיקה, אף פעם לא מקדימה אותה.
+    משרות שאינן בארכיון (פעילות, בהגשה, בראיון) לא נמחקות כאן לעולם.
+    """
+    pool = await get_pool()
+    return _affected(
+        await pool.execute(
+            """
+            DELETE FROM jobs
+            WHERE is_archived = TRUE
+              AND updated_at < NOW() - make_interval(days => $1)
+            """,
+            days,
+        )
+    )
+
+
 async def delete_job_by_url(url: str) -> int:
     """
     מחיקת משרה לפי קישור: url הנוכחי או source_url (הקישור המקורי שנשלח) - אותו תנאי כמו
