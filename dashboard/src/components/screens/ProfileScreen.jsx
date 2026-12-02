@@ -3,7 +3,16 @@ import { AlertCircle, Check, Loader2, RefreshCw } from 'lucide-react';
 import Button from '../ui/Button';
 import { taskService } from '../../services/taskService';
 
-const Editor = ({ id, label, hint, value, onChange, dirty, placeholder, loading }) => (
+// "עודכן לאחרונה": updated_at מה-API (ISO), בתאריך ושעה עבריים
+const updatedFmt = new Intl.DateTimeFormat('he-IL', { dateStyle: 'short', timeStyle: 'short' });
+
+const LastUpdated = ({ updatedAt }) => {
+  const date = updatedAt ? new Date(updatedAt) : null;
+  if (!date || Number.isNaN(date.getTime())) return <span>לא נשמר עדיין</span>;
+  return <span>עודכן לאחרונה: <time dateTime={updatedAt}>{updatedFmt.format(date)}</time></span>;
+};
+
+const Editor = ({ id, label, hint, value, onChange, dirty, placeholder, loading, updatedAt }) => (
   <section className="bg-surface rounded-lg shadow-[0_0_0_1px_var(--line)] flex flex-col min-h-0">
     <div className="px-5 max-sm:px-4 pt-4 pb-2.5 flex flex-col gap-0.5">
       <div className="flex items-center gap-2">
@@ -25,7 +34,10 @@ const Editor = ({ id, label, hint, value, onChange, dirty, placeholder, loading 
         className="mx-5 max-sm:mx-4 h-[52vh] max-sm:h-[44vh] resize-y rounded-md border border-line-strong bg-surface p-3.5 font-mono text-[13px] leading-[1.7] focus:outline-2 focus:outline-accent focus:outline-offset-1"
       />
     )}
-    <div className="px-5 max-sm:px-4 py-2.5 text-xs text-ink-3 num">{value.length.toLocaleString('he-IL')} תווים</div>
+    <div className="px-5 max-sm:px-4 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3 num">
+      <span>{value.length.toLocaleString('he-IL')} תווים</span>
+      {!loading && <span className="ms-auto"><LastUpdated updatedAt={updatedAt} /></span>}
+    </div>
   </section>
 );
 
@@ -33,20 +45,24 @@ const ProfileScreen = () => {
   const [resume, setResume] = useState('');
   const [context, setContext] = useState('');
   const [saved, setSaved] = useState({ resume: '', context: '' });
+  const [updatedAt, setUpdatedAt] = useState({ resume: null, context: null });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState(null);
 
+  const applyLoaded = (r, c) => {
+    setResume(r.content || '');
+    setContext(c.content || '');
+    setSaved({ resume: r.content || '', context: c.content || '' });
+    setUpdatedAt({ resume: r.updated_at || null, context: c.updated_at || null });
+  };
+
   const load = () => {
     setLoading(true);
     setLoadError(false);
     return Promise.all([taskService.getResume(), taskService.getContext()])
-      .then(([r, c]) => {
-        setResume(r.content || '');
-        setContext(c.content || '');
-        setSaved({ resume: r.content || '', context: c.content || '' });
-      })
+      .then(([r, c]) => applyLoaded(r, c))
       .catch((error) => {
         console.error('Error loading profile:', error);
         setLoadError(true);
@@ -62,6 +78,7 @@ const ProfileScreen = () => {
         setResume(r.content || '');
         setContext(c.content || '');
         setSaved({ resume: r.content || '', context: c.content || '' });
+        setUpdatedAt({ resume: r.updated_at || null, context: c.updated_at || null });
       })
       .catch((error) => {
         console.error('Error loading profile:', error);
@@ -79,8 +96,9 @@ const ProfileScreen = () => {
     setSaving(true);
     setMessage(null);
     try {
-      await Promise.all([taskService.saveResume(resume), taskService.saveContext(context)]);
+      const [r, c] = await Promise.all([taskService.saveResume(resume), taskService.saveContext(context)]);
       setSaved({ resume, context });
+      setUpdatedAt({ resume: r?.updated_at || null, context: c?.updated_at || null });
       setMessage({ type: 'success', text: 'נשמר. הניתוחים הבאים ישתמשו בגרסה הזו.' });
       setTimeout(() => setMessage(null), 4000);
     } catch (error) {
@@ -123,6 +141,7 @@ const ProfileScreen = () => {
             onChange={setResume}
             dirty={dirtyResume}
             loading={loading}
+            updatedAt={updatedAt.resume}
             placeholder="הדבק כאן את קורות החיים…"
           />
           <Editor
@@ -133,6 +152,7 @@ const ProfileScreen = () => {
             onChange={setContext}
             dirty={dirtyContext}
             loading={loading}
+            updatedAt={updatedAt.context}
             placeholder="מטרות קריירה, העדפות, אסטרטגיה…"
           />
         </div>

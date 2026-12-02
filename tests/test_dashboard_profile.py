@@ -19,7 +19,8 @@ def test_profile_screen_shows_last_updated_per_field():
     # הזמן מגיע מה-API, לכל שדה בנפרד, ומפורמט בעברית
     assert "updated_at" in src
     assert "he-IL" in src
-    assert len(re.findall(r"updatedAt=\{", src)) == 2, "each Editor gets its own updatedAt"
+    assert "updatedAt={updatedAt.resume}" in src, "the resume Editor gets its own updatedAt"
+    assert "updatedAt={updatedAt.context}" in src, "the context Editor gets its own updatedAt"
 
 
 def test_profile_screen_uses_logical_properties_only():

@@ -113,7 +113,7 @@ roles, mandatory degree...), scoring tiers and how to judge the chance of an int
 | `GET /api/jobs/queue` | Counts per status + a version (cheap polling) + whether the AI is paused by the quota. |
 | `POST /api/jobs/text` | A job pasted as text (skips scraping). |
 | `POST /api/jobs/retry?url=` | Retry from the failed stage. 404 when there is no such job (as in every route that updates or deletes one job by `url`/`id`). |
-| `GET/POST /api/profile/resume`, `/api/profile/context` | The profile (stored in the DB). |
+| `GET/POST /api/profile/resume`, `/api/profile/context` | The profile (stored in the DB). `GET` returns `{content, updated_at}`, `POST {content}` returns `{message, updated_at}`. `updated_at` is ISO 8601 (UTC), set on every save, `null` when nothing was saved yet. |
 | `GET /health` | No token: `status`, `uptime_seconds`, `db.ok` (+ `latency_ms`) and `running` per worker. No error text. 503 when degraded. |
 | `GET /api/health` | The full detail (token required): DB error, per-worker counters and last error, AI quota state per model, HireMeTech token expiry. Same 200/503 as `/health`. |
 | `GET /ping` | Liveness without touching the DB (for health checks / keep-alive). |
