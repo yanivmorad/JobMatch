@@ -117,12 +117,14 @@ export const taskService = {
     return response.data;
   },
 
-  // הוספת משרה ידנית (טקסט חופשי)
+  // הוספת משרה ידנית (טקסט חופשי) -> { id, url }. originalUrl (לא חובה): הקישור למשרה. נשמר כ-url של
+  // המשרה ומוצג כקישור. קישור שכבר קיים -> 409 כמו ב-addJobUrls, קישור שאינו http(s) -> 422.
+  // בלי קישור השרת נותן למשרה מזהה manual://
   addManualJob: async (text, title, originalUrl = null) => {
     const response = await apiClient.post('/jobs/text', {
       text,
       title: title || 'משרה ידנית',
-      url: originalUrl
+      ...(originalUrl ? { url: originalUrl } : {}),
     });
     return response.data;
   },
@@ -139,7 +141,7 @@ export const taskService = {
     return response.data;
   },
 
-  // מחיקת משרה
+  // מחיקה לפי url הנוכחי של המשרה או לפי הקישור המקורי שנשלח (source_url) -> { deleted }. אין משרה -> 404
   deleteJob: async (url) => {
     const response = await apiClient.delete('/jobs', { params: { url } });
     return response.data;

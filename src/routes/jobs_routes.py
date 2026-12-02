@@ -41,6 +41,21 @@ def _job_not_found() -> HTTPException:
     return HTTPException(status_code=404, detail="Job not found")
 
 
+async def _raise_if_duplicate(url: str) -> None:
+    """קישור שכבר קיים (url או source_url) -> 409. הדשבורד מציג "נסרק בעבר" עם אפשרות לסריקה מחדש."""
+    existing = await find_existing_job(url)
+    if existing:
+        info = duplicate_info(url, existing)
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": f"קישור זה נסרק בעבר בתאריך {info['date']}",
+                "url": url,
+                "date": info["date"],
+            },
+        )
+
+
 @router.get("/results")
 async def get_jobs():
     """שליפת כל המשרות מה-SQL"""
@@ -76,18 +91,7 @@ async def add_url_jobs(submission: JobSubmission):
     """Intake: רשימת קישורים מוכנה. רק מכניס ל-DB, הוורקרים יעשו את השאר."""
     # בדיקת כפילות ללינק בודד - מחזירה 409 (הדשבורד מציג "נסרק בעבר")
     if len(submission.urls) == 1:
-        url = normalize_job_url(submission.urls[0])
-        existing = await find_existing_job(url)
-        if existing:
-            info = duplicate_info(url, existing)
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "message": f"קישור זה נסרק בעבר בתאריך {info['date']}",
-                    "url": url,
-                    "date": info["date"],
-                },
-            )
+        await _raise_if_duplicate(normalize_job_url(submission.urls[0]))
 
     return await ingest_urls(submission.urls, source="extension")
 
@@ -114,27 +118,46 @@ async def add_text_job(submission: TextSubmission):
     Intake ידני: מדלג ישר ל-AI.
     לכל משרה ידנית מזהה ייחודי: קודם ה-URL נבנה מהשם בלבד, ומשרות עם אותו שם
     (למשל כל המשרות בלי כותרת) נבלעו בשקט ב-ON CONFLICT DO NOTHING.
+
+    url (לא חובה): הקישור למשרה. מנורמל כמו ב-/jobs/url (כבר באימות של TextSubmission, כך שקישור
+    שאי אפשר לנרמל הוא 422 ולא 500) ונשמר כ-url וכ-source_url של המשרה,
+    כך שהדשבורד מציג אותו כקישור, ומשרה שנשלחת אחר כך עם אותו קישור (ידנית או כקישור) מזוהה
+    ככפולה. קישור שכבר קיים -> 409, כמו ב-/jobs/url (ולא שורה נוספת). המשרה לא נסרקת: הטקסט
+    שהמשתמש הדביק הוא התיאור, והיא הולכת ישר ל-AI.
     """
-    job_url = f"manual://{uuid.uuid4().hex}"
+    if submission.url:
+        job_url = submission.url  # מנורמל ב-TextSubmission
+        await _raise_if_duplicate(job_url)
+    else:
+        job_url = f"manual://{uuid.uuid4().hex}"
     manual_meta = {"title": submission.title, "company": submission.company}
 
-    added = await add_new_job(
+    job_id = await add_new_job(
         url=job_url,
         source="manual",
         manual_text=submission.text,
         manual_meta=manual_meta,
     )
-    if not added:
+    if not job_id:
+        if submission.url:
+            # נוסף במקביל עם אותו קישור, בין הבדיקה להכנסה
+            await _raise_if_duplicate(job_url)
         raise HTTPException(status_code=500, detail="Failed to add manual job")
     notify("WAITING_FOR_AI")
-    return {"message": "Manual job added to AI queue", "url": job_url}
+    return {"message": "Manual job added to AI queue", "url": job_url, "id": job_id}
 
 
 @router.delete("/jobs")
 async def delete_job(url: str):
-    if not await delete_job_by_url(url):
+    """
+    מחיקה לפי קישור: url הנוכחי של המשרה, או source_url - הקישור המקורי שנשלח (מקוצר / HireMeTech
+    שכבר פוענח לאתר החברה). זה אותו תנאי של בדיקת הכפילות, ולכן "סריקה מחדש" (מחיקה ואז הוספה)
+    עובדת גם לקישור שכבר פוענח. deleted = כמה משרות נמחקו (בדרך כלל 1). אין משרה כזו -> 404.
+    """
+    deleted = await delete_job_by_url(url)
+    if not deleted:
         raise _job_not_found()
-    return {"message": "Job deleted"}
+    return {"message": "Job deleted", "deleted": deleted}
 
 
 @router.post("/jobs/action")

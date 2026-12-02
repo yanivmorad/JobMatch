@@ -1,7 +1,10 @@
 # src/models/job_models.py
 from typing import List, Literal, Optional
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from services.link_extractor import normalize_job_url
 
 
 class JobSubmission(BaseModel):
@@ -18,6 +21,27 @@ class TextSubmission(BaseModel):
     text: str
     title: Optional[str] = "משרה ידנית"
     company: Optional[str] = "לא צוין"
+    # הקישור למשרה (לא חובה). מגיע ל-route כבר מנורמל (normalize_job_url, כמו ב-/jobs/url), נשמר כ-url
+    # של המשרה, מוצג בדשבורד כקישור ונבדק לכפילות. ריק / null = אין קישור (מזהה manual://).
+    # קישור שאינו http(s) עם דומיין, או שאי אפשר לנרמל (פורט לא תקין, "http://[") -> 422.
+    url: Optional[str] = Field(None, max_length=2048)
+
+    @field_validator("url")
+    @classmethod
+    def _normalized_http_url(cls, value: Optional[str]) -> Optional[str]:
+        value = (value or "").strip()
+        if not value:
+            return None
+        try:
+            # הנרמול כאן ולא ב-route: ValueError שלו (למשל parts.port) הפך שם ל-500
+            value = normalize_job_url(value)
+            parts = urlsplit(value)
+            host = parts.hostname or ""
+        except ValueError as e:
+            raise ValueError(f"invalid url: {e}") from e
+        if parts.scheme not in ("http", "https") or "." not in host:
+            raise ValueError("url must be an http(s) link to a job page")
+        return value
 
 
 # הערכים ש-update_user_action מטפל בהם. קודם action היה מחרוזת חופשית, וכל ערך שאינו

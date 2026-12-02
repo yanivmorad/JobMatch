@@ -11,6 +11,7 @@ from db.jobs_repository import (
     get_job_by_url,
     mark_failed,
     retry_job,
+    update_job_after_resolution,
 )
 from models.job_models import ActionRequest, ApplicationStatusUpdateRequest
 
@@ -353,3 +354,195 @@ async def test_retry_missing_job_returns_404(db):
     async with _client() as client:
         r = await client.post("/api/jobs/retry", params={"url": MISSING_URL})
     assert r.status_code == 404
+
+
+# --- T5: משרה ידנית עם קישור (F4), ומחיקה גם לפי source_url ---
+
+MANUAL_URL = "https://jobs.example.com/manual/1"
+
+
+async def _jobs_matching(url: str) -> list:
+    return [j for j in await get_all_jobs() if url in (j["url"], j["source_url"])]
+
+
+@pytest.mark.db
+async def test_manual_job_url_is_saved_and_returned_in_results(db):
+    """באג F4: הדשבורד שולח url ב-POST /jobs/text, ו-TextSubmission זרק אותו בשקט (url = manual://...)."""
+    payload = {"text": "תיאור מלא", "title": "Backend", "url": MANUAL_URL + "?utm_source=wa"}
+    async with _client() as client:
+        r = await client.post("/api/jobs/text", json=payload)
+        results = (await client.get("/api/results")).json()
+    assert r.status_code == 200
+    assert r.json()["url"] == MANUAL_URL  # מנורמל, כמו ב-/jobs/url (בלי utm)
+
+    [job] = [j for j in results if j["source"] == "manual"]
+    assert (job["url"], job["source_url"]) == (MANUAL_URL, MANUAL_URL)
+    assert job["status"] == "WAITING_FOR_AI"
+    assert job["full_description"] == "תיאור מלא"
+    assert job["id"] == r.json()["id"]
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("empty", [None, "", "   "])
+async def test_manual_job_without_url_gets_a_unique_manual_url(db, empty):
+    """url ריק (או null - מה שהדשבורד שולח כשאין קישור) = אין קישור, כמו קודם."""
+    async with _client() as client:
+        r = await client.post("/api/jobs/text", json={"text": "t", "url": empty})
+    assert r.status_code == 200
+    assert r.json()["url"].startswith("manual://")
+
+
+@pytest.mark.db
+async def test_manual_job_with_existing_url_returns_409(db):
+    """כפילות: אותה תשובה כמו ב-/jobs/url לקישור בודד (409 עם url ותאריך), ולא שורה נוספת."""
+    await add_new_job(MANUAL_URL)
+    async with _client() as client:
+        r = await client.post("/api/jobs/text", json={"text": "t", "url": MANUAL_URL})
+        r_url = await client.post("/api/jobs/url", json={"urls": [MANUAL_URL]})
+    assert r.status_code == r_url.status_code == 409
+    assert r.json()["detail"] == r_url.json()["detail"]
+    assert len(await _jobs_matching(MANUAL_URL)) == 1
+
+
+@pytest.mark.db
+async def test_second_manual_job_with_same_url_returns_409(db):
+    async with _client() as client:
+        r1 = await client.post("/api/jobs/text", json={"text": "a", "url": MANUAL_URL})
+        r2 = await client.post("/api/jobs/text", json={"text": "b", "url": MANUAL_URL})
+        # וגם קישור שנשלח אחר כך דרך /jobs/url מזהה את המשרה הידנית
+        r3 = await client.post("/api/jobs/url", json={"urls": [MANUAL_URL]})
+    assert r1.status_code == 200
+    assert r2.status_code == r3.status_code == 409
+    assert len(await _jobs_matching(MANUAL_URL)) == 1
+
+
+@pytest.mark.db
+async def test_manual_job_url_matching_a_resolved_source_url_returns_409(db):
+    """הכפילות נבדקת גם מול source_url: קישור HireMeTech שכבר פוענח לאתר החברה."""
+    short = "https://hiremetech.com/job/77"
+    job_id = await add_new_job(short)
+    await update_job_after_resolution(job_id, "https://careers.acme.com/jobs/77", "WAITING_FOR_SCRAPE")
+    async with _client() as client:
+        r = await client.post("/api/jobs/text", json={"text": "t", "url": short})
+    assert r.status_code == 409
+    assert r.json()["detail"]["url"] == short
+    assert len(await get_all_jobs()) == 1
+
+
+@pytest.mark.db
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "not a url",
+        "ftp://jobs.example.com/a",
+        "javascript:alert(1)",
+        "https://",
+        "manual://abc",
+        # ביקורת T5, סבב 1: פורט לא תקין עבר את האימות ונפל ב-normalize_job_url בתוך ה-route -> 500
+        "https://jobs.example.com:99999/x",
+        "https://jobs.example.com:abc/x",
+    ],
+)
+async def test_manual_job_invalid_url_returns_422(db, bad):
+    async with _client() as client:
+        r = await client.post("/api/jobs/text", json={"text": "t", "url": bad})
+    assert r.status_code == 422
+    assert await get_all_jobs() == []
+
+
+@pytest.mark.db
+async def test_manual_job_url_from_www_is_saved_with_https(db):
+    async with _client() as client:
+        r = await client.post("/api/jobs/text", json={"text": "t", "url": "www.jobs.example.com/manual/2"})
+    assert r.status_code == 200
+    assert r.json()["url"] == "https://www.jobs.example.com/manual/2"
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("failed", ["FAILED_ANALYSIS", "FAILED_SCRAPE"])
+async def test_retry_manual_job_with_real_url_goes_to_ai(db, failed):
+    """
+    משרה ידנית עם קישור אמיתי (http) נשארת source='manual': retry מחזיר אותה ל-AI עם הטקסט שהודבק,
+    ולא לסריקה של הקישור (שהייתה דורסת את התיאור).
+    """
+    async with _client() as client:
+        added = await client.post("/api/jobs/text", json={"text": "pasted", "url": MANUAL_URL})
+        await mark_failed(added.json()["id"], failed, "boom")
+        r = await client.post("/api/jobs/retry", params={"url": MANUAL_URL})
+    assert r.status_code == 200
+    assert r.json()["status"] == "WAITING_FOR_AI"
+    job = await get_job_by_url(MANUAL_URL)
+    assert (job["status"], job["full_description"]) == ("WAITING_FOR_AI", "pasted")
+
+
+@pytest.mark.db
+async def test_manual_job_url_added_concurrently_returns_409(db, monkeypatch):
+    """
+    הכנסה מקבילה: בדיקת הכפילות לא מצאה כלום, ובינתיים משרה אחרת נכנסה עם אותו קישור
+    (add_new_job מחזיר None על ON CONFLICT). התשובה 409 כמו בכפילות רגילה, ולא 500.
+    """
+    import routes.jobs_routes as jobs_routes
+
+    async def _add_lost_race(url, **kwargs):
+        await add_new_job(url)  # "הבקשה המקבילה" נכנסה ראשונה
+        return await add_new_job(url, **kwargs)  # ההכנסה שלנו: ON CONFLICT -> None
+
+    monkeypatch.setattr(jobs_routes, "add_new_job", _add_lost_race)
+    async with _client() as client:
+        r = await client.post("/api/jobs/text", json={"text": "t", "url": MANUAL_URL})
+    assert r.status_code == 409
+    assert r.json()["detail"]["url"] == MANUAL_URL
+    assert len(await _jobs_matching(MANUAL_URL)) == 1
+
+
+@pytest.mark.db
+async def test_delete_by_source_url_removes_resolved_job(db):
+    """
+    ממצא מהביקורת של T22: המחיקה הייתה לפי url בלבד, והכפילות לפי url או source_url. קישור שכבר
+    פוענח (מקוצר / HireMeTech) קיבל 404 במחיקה, ו"סריקה מחדש" שלו לא עשתה כלום.
+    """
+    short = "https://hiremetech.com/job/42"
+    job_id = await add_new_job(short)
+    await update_job_after_resolution(job_id, "https://careers.acme.com/jobs/42", "WAITING_FOR_SCRAPE")
+    async with _client() as client:
+        r = await client.delete("/api/jobs", params={"url": short})
+        assert r.status_code == 200
+        assert r.json()["deleted"] == 1
+        assert await get_all_jobs() == []
+        # סריקה מחדש (rescanJob בדשבורד) = מחיקה ואז הוספה: עכשיו הקישור באמת נכנס שוב לתור
+        added = await client.post("/api/jobs/url", json={"urls": [short]})
+    assert added.status_code == 200
+    assert added.json()["added"] == 1
+
+
+@pytest.mark.db
+async def test_delete_by_url_still_deletes_resolved_job_by_its_current_url(db):
+    short = "https://hiremetech.com/job/43"
+    resolved = "https://careers.acme.com/jobs/43"
+    job_id = await add_new_job(short)
+    await update_job_after_resolution(job_id, resolved, "WAITING_FOR_SCRAPE")
+    async with _client() as client:
+        r = await client.delete("/api/jobs", params={"url": resolved})
+    assert r.status_code == 200
+    assert await get_all_jobs() == []
+
+
+@pytest.mark.db
+async def test_delete_removes_every_row_that_came_from_the_link(db, raw_conn):
+    """
+    קישור אחד שתואם ליותר משורה אחת: שורה שה-url שלה הוא הקישור, ושורה אחרת שהגיעה ממנו ופוענחה.
+    הצינור לא יוצר מצב כזה (בדיקת הכפילות ב-intake וב-resolver), אבל נתונים ישנים יכולים.
+    כולן נמחקות: אחרי המחיקה הקישור לא תואם לשום משרה (find_existing_job), ולכן הוספה חוזרת שלו
+    לא נחסמת ככפולה. משרה שאין לה קשר לקישור לא נמחקת.
+    """
+    link = "https://jobs.example.com/shared"
+    other = "https://careers.acme.com/other"
+    await add_new_job(link)
+    await add_new_job(other)
+    await raw_conn.execute("UPDATE jobs SET source_url = $1 WHERE url = $2", link, other)
+    await add_new_job("https://jobs.example.com/unrelated")
+    async with _client() as client:
+        r = await client.delete("/api/jobs", params={"url": link})
+    assert r.status_code == 200
+    assert r.json()["deleted"] == 2
+    assert [j["url"] for j in await get_all_jobs()] == ["https://jobs.example.com/unrelated"]
