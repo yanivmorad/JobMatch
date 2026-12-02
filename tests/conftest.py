@@ -1,20 +1,120 @@
+import ipaddress
 import os
+import socket
 from urllib.parse import urlparse
 
 import asyncpg
 import pytest
-from dotenv import load_dotenv
+from dotenv import dotenv_values, find_dotenv
 
-# TEST_DATABASE_URL יכול להגיע מהסביבה או מ-.env
-load_dotenv()
-TEST_DSN = (os.getenv("TEST_DATABASE_URL") or "").strip() or None
+# TEST_DATABASE_URL יכול להגיע מהסביבה או מ-.env. מה-.env קוראים רק אותו, בלי לטעון את הקובץ לסביבה:
+# מתוך worktree ה-.env שנמצא הוא של ה-checkout הראשי, עם המפתחות האמיתיים וה-DB האמיתי (F20).
+_dotenv_path = find_dotenv()
+TEST_DSN = (
+    os.getenv("TEST_DATABASE_URL")
+    or (dotenv_values(_dotenv_path).get("TEST_DATABASE_URL") if _dotenv_path else None)
+    or ""
+).strip() or None
+
+# כל load_dotenv() בהמשך (postgres.py, engine.py, scraper.py, resolvers.py בזמן import) הופך ל-no-op.
+# נקבע כבר כאן, לפני שקובצי הבדיקה מייבאים את src, ועובר גם לתהליכי-בן (tests/js, קובצי bat).
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+
+# מפתחות לשירותים בתשלום / במכסה ופרטי ה-DB האמיתי. בדיקה שצריכה מפתח מגדירה ערך מזויף עם monkeypatch.
+_SECRET_VARS = ("GEMINI_API_KEY", "JINA_API_KEY", "HIRE_ME_TECH_TOKEN", "API_TOKEN")
+_SECRET_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD")
+_REAL_DB_VARS = ("PG_HOST", "PG_PORT", "PG_USER", "PG_PASSWORD", "PG_DB")
+# בלי TEST_DATABASE_URL: loopback בפורט סגור. חיבור נכשל מיד, ולעולם לא מגיע ל-DB אמיתי.
+NO_DB_DSN = "postgresql://no_db:no_db@127.0.0.1:1/no_db_in_unit_tests"
+
+
+def _is_disposable(dsn: str) -> bool:
+    return "test" in urlparse(dsn).path.lstrip("/").lower()
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_env(monkeypatch):
+    """
+    F20: כל בדיקה רצה בלי המפתחות האמיתיים ובלי דרך ל-DB האמיתי (פורט 1212).
+    DATABASE_URL גובר על PG_* (postgres._connect_kwargs), ולכן מציבים אותו תמיד: ל-DB הבדיקות כשיש
+    TEST_DATABASE_URL (ושמו מכיל test), אחרת לכתובת שאין בה DB.
+    """
+    for key in list(os.environ):
+        if key in _SECRET_VARS or key in _REAL_DB_VARS or key.upper().endswith(_SECRET_SUFFIXES):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("DATABASE_URL", TEST_DSN if TEST_DSN and _is_disposable(TEST_DSN) else NO_DB_DSN)
+
+
+class _NetworkGuard:
+    """F21: חוסם חיבור לכל יעד שאינו loopback. כל ניסיון נרשם, והבדיקה נכשלת גם אם הקוד בלע את השגיאה."""
+
+    MESSAGE = "network access is blocked in tests"
+
+    def __init__(self):
+        self.attempts = []
+
+    @staticmethod
+    def is_local(host) -> bool:
+        if host is None:
+            return True
+        if isinstance(host, bytes):
+            host = host.decode(errors="replace")
+        host = str(host).strip("[]").rstrip(".").lower()
+        if host in ("", "localhost") or host.endswith(".localhost"):
+            return True
+        try:
+            ip = ipaddress.ip_address(host.split("%")[0])
+        except ValueError:
+            return False
+        return ip.is_loopback or ip.is_unspecified
+
+    def check(self, host, port=None):
+        if self.is_local(host):
+            return
+        self.attempts.append(f"{host}:{port}")
+        raise RuntimeError(
+            f"{self.MESSAGE}: tried to connect to {host}:{port}. "
+            "Use a fake (session / transport / monkeypatch) instead of the real service."
+        )
+
+
+@pytest.fixture(autouse=True)
+def _network_guard(monkeypatch):
+    """
+    requests / urllib3 / httpx מגיעים ל-socket.connect, ו-asyncio (aiohttp, asyncpg) עובר ב-getaddrinfo
+    לכל שם מארח. חיבור ל-127.0.0.1 (DB הבדיקות ב-5434) מותר. תהליכי-בן (tests/js) לא מושפעים.
+    """
+    guard = _NetworkGuard()
+    real_connect, real_connect_ex, real_getaddrinfo = socket.socket.connect, socket.socket.connect_ex, socket.getaddrinfo
+
+    def _host_port(address):
+        return (address[0], address[1]) if isinstance(address, tuple) and len(address) >= 2 else (None, None)
+
+    def connect(self, address):
+        guard.check(*_host_port(address))
+        return real_connect(self, address)
+
+    def connect_ex(self, address):
+        guard.check(*_host_port(address))
+        return real_connect_ex(self, address)
+
+    def getaddrinfo(host, port, *args, **kwargs):
+        guard.check(host, port)
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    yield guard
+    if guard.attempts:
+        pytest.fail(f"{_NetworkGuard.MESSAGE}; this test tried to reach: {', '.join(guard.attempts)}")
 
 
 @pytest.fixture(autouse=True)
 def _no_real_bots(monkeypatch):
     """
-    load_dotenv למעלה טוען גם WHATSAPP_* / TELEGRAM_* אם מישהו הגדיר אותם ב-.env. אז notifier_worker
-    אמיתי היה עולה בבדיקה ששולחת הודעות אמיתיות. רק fixture מפורש (wa_env, tg_env) מגדיר אותם.
+    WHATSAPP_* / TELEGRAM_* מהסביבה (ופעם גם מה-.env) היו מעלים notifier_worker אמיתי בבדיקה ששולחת
+    הודעות אמיתיות. רק fixture מפורש (wa_env, tg_env) מגדיר אותם.
     """
     for key in list(os.environ):
         if key.startswith(("WHATSAPP_", "TELEGRAM_")) or key == "RENDER_EXTERNAL_URL":
@@ -24,7 +124,7 @@ def _no_real_bots(monkeypatch):
 def _assert_disposable(dsn: str):
     """הגנה: הבדיקות מוחקות את כל הסכמה, לכן מותר רק DB ששמו מכיל 'test'."""
     db_name = urlparse(dsn).path.lstrip("/")
-    if "test" not in db_name.lower():
+    if not _is_disposable(dsn):
         raise RuntimeError(
             f"TEST_DATABASE_URL must point to a disposable DB whose name contains 'test' (got '{db_name}')"
         )
