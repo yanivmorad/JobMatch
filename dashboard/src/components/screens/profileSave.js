@@ -1,5 +1,7 @@
 // לוגיקה טהורה של מסך הפרופיל (בלי React), כדי שתיבדק ב-Node: tests/js/profile_save.test.mjs.
 
+import { describeError } from '../../utils/errorLog.js';
+
 const FIELDS = ['resume', 'context'];
 
 // שומר רק שדה שנערך, כדי ש"עודכן לאחרונה" לא יזוז בשדה שלא נגעו בו.
@@ -15,7 +17,7 @@ export async function saveDirtyFields(values, dirty, savers) {
       out.saved[key] = values[key];
       out.updatedAt[key] = result.value?.updated_at ?? null;
     } else {
-      console.error(`Error saving profile ${key}:`, result.reason);
+      console.error(`Error saving profile ${key}:`, describeError(result.reason));
       out.failed.push(key);
     }
   });

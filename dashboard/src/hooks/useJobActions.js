@@ -9,6 +9,7 @@ import {
   rescanJob,
   resultAfterError,
 } from '../utils/apiErrors';
+import { describeError } from '../utils/errorLog';
 
 export const useJobActions = (onJobAdded) => {
   const toast = useToast();
@@ -29,7 +30,7 @@ export const useJobActions = (onJobAdded) => {
       onJobAdded(); // רענן את הרשימה
       return true;
     } catch (e) {
-      console.error('❌ Error in handleActionWrapper:', e);
+      console.error('❌ Error in handleActionWrapper:', describeError(e));
       
       // תמיד רענן את הרשימה גם במקרה של שגיאה
       onJobAdded();
@@ -122,7 +123,7 @@ export const useJobActions = (onJobAdded) => {
     try {
       await deleteAllowingNotFound(() => taskService.deleteJob(url));
       onJobAdded();
-    } catch (err) { console.error(err); }
+    } catch (err) { console.error(describeError(err)); }
   };
 
   const handleRetry = async (url) => {
@@ -134,7 +135,7 @@ export const useJobActions = (onJobAdded) => {
         // המשרה כבר לא קיימת: מרעננים כדי שתרד מהרשימה, ואומרים למה
         onJobAdded();
         toast(JOB_GONE_MESSAGE, 'danger');
-      } else console.error(err);
+      } else console.error(describeError(err));
     }
   };
 
