@@ -7,14 +7,17 @@ from fastapi import APIRouter, Body, HTTPException
 from db.jobs_repository import (
     ApplicationStatus,
     add_new_job,
+    clear_archived_jobs,
     delete_job_by_url,
     find_existing_job,
     get_all_jobs,
     get_job_by_id,
     manual_update_job_content,
     queue_snapshot,
+    retry_job,
     update_application_status,
     update_manual_job,
+    update_user_action,
 )
 from models.job_models import (
     ActionRequest,
@@ -33,6 +36,11 @@ logger = logging.getLogger("JobMatchServer")
 router = APIRouter(tags=["jobs"])
 
 
+def _job_not_found() -> HTTPException:
+    """משרה שלא קיימת (נמחקה, או url/id שגוי): 404 ולא 200 שקט."""
+    return HTTPException(status_code=404, detail="Job not found")
+
+
 @router.get("/results")
 async def get_jobs():
     """שליפת כל המשרות מה-SQL"""
@@ -47,7 +55,7 @@ async def get_job(job_id: int):
     """
     job = await get_job_by_id(job_id)
     if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
+        raise _job_not_found()
     return job
 
 
@@ -124,73 +132,67 @@ async def add_text_job(submission: TextSubmission):
 
 @router.delete("/jobs")
 async def delete_job(url: str):
-    await delete_job_by_url(url)
+    if not await delete_job_by_url(url):
+        raise _job_not_found()
     return {"message": "Job deleted"}
-
-
-# בתוך src/routes/jobs_routes.py
 
 
 @router.post("/jobs/action")
 async def update_action(req: ActionRequest):
-    """המשתמש סימן: הוגש / התעלם / ארכב / שחזר"""
-    from db.jobs_repository import update_user_action  # וודא ייבוא
-
+    """המשתמש סימן: הוגש / התעלם / ארכב / שחזר. ערך action לא מוכר -> 422 (ActionRequest)."""
     logger.info(f"🔄 Updating action for: {req.url} to {req.action}")
-    await update_user_action(req.url, req.action)
-
+    if not await update_user_action(req.url, req.action):
+        raise _job_not_found()
     return {"message": "Status updated successfully"}
 
 
 @router.delete("/history")
 async def clear_history():
-    """מחיקת כל המשרות שבארכיון"""
-    from db.jobs_repository import clear_archived_jobs
-
-    await clear_archived_jobs()
-    return {"message": "History cleared from SQL"}
+    """מחיקת כל המשרות שבארכיון. ארכיון ריק אינו שגיאה: 200 עם deleted=0."""
+    deleted = await clear_archived_jobs()
+    return {"message": "History cleared from SQL", "deleted": deleted}
 
 
 @router.post("/jobs/manual-update")
 async def manual_update(req: ManualUpdate):
     """עדכון ידני של משרה שכשלה בסריקה"""
     logger.info(f"✍️ Manual update for: {req.url}")
-    await update_manual_job(req.url, req.company, req.title, req.description)
+    if not await update_manual_job(req.url, req.company, req.title, req.description):
+        raise _job_not_found()
     notify("WAITING_FOR_AI")
     return {"message": "Job updated and re-queued for AI"}
 
 
 @router.post("/jobs/retry")
 async def retry_endpoint(url: str):
-    """ניסיון סריקה מחדש"""
-    from db.jobs_repository import retry_job
-
+    """ניסיון מחדש מהשלב שנכשל. משרה שלא קיימת -> 404 (קודם: 200 עם status: null)."""
     status = await retry_job(url)
-    if status:
-        notify(status)
+    if status is None:
+        raise _job_not_found()
+    notify(status)
     return {"message": "Job queued for retry", "status": status}
 
 
 @router.post("/jobs/application-status")
 async def update_job_status(req: ApplicationStatusUpdateRequest):
-    """עדכון סטטוס אפליקציה (pending, applied, וכו')"""
+    """עדכון סטטוס אפליקציה (pending, applied, וכו'). סטטוס לא מוכר -> 422 (המודל)."""
     logger.info(
         f"📋 Updating application status for: {req.url} to {req.status} (archived: {req.is_archived})"
     )
-    try:
-        status_enum = ApplicationStatus(req.status)
-    except ValueError:
-        # קודם הוחזר tuple, ש-FastAPI הפך לתשובת 200 עם רשימה
-        raise HTTPException(status_code=400, detail="Invalid status value")
-    await update_application_status(req.url, status_enum, req.is_archived)
+    if not await update_application_status(
+        req.url, ApplicationStatus(req.status), req.is_archived
+    ):
+        raise _job_not_found()
     return {"message": "Application status updated"}
 
 
 @router.post("/jobs/{job_id}/manual-content")
 async def update_job_manually(job_id: int, content: str = Body(..., embed=True)):
-    try:
-        await manual_update_job_content(job_id, content)
-        notify("WAITING_FOR_AI")
-        return {"status": "success", "message": "Job moved to AI analysis"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    """
+    תוכן שהמשתמש הדביק למשרה קיימת -> ישר ל-AI. משרה שלא קיימת -> 404.
+    (קודם except כללי הפך כל תקלה ל-500 עם טקסט השגיאה; עכשיו תקלה לא צפויה מגיעה ל-handler הרגיל.)
+    """
+    if not await manual_update_job_content(job_id, content):
+        raise _job_not_found()
+    notify("WAITING_FOR_AI")
+    return {"status": "success", "message": "Job moved to AI analysis"}

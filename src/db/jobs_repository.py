@@ -54,6 +54,11 @@ def _applied_at_sql(status_param: str, stages_param: str = "$5") -> str:
     )
 
 
+def _affected(result: str) -> int:
+    """מספר השורות מתשובת execute של asyncpg (למשל 'UPDATE 1', 'DELETE 0')."""
+    return int(result.split()[-1])
+
+
 # --- פונקציות יצירה וניהול תור (Pipeline) ---
 
 
@@ -325,13 +330,13 @@ async def mark_failed(job_id: int, status: str, error_msg: str):
     )
 
 
-async def manual_update_job_content(job_id: int, manual_description: str):
+async def manual_update_job_content(job_id: int, manual_description: str) -> bool:
     """
     לוקח משרה קיימת, מזריק לה תוכן ידני ומקפיץ אותה ישר לניתוח AI.
-    מדלג על שלב ה-Resolve וה-Scrape.
+    מדלג על שלב ה-Resolve וה-Scrape. מחזיר False אם אין משרה כזו (ה-route עונה 404).
     """
     pool = await get_pool()
-    await pool.execute(
+    result = await pool.execute(
         """
         UPDATE jobs 
         SET full_description = $1, 
@@ -343,6 +348,7 @@ async def manual_update_job_content(job_id: int, manual_description: str):
         manual_description,
         job_id,
     )
+    return _affected(result) > 0
 
 
 # --- פונקציות קריאה (API & UI) ---
@@ -407,8 +413,12 @@ async def find_existing_job(url: str, exclude_id: Optional[int] = None) -> Optio
 # --- עדכוני סטטוס ופעולות משתמש ---
 
 
-async def update_user_action(url: str, action: str):
-    """עדכון מהיר של פעולת משתמש (הגשתי/התעלמתי) וסנכרון הארכיון."""
+async def update_user_action(url: str, action: str) -> bool:
+    """
+    עדכון מהיר של פעולת משתמש וסנכרון הארכיון. הערכים (ActionRequest.action):
+    applied -> הוגש, ignored -> לא רלוונטי, archive -> ארכיון בלי שינוי סטטוס,
+    none -> חזרה ללוח (pending). מחזיר False אם אין משרה עם ה-url הזה.
+    """
     pool = await get_pool()
     is_archived = action != "none"
     app_status = "pending"
@@ -417,7 +427,7 @@ async def update_user_action(url: str, action: str):
     elif action == "ignored":
         app_status = "not_relevant"
 
-    await pool.execute(
+    result = await pool.execute(
         f"""
         UPDATE jobs
         SET user_action = $1, is_archived = $2, application_status = $3,
@@ -430,12 +440,16 @@ async def update_user_action(url: str, action: str):
         url,
         list(_APPLIED_STAGES),
     )
+    return _affected(result) > 0
 
 
 async def update_application_status(
     url: str, status: ApplicationStatus, is_archived: Optional[bool] = None
-):
-    """עדכון סטטוס מפורט (ראיון, דחייה וכו') וניהול אוטומטי של העברה לארכיון."""
+) -> bool:
+    """
+    עדכון סטטוס מפורט (ראיון, דחייה וכו') וניהול אוטומטי של העברה לארכיון.
+    מחזיר False אם אין משרה עם ה-url הזה.
+    """
     pool = await get_pool()
     if is_archived is None:
         is_archived = status in [
@@ -450,7 +464,7 @@ async def update_application_status(
     elif status in [ApplicationStatus.NOT_RELEVANT, ApplicationStatus.REJECTED]:
         user_action = "ignored"
 
-    await pool.execute(
+    result = await pool.execute(
         f"""
         UPDATE jobs
         SET application_status = $1, user_action = $2, is_archived = $3,
@@ -463,16 +477,18 @@ async def update_application_status(
         url,
         list(_APPLIED_STAGES),
     )
+    return _affected(result) > 0
 
 
-async def update_manual_job(url: str, company: str, title: str, description: str):
+async def update_manual_job(url: str, company: str, title: str, description: str) -> bool:
     """
     מאפשר למשתמש לערוך פרטי משרה ב-UI ולשלוח אותה לניתוח AI מחדש.
     source = 'manual': מעכשיו החברה, הכותרת והתיאור הם של המשתמש. finish_analysis לא דורס אותם,
     ו-retry_job מחזיר אותה ל-AI ולא לסריקה (שהייתה דורסת את התיאור שהודבק).
+    מחזיר False אם אין משרה עם ה-url הזה.
     """
     pool = await get_pool()
-    await pool.execute(
+    result = await pool.execute(
         """
         UPDATE jobs SET
             status = 'WAITING_FOR_AI', source = 'manual', company = $2, job_title = $3,
@@ -484,6 +500,7 @@ async def update_manual_job(url: str, company: str, title: str, description: str
         title,
         description,
     )
+    return _affected(result) > 0
 
 
 # --- תחזוקה, מחיקה ושיקום ---
@@ -496,6 +513,7 @@ async def retry_job(url: str) -> Optional[str]:
     - כישלון בפענוח הלינק -> PENDING_RESOLVE
     - כל השאר -> WAITING_FOR_SCRAPE
     (קודם הכל הלך לסריקה: משרה ידנית ניסתה לסרוק URL מזויף, וכישלון resolve דילג על הפענוח)
+    מחזיר את הסטטוס החדש, או None אם אין משרה עם ה-url הזה.
     """
     pool = await get_pool()
     return await pool.fetchval(
@@ -576,16 +594,16 @@ async def auto_archive_old_applications(days: int = 30) -> int:
     return int(result.split()[-1])
 
 
-async def clear_archived_jobs():
-    """מחיקה פיזית של כל המשרות שסומנו כארכיון."""
+async def clear_archived_jobs() -> int:
+    """מחיקה פיזית של כל המשרות שסומנו כארכיון. מחזיר כמה נמחקו (0 כשהארכיון ריק)."""
     pool = await get_pool()
-    await pool.execute("DELETE FROM jobs WHERE is_archived = TRUE")
+    return _affected(await pool.execute("DELETE FROM jobs WHERE is_archived = TRUE"))
 
 
-async def delete_job_by_url(url: str):
-    """מחיקת משרה לפי כתובת URL."""
+async def delete_job_by_url(url: str) -> bool:
+    """מחיקת משרה לפי כתובת URL. מחזיר False אם לא הייתה משרה כזו."""
     pool = await get_pool()
-    await pool.execute("DELETE FROM jobs WHERE url = $1", url)
+    return _affected(await pool.execute("DELETE FROM jobs WHERE url = $1", url)) > 0
 
 
 async def delete_job_by_id(job_id: int):
