@@ -12,7 +12,7 @@ import dotenv
 import pytest
 import requests
 
-from conftest import TEST_DSN
+from conftest import NO_DB_DSN, TEST_DSN, _assert_disposable
 from db import postgres
 
 REAL_SECRETS = ("GEMINI_API_KEY", "JINA_API_KEY", "HIRE_ME_TECH_TOKEN", "API_TOKEN")
@@ -38,13 +38,50 @@ def test_loading_dotenv_inside_a_test_does_not_bring_the_secrets_back():
 
 
 def test_db_connection_cannot_reach_the_real_db():
+    """
+    בלי fixture db אין DB בכלל, גם כשיש TEST_DATABASE_URL: בדיקה ששכחה את ה-fixture לא מקבלת בשקט את
+    DB הבדיקות (עם שאריות ו-_pool גלובלי מ-event loop אחר). כתובת loopback בפורט סגור.
+    """
     host, port = _target(postgres._connect_kwargs())
     assert port != REAL_DB_PORT
-    if TEST_DSN:
-        assert os.environ["DATABASE_URL"] == TEST_DSN
-    else:
-        # בלי TEST_DATABASE_URL: כתובת שאין בה DB (loopback, פורט סגור)
-        assert host == "127.0.0.1" and port == 1
+    assert os.environ["DATABASE_URL"] == NO_DB_DSN
+    assert (host, port) == ("127.0.0.1", 1)
+
+
+@pytest.mark.db
+async def test_only_the_db_fixture_points_at_the_test_db(db):
+    assert os.environ["DATABASE_URL"] == TEST_DSN
+
+
+def test_profile_sources_are_isolated_from_the_real_data_dir():
+    """
+    get_profile מאתחל DB ריק מ-RESUME_TEXT / קובץ / Secret File / data/. בלי בידוד, בדיקה שהגיעה ל-get_profile
+    (למשל test_message_to_score) העתיקה את ההקשר האישי האמיתי מ-data/ של ה-checkout ל-DB הבדיקות.
+    """
+    from services import file_utils, profile_service
+
+    for key in ("RESUME_TEXT", "PERSONAL_CONTEXT_TEXT", "RESUME_FILE", "PERSONAL_CONTEXT_FILE"):
+        assert os.getenv(key) is None, key
+    data_dir = os.path.normcase(os.path.abspath(file_utils.DATA_DIR))
+    for path in (profile_service.RESUME_PATH, profile_service.CONTEXT_PATH):
+        assert not os.path.normcase(os.path.abspath(path)).startswith(data_dir), path
+    assert profile_service.SECRETS_DIR != "/etc/secrets"
+    assert profile_service._initial_content("resume") is None
+    assert profile_service._initial_content("context") is None
+
+
+@pytest.mark.parametrize("dsn", [
+    "postgresql://u:p@127.0.0.1:1212/jobmatch_test",  # פורט ה-DB האמיתי, גם עם "test" בשם
+    "postgresql://u:p@localhost:1212/test",
+    "postgresql://u:p@127.0.0.1:5434/jobmatch",  # בלי "test" בשם
+])
+def test_assert_disposable_refuses_the_real_db(dsn):
+    with pytest.raises(RuntimeError):
+        _assert_disposable(dsn)
+
+
+def test_assert_disposable_accepts_a_test_db():
+    _assert_disposable("postgresql://jobmatch:jobmatch@127.0.0.1:5434/jobmatch_test_t11")
 
 
 def test_a_test_can_still_set_its_own_key(monkeypatch):
