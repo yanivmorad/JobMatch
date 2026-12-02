@@ -111,7 +111,8 @@ roles, mandatory degree...), scoring tiers and how to judge the chance of an int
 | `GET /api/jobs/{id}` | One job: `status`, `suitability_score`, `recommendation`, `showstoppers`, `model`... |
 | `GET /api/results` | All jobs. |
 | `GET /api/jobs/queue` | Counts per status + a version (cheap polling) + whether the AI is paused by the quota. |
-| `POST /api/jobs/text` | A job pasted as text (skips scraping). |
+| `POST /api/jobs/text` `{text, title?, company?, url?}` | A job pasted as text (skips scraping, straight to the AI). Returns `{id, url}`. `url` (optional) is the job's link: normalized like `/jobs/url` and saved as the job's `url`, so the dashboard links to it. An existing link (`url` or `source_url`) -> 409 as in `/jobs/url`; not an http(s) link -> 422. Without it the job gets a `manual://` id. |
+| `DELETE /api/jobs?url=` | Delete by the job's current `url` or by the link it was sent with (`source_url`, e.g. a HireMeTech / short link already resolved), the same match as the duplicate check. Returns `deleted` (normally 1; every job matching the link). 404 when nothing matches. |
 | `POST /api/jobs/retry?url=` | Retry from the failed stage. 404 when there is no such job (as in every route that updates or deletes one job by `url`/`id`). |
 | `GET/POST /api/profile/resume`, `/api/profile/context` | The profile (stored in the DB). |
 | `GET /health` | No token: `status`, `uptime_seconds`, `db.ok` (+ `latency_ms`) and `running` per worker. No error text. 503 when degraded. |
