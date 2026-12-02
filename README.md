@@ -27,7 +27,7 @@ cp .env.example .env          # fill in GEMINI_API_KEY, JINA_API_KEY (HIRE_ME_TE
 docker compose up --build
 ```
 
-Open http://localhost:8000 - the server serves the dashboard too. Postgres runs in the `db`
+Open http://127.0.0.1:8000 - the server serves the dashboard too. Postgres runs in the `db`
 container (exposed on `127.0.0.1:5434`); the schema is created on start-up. Both ports are
 published on `127.0.0.1` only, so other devices on your network can't reach the API (open without
 `API_TOKEN`) or the database. To use it from another device, change the `app` port in
