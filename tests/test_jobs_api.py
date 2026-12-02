@@ -7,6 +7,8 @@ import server
 from db.jobs_repository import (
     ApplicationStatus,
     add_new_job,
+    finish_analysis,
+    finish_scrape,
     get_all_jobs,
     get_job_by_url,
     mark_failed,
@@ -378,8 +380,11 @@ async def test_manual_job_url_is_saved_and_returned_in_results(db):
     [job] = [j for j in results if j["source"] == "manual"]
     assert (job["url"], job["source_url"]) == (MANUAL_URL, MANUAL_URL)
     assert job["status"] == "WAITING_FOR_AI"
-    assert job["full_description"] == "תיאור מלא"
     assert job["id"] == r.json()["id"]
+    # התיאור לא ברשימה (T13): הוא נטען בפרטי המשרה
+    async with _client() as client:
+        detail = (await client.get(f"/api/jobs/{job['id']}")).json()
+    assert detail["full_description"] == "תיאור מלא"
 
 
 @pytest.mark.db
@@ -546,3 +551,124 @@ async def test_delete_removes_every_row_that_came_from_the_link(db, raw_conn):
     assert r.status_code == 200
     assert r.json()["deleted"] == 2
     assert [j["url"] for j in await get_all_jobs()] == ["https://jobs.example.com/unrelated"]
+
+
+# --- T13: /results קל (F14). התיאור והניתוח המלא נטענים לפי id ב-GET /jobs/{id} ---
+
+# השדות הכבדים שלא נשלחים ברשימה: התיאור המלא, ה-JSON הגולמי של הניתוח (כפול: השדות שלו כבר שטוחים),
+# והטקסטים הארוכים של ה-AI. הרשימה צריכה רק את מה שמוצג בשורה (ציון, המלצה, חוסמים, error_log...).
+HEAVY_FIELDS = {"full_description", "analysis_result", "formatted_message", "job_summary_hebrew"}
+
+LONG_DESCRIPTION = "Senior Backend Engineer. Python, PostgreSQL, Kubernetes, AWS. " * 200
+ANALYSIS = {
+    "company": "Acme",
+    "job_title": "Backend",
+    "suitability_score": 82,
+    "acceptance_probability": 60,
+    "job_summary_hebrew": "סיכום ארוך של המשרה. " * 30,
+    "showstoppers": ["דורש 5 שנות ניסיון"],
+    "gap_analysis": ["Kubernetes"],
+    "recommendation": "להגיש",
+    "formatted_message": "הסבר מפורט של ה-AI. " * 40,
+}
+
+
+async def _completed_job(url: str) -> int:
+    job_id = await add_new_job(url)
+    await finish_scrape(job_id, LONG_DESCRIPTION)
+    await finish_analysis(job_id, dict(ANALYSIS))
+    return job_id
+
+
+@pytest.mark.db
+async def test_results_list_omits_heavy_fields(db):
+    """באג F14: /results החזיר לכל משרה את התיאור המלא, את ה-JSON של הניתוח ואת הטקסטים של ה-AI."""
+    job_id = await _completed_job("https://jobs.example.com/heavy")
+    async with _client() as client:
+        r = await client.get("/api/results")
+    assert r.status_code == 200
+    [job] = r.json()
+    assert job["id"] == job_id
+    assert HEAVY_FIELDS.isdisjoint(job), sorted(HEAVY_FIELDS & set(job))
+    # מה שהשורה ברשימה צריכה נשאר
+    assert job["status"] == "COMPLETED"
+    assert (job["company"], job["job_title"]) == ("Acme", "Backend")
+    assert job["suitability_score"] == 82
+    assert job["acceptance_probability"] == 60
+    assert job["recommendation"] == "להגיש"
+    assert job["showstoppers"] == ["דורש 5 שנות ניסיון"]
+    assert job["gap_analysis"] == ["Kubernetes"]
+
+
+@pytest.mark.db
+async def test_results_list_keeps_every_light_column(db, raw_conn):
+    """
+    הרשימה בוחרת עמודות במפורש (בלי full_description). עמודה חדשה שתתווסף לטבלה צריכה להופיע
+    ברשימה (ה-skill schema-change), והבדיקה נכשלת אם היא נשכחה.
+    """
+    await add_new_job("https://jobs.example.com/light")
+    columns = {
+        r["column_name"]
+        for r in await raw_conn.fetch(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = 'jobs'"
+        )
+    }
+    async with _client() as client:
+        [job] = (await client.get("/api/results")).json()
+    assert columns - HEAVY_FIELDS <= set(job), sorted(columns - HEAVY_FIELDS - set(job))
+
+
+@pytest.mark.db
+async def test_get_job_by_id_returns_full_details(db):
+    """פרטי המשרה (מסך הפרטים): התיאור המלא והניתוח המלא, כולל מה שהוסר מהרשימה."""
+    job_id = await _completed_job("https://jobs.example.com/details")
+    async with _client() as client:
+        r = await client.get(f"/api/jobs/{job_id}")
+    assert r.status_code == 200
+    job = r.json()
+    assert job["id"] == job_id
+    assert job["full_description"] == LONG_DESCRIPTION
+    assert job["formatted_message"] == ANALYSIS["formatted_message"]
+    assert job["job_summary_hebrew"] == ANALYSIS["job_summary_hebrew"]
+    assert job["gap_analysis"] == ["Kubernetes"]
+    assert job["suitability_score"] == 82
+    assert (job["company"], job["url"]) == ("Acme", "https://jobs.example.com/details")
+
+
+@pytest.mark.db
+async def test_get_job_by_id_missing_returns_404(db):
+    async with _client() as client:
+        r = await client.get("/api/jobs/999999")
+    assert r.status_code == 404
+    assert r.json()["detail"] == "Job not found"
+
+
+INT32_MAX = 2**31 - 1
+OUT_OF_RANGE_IDS = [0, INT32_MAX + 1, 10**20]
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("bad_id", OUT_OF_RANGE_IDS)
+async def test_get_job_with_id_out_of_range_returns_422(db, bad_id):
+    """ממצא מהביקורת של T4: id גדול מ-int32 הגיע ל-asyncpg (DataError) -> 500. עכשיו 422 לפני השאילתה."""
+    async with _client() as client:
+        r = await client.get(f"/api/jobs/{bad_id}")
+    assert r.status_code == 422
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("bad_id", OUT_OF_RANGE_IDS)
+async def test_manual_content_with_id_out_of_range_returns_422(db, bad_id):
+    async with _client() as client:
+        r = await client.post(f"/api/jobs/{bad_id}/manual-content", json={"content": "x"})
+    assert r.status_code == 422
+
+
+@pytest.mark.db
+async def test_job_id_at_the_int32_limit_is_404_not_500(db):
+    """הגבול עצמו תקין: id = 2^31-1 עובר את האימות ומגיע ל-DB, שלא מוצא משרה."""
+    async with _client() as client:
+        r = await client.get(f"/api/jobs/{INT32_MAX}")
+        r2 = await client.post(f"/api/jobs/{INT32_MAX}/manual-content", json={"content": "x"})
+    assert (r.status_code, r2.status_code) == (404, 404)
