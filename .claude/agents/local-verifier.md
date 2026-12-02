@@ -21,7 +21,9 @@ model: sonnet
      `/api/results` 401 בלי טוקן ו-200 עם `Authorization: Bearer verify-local` (אם מנגנון הטוקן שונה, בדוק ב-`src/services/auth.py`).
    - בדיקות נוספות שהמתאם ביקש.
    - `docker logs jobmatch_verify` לשגיאות או traceback בעלייה. בסוף תמיד `docker rm -f jobmatch_verify`.
-   - worker שנופל רק בגלל מפתח חסר: לרשום כ"צפוי בלי מפתחות", לא ככישלון, ולצטט את השורה מהלוג.
+   - worker שנופל רק בגלל מפתח חסר: לרשום כ"צפוי בלי מפתחות", לא ככישלון, ולצטט את השורה מהלוג. לכן `/health`
+     יחזיר 503 `degraded` כש-`ai_worker` לא רץ בלי `GEMINI_API_KEY` – זה תקין אם `db.ok` ושאר ה-workers רצים.
+   - דוח קצר (הפורמט למטה), בלי לצטט פלט ארוך. בלי תהליכים ברקע אחרי הדוח.
 6. **ניקיון:** להשאיר את קונטיינר ה-DB רץ. לא `down -v`.
 
 ## דוח
