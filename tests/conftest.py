@@ -24,25 +24,51 @@ os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 _SECRET_VARS = ("GEMINI_API_KEY", "JINA_API_KEY", "HIRE_ME_TECH_TOKEN", "API_TOKEN")
 _SECRET_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD")
 _REAL_DB_VARS = ("PG_HOST", "PG_PORT", "PG_USER", "PG_PASSWORD", "PG_DB")
-# בלי TEST_DATABASE_URL: loopback בפורט סגור. חיבור נכשל מיד, ולעולם לא מגיע ל-DB אמיתי.
+# בדיקה בלי fixture db: loopback בפורט סגור. חיבור נכשל מיד, ולעולם לא מגיע ל-DB אמיתי.
 NO_DB_DSN = "postgresql://no_db:no_db@127.0.0.1:1/no_db_in_unit_tests"
+REAL_DB_PORT = 1212  # ה-DB האמיתי המקומי (כלל 1 ב-AGENTS.md)
+_PROFILE_VARS = ("RESUME_TEXT", "PERSONAL_CONTEXT_TEXT", "RESUME_FILE", "PERSONAL_CONTEXT_FILE")
 
 
 def _is_disposable(dsn: str) -> bool:
-    return "test" in urlparse(dsn).path.lstrip("/").lower()
+    """רק DB ששמו מכיל 'test', ולעולם לא בפורט של ה-DB האמיתי (גם אם יש 'test' בשם)."""
+    parsed = urlparse(dsn)
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    return "test" in parsed.path.lstrip("/").lower() and port != REAL_DB_PORT
 
 
 @pytest.fixture(autouse=True)
 def _hermetic_env(monkeypatch):
     """
     F20: כל בדיקה רצה בלי המפתחות האמיתיים ובלי דרך ל-DB האמיתי (פורט 1212).
-    DATABASE_URL גובר על PG_* (postgres._connect_kwargs), ולכן מציבים אותו תמיד: ל-DB הבדיקות כשיש
-    TEST_DATABASE_URL (ושמו מכיל test), אחרת לכתובת שאין בה DB.
+    DATABASE_URL גובר על PG_* (postgres._connect_kwargs), ולכן מציבים אותו תמיד לכתובת שאין בה DB.
+    רק fixture empty_db / db מצביע על DB הבדיקות: בדיקה ששכחה אותו נכשלת, ולא מקבלת בשקט DB עם
+    שאריות ו-_pool גלובלי מ-event loop של בדיקה אחרת.
     """
     for key in list(os.environ):
-        if key in _SECRET_VARS or key in _REAL_DB_VARS or key.upper().endswith(_SECRET_SUFFIXES):
+        if (key in _SECRET_VARS or key in _REAL_DB_VARS or key in _PROFILE_VARS
+                or key.upper().endswith(_SECRET_SUFFIXES)):
             monkeypatch.delenv(key)
-    monkeypatch.setenv("DATABASE_URL", TEST_DSN if TEST_DSN and _is_disposable(TEST_DSN) else NO_DB_DSN)
+    monkeypatch.setenv("DATABASE_URL", NO_DB_DSN)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_profile(monkeypatch, tmp_path):
+    """
+    get_profile מאתחל DB ריק מ-RESUME_TEXT / *_FILE / Secret File / data/. בלי זה בדיקה שהגיעה ל-get_profile
+    (למשל test_message_to_score) העתיקה את ההקשר האישי האמיתי מ-data/ של ה-checkout ל-DB הבדיקות.
+    משתני הסביבה נמחקים ב-_hermetic_env, והנתיבים מפנים לתיקייה ריקה. בדיקה שצריכה קובץ יוצרת אותו שם
+    או מחליפה את הנתיב בעצמה (fixture files ב-test_profile_routes).
+    """
+    from services import profile_service
+
+    empty = tmp_path / "no_profile_files"
+    monkeypatch.setattr(profile_service, "RESUME_PATH", str(empty / "resume.txt"))
+    monkeypatch.setattr(profile_service, "CONTEXT_PATH", str(empty / "Personal Context.txt"))
+    monkeypatch.setattr(profile_service, "SECRETS_DIR", str(empty / "secrets"))
 
 
 class _NetworkGuard:
@@ -83,6 +109,11 @@ def _network_guard(monkeypatch):
     """
     requests / urllib3 / httpx מגיעים ל-socket.connect, ו-asyncio (aiohttp, asyncpg) עובר ב-getaddrinfo
     לכל שם מארח. חיבור ל-127.0.0.1 (DB הבדיקות ב-5434) מותר. תהליכי-בן (tests/js) לא מושפעים.
+    מגבלות ידועות (השומר הוא רשת ביטחון, לא תחליף ל-fake):
+    - ב-Windows, ה-Proactor loop של asyncio מתחבר ב-ConnectEx ולא ב-socket.connect, ולכתובת IP מספרית
+      הוא גם לא קורא ל-getaddrinfo. חיבור async ישיר ל-IP ציבורי עובר בלי שהשומר יראה אותו.
+    - ב-Python 3.10, ipaddress לא מחשיב IPv4-mapped loopback (::ffff:127.0.0.1) כ-loopback, ולכן כתובת
+      כזו נחסמת למרות שהיא מקומית.
     """
     guard = _NetworkGuard()
     real_connect, real_connect_ex, real_getaddrinfo = socket.socket.connect, socket.socket.connect_ex, socket.getaddrinfo
@@ -122,11 +153,12 @@ def _no_real_bots(monkeypatch):
 
 
 def _assert_disposable(dsn: str):
-    """הגנה: הבדיקות מוחקות את כל הסכמה, לכן מותר רק DB ששמו מכיל 'test'."""
-    db_name = urlparse(dsn).path.lstrip("/")
+    """הגנה: הבדיקות מוחקות את כל הסכמה, לכן מותר רק DB ששמו מכיל 'test', ולא בפורט 1212."""
+    parsed = urlparse(dsn)
     if not _is_disposable(dsn):
         raise RuntimeError(
-            f"TEST_DATABASE_URL must point to a disposable DB whose name contains 'test' (got '{db_name}')"
+            "TEST_DATABASE_URL must point to a disposable DB whose name contains 'test' and not to "
+            f"port {REAL_DB_PORT} (got '{parsed.netloc.rsplit('@', 1)[-1]}{parsed.path}')"
         )
 
 
