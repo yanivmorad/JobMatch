@@ -1,7 +1,14 @@
 import { useState } from 'react';
 import { taskService } from '../services/taskService';
 import { useToast } from './useToast';
-import { deleteAllowingNotFound, isNotFound, JOB_GONE_MESSAGE } from '../utils/apiErrors';
+import {
+  deleteAllowingNotFound,
+  isNotFound,
+  JOB_GONE_MESSAGE,
+  JOB_STILL_EXISTS_MESSAGE,
+  rescanJob,
+  resultAfterError,
+} from '../utils/apiErrors';
 
 export const useJobActions = (onJobAdded) => {
   const toast = useToast();
@@ -9,7 +16,8 @@ export const useJobActions = (onJobAdded) => {
   const [duplicateJobs, setDuplicateJobs] = useState([]);
 
   // --- טיפול בסטטוסים (DRY) ---
-  const handleActionWrapper = async (actionFn) => {
+  // options.goneIsDone: אם המשרה כבר לא קיימת, מחזירים true ("הסתיים", למשל לסגור דיאלוג)
+  const handleActionWrapper = async (actionFn, options = {}) => {
     console.log('🟢 handleActionWrapper starting...');
     setSubmitStatus('sending');
     setDuplicateJobs([]); // נקה כפילויות קודמות
@@ -31,6 +39,12 @@ export const useJobActions = (onJobAdded) => {
         toast(JOB_GONE_MESSAGE, 'danger');
         setSubmitStatus(null);
       }
+      // סריקה מחדש שלא קרתה: המשרה קיימת תחת כתובת אחרת. הכפילות חוזרת לרשימה
+      else if (e.stillExists) {
+        setDuplicateJobs(e.restoreDuplicates);
+        setSubmitStatus(null);
+        toast(JOB_STILL_EXISTS_MESSAGE, 'danger');
+      }
       // בדיקה אם זו שגיאת כפילות מותאמת (מכמה לינקים)
       else if (e.isDuplicateError && e.duplicateData?.urls) {
         setDuplicateJobs(e.duplicateData.urls);
@@ -50,7 +64,7 @@ export const useJobActions = (onJobAdded) => {
         setSubmitStatus('error');
         setTimeout(() => setSubmitStatus(null), 5000);
       }
-      return false;
+      return resultAfterError(e, options);
     }
   };
 
@@ -80,18 +94,28 @@ export const useJobActions = (onJobAdded) => {
     });
   };
   
+  // תוכן ידני למשרה שנכשלה. משרה שכבר לא קיימת: אין מה לתקן, מחזירים true והדיאלוג נסגר
   const handleManualUpdate = async (jobId, content, callback) => {
     return handleActionWrapper(async () => {
       await taskService.updateJobContent(jobId, content);
       if (callback) callback();
-    });
+    }, { goneIsDone: true });
   };
 
-  // סריקה מחדש = מחיקה ואז הוספה. 404 במחיקה (המשרה כבר לא קיימת) לא עוצר את ההוספה
-  const handleRescan = (url) => handleActionWrapper(async () => {
-    await deleteAllowingNotFound(() => taskService.deleteJob(url));
-    await taskService.addJobUrls([url]);
-  });
+  // סריקה מחדש = מחיקה ואז הוספה (rescanJob). אם המשרה נשארה תחת כתובת אחרת - לא מציגים הצלחה.
+  // DuplicateLinkItem מסיר את הכפילות מיד בלחיצה, לכן שומרים את הרשימה כדי להחזיר אותה
+  const handleRescan = (url) => {
+    const before = duplicateJobs;
+    return handleActionWrapper(async () => {
+      const outcome = await rescanJob(taskService, url);
+      if (outcome === 'still_exists') {
+        const error = new Error('Job still exists under another URL');
+        error.stillExists = true;
+        error.restoreDuplicates = before;
+        throw error;
+      }
+    });
+  };
 
   // ביטול = מחיקה. 404 = המשרה כבר לא קיימת, וזו הצלחה
   const handleCancel = async (url) => {

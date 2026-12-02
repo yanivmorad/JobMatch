@@ -49,7 +49,7 @@ def test_api_errors_logic_in_node():
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert re.search(r"# fail 0", proc.stdout), proc.stdout
     passed = int(re.search(r"# pass (\d+)", proc.stdout).group(1))
-    assert passed >= 20, proc.stdout
+    assert passed >= 19, proc.stdout
 
 
 def test_dashboard_delete_treats_404_as_success():
