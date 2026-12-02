@@ -32,19 +32,19 @@
 | T2 | P0 | API לא חשוף ברשת (`HOST`, 127.0.0.1) + צמצום `/health` (T12b) | api-dev | מוזג 2026-12-02, נפרס (`9b56c45`). `/health` ציבורי: status, db.ok, workers.running; פירוט ב-`/api/health` | — | `api/T2-local-host-health` |
 | T4 | P1 | 404 + `Literal` ל-action + בדיקות HTTP | api-dev | מוזג 2026-12-02, נפרס (`a12e0c5`). 404 ב-6 נתיבים, 422 על action/status לא מוכר, `DELETE /history` מחזיר `deleted` | T2 | `api/T4-404-literal` |
 | T5 | P1 | חוזה משרה ידנית (`url`) + מחיקה גם לפי `source_url` | api-dev | מוזג 2026-12-02, נפרס (`7b85544`). `/jobs/text` מקבל `url` (409 כפילות, 422 לא תקין); `DELETE /jobs` לפי url OR source_url. אין עדיין שדה קישור ב-UI (שאלה למשתמש) | T4, T12a | `api/T5-manual-url` |
-| T17 | P2 | מחיקה אוטומטית מהארכיון (`ARCHIVE_RETENTION_DAYS`=90) | api-dev | בעבודה (גל 4) | T4, T14 | |
+| T17 | P2 | מחיקה אוטומטית מהארכיון (`ARCHIVE_RETENTION_DAYS`=90) | api-dev | מוזג 2026-12-02, נפרס (`7172469`). כל משרה בארכיון (גם בשלב ראיון) נמחקת אחרי N ימים מהשינוי האחרון; תקרה 36500. בריצה הראשונה בענן: 0 נמחקו | T4, T14 | `api/T17-archive-retention` |
 | T12a | P2 | לוגי console בדשבורד רק ב-DEV | api-dev | מוזג 2026-12-02, נפרס (`a12e0c5`). בייצור רק `API error: METHOD url -> status` | — | `api/T12a-console-dev-only` |
 | T12b | P2 | צמצום `/health` (עם T2) · docstring 60/3600 (עם T14) | api-dev · pipeline-dev | מוזג 2026-12-02 עם T2 ו-T14 (`9b56c45`) | — | |
 | T10 | P2 | `updated_at` לפרופיל | api-dev | מוזג 2026-12-02, נפרס (`7b85544`). migration additive; "עודכן לאחרונה" לכל שדה, נשמרים רק שדות שנערכו | T4 | `api/T10-profile-updated-at` |
-| T13 | P2 | `/results` קל יותר (`GET /api/jobs/{id}` לתיאור) | api-dev | בעבודה (גל 4) | T5 | |
+| T13 | P2 | `/results` קל יותר (`GET /api/jobs/{id}` לתיאור) | api-dev | מוזג 2026-12-02, נפרס (`7172469`). `/results` קטן ב-93%; פרטים לפי id בדשבורד; 422 על id מחוץ ל-int32 ועל קישור לא תקין; `extract_job_links` שם קישור לא תקין ב-ignored | T5 | `api/T13-light-results` |
 | T14 | P2 | thread שממשיך אחרי timeout | pipeline-dev | מוזג 2026-12-02 (`9b56c45`). F13 אומת: ה-thread ממשיך אבל לא כותב ל-DB, אין נזק. 6 בדיקות רגרסיה. ממצא משני: F23 | — | `pipeline/T14-thread-timeout` |
 | T11 | P2 | `test_analysis.py` מה-DB | pipeline-dev | מוזג 2026-12-02 (`a12e0c5`). קורא את הפרופיל דרך `profile_service`; בלי פרופיל יוצא בלי Gemini | — | `pipeline/T11-T21-script-hermetic-tests` |
 | T21 | P2 | בדיקות הרמטיות: בלי מפתחות ו-DB אמיתיים מ-`.env`, בלי רשת (F20, F21) | pipeline-dev | מוזג 2026-12-02 (`a12e0c5`). `DATABASE_URL` לא נגיש מחוץ ל-fixture `db`, פרופיל מבודד, פורט 1212 נדחה, שומר רשת | — | `pipeline/T11-T21-script-hermetic-tests` |
 | T22 | P1 | הדשבורד מטפל ב-404 של T4: מחיקה = הצלחה, שאר הפעולות = רענון והודעה; rescan של קישור שפוענח לא מדווח הצלחה שקרית | dashboard-dev | מוזג 2026-12-02, נפרס (`a12e0c5`) | T4 | `dashboard/T22-handle-404` |
-| T23 | P2 | `console.error(..., err)` בדשבורד מדפיס את אובייקט axios כולל גוף הבקשה: רק method/url/status | dashboard-dev | פתוח (גל 5) | T5 | |
+| T23 | P2 | `console.error(..., err)` בדשבורד מדפיס את אובייקט axios כולל גוף הבקשה: רק method/url/status | dashboard-dev | בעבודה (גל 5) | T5 | |
 | T6 | P1 | CI (GitHub Actions, Python 3.12) | infra-dev | מוזג 2026-12-02 (squash, `8ff57d3`), ירוק על `9b56c45` | — | `infra/T6-ci` |
 | T15 | P2 | Python 3.12 ב-venv | infra-dev | חלקי: CI בודק שאין לוגים ב-bundle, תיעוד 3.12, `.venv*/` ב-gitignore – מוזג ונפרס (`7b85544`). **חסום:** התקנת Python 3.12 מקומית מחכה לאישור UAC של המשתמש; ה-venv המקומי עדיין 3.10 | T6 | `infra/T15-python312` |
-| T7 | P1 | התאמת תיעוד | infra-dev | בעבודה (גל 4) | T2, T4, T5 | |
+| T7 | P1 | התאמת תיעוד | infra-dev | מוזג 2026-12-02, נפרס (`7172469`). טבלת API מלאה, 37 משתני סביבה, `dashboard/README.md`, compose על 127.0.0.1 + `tests/test_compose.py` | T2, T4, T5 | `infra/T7-docs` |
 | T8 | P0 | פריסה Render + Neon | S0 | עלה 2026-11-25: שירות `jobmatch` ב-Render (Free, Docker, Frankfurt; הכתובת בעמוד השירות, לא בריפו הציבורי). `/ping`, `/health` (DB 8ms, 4 workers), הדשבורד ו-401 בלי טוקן נבדקו | T3 | `main` (`a9ae914`) |
 | T18 | P0 | בדיקת קצה לקצה: הודעת וואטסאפ אמיתית ← ציון בדשבורד. מקומית לפני הפריסה, ושוב על הענן | S0 | הושלם 2026-11-26 על הענן (בלי סיבוב מקומי): 4 משרות (HireMeTech עם טוקן, Comeet, Lever, Greenhouse) ← ציון תוך ~2 דקות, 2 קישורים שאינם משרות סוננו, 5 קריאות Gemini. 2 באגים בכותרת תוקנו (`a9b0a45`, `a8b7da1`) | T8 | `main` |
 | T16 | P1 | בוט וואטסאפ (WhatsApp Cloud API): webhook, חתימה, רשימת מספרים מורשים, כפילויות, ציון חוזר לשולח | S0 | מוזג 2026-11-26. כבוי עד שמגדירים את Meta (`docs/whatsapp-setup.md`) | T8, T18 | `feat/whatsapp-bot` |
@@ -106,6 +106,7 @@
 |---|---|---|---|
 | 2026-11-25 | `redesign` | — (fast-forward, באישור המשתמש) | `main` = `ca3c3fa`. כולל את התיקונים Workday 403 וניקוי הכותרת |
 | 2026-11-26 | `feat/whatsapp-bot`, `feat/telegram-bot` | — (merge, באישור המשתמש "תעשה מרג להכל") | 418 בדיקות עברו. כבויים עד שמגדירים את המשתנים |
+| 2026-12-02 | גל 4: `api/T17-archive-retention`, `infra/T7-docs`, `api/T13-light-results` | — (מיזוג מקומי, באישור התוכנית) | `main` = `7172469`, נפרס. 604 בדיקות. `ARCHIVE_RETENTION_DAYS=90` הוגדר ב-Render דרך ה-Blueprint |
 | 2026-12-02 | גל 3: `infra/T15-python312`, `api/T5-manual-url`, `api/T10-profile-updated-at` | — (מיזוג מקומי, באישור התוכנית) | `main` = `7b85544`, נפרס, CI ירוק. 546 בדיקות. migration additive על profile |
 | 2026-12-02 | גל 2: `api/T12a-console-dev-only`, `api/T4-404-literal`, `dashboard/T22-handle-404`, `pipeline/T11-T21-script-hermetic-tests` | — (מיזוג מקומי, באישור התוכנית) | `main` = `a12e0c5`, נפרס, CI ירוק. 514 בדיקות |
 | 2026-12-02 | גל 1: T20, `infra/T6-ci` (squash), `api/T2-local-host-health`, `pipeline/T14-thread-timeout` | — (מיזוג מקומי, באישור התוכנית) | `main` = `9b56c45`, נפרס ב-Render, CI ירוק. 453 בדיקות |
