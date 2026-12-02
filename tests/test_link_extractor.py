@@ -288,3 +288,16 @@ def test_plain_list_titles_are_cleaned():
         "https://a.com/jobs/1": "Backend Dev",
         "https://b.com/jobs/2": "QA Engineer",
     }
+
+
+@pytest.mark.parametrize("bad", ["http://a.com:99999/x", "http://a.com:abc/x", "http://[/x"])
+def test_unparsable_link_is_ignored_and_the_rest_still_extracted(bad):
+    """
+    באג: normalize_job_url זורק ValueError (urlsplit: פורט מחוץ לטווח / לא מספר, IPv6 שבור), ו-extract_job_links
+    הפילה את כל ההודעה: 500 ב-/jobs/raw, בתצוגה המקדימה ובבוטים. עכשיו רק הקישור הזה מסונן.
+    """
+    text = f"🔥 דרוש/ה QA - {bad}\n• Backend Dev\nhttps://b.com/jobs/2"
+    result = extract_job_links(text)
+    assert result.jobs == ["https://b.com/jobs/2"]
+    assert result.ignored == [{"url": bad, "reason": "קישור לא תקין"}]
+    assert result.titles == {"https://b.com/jobs/2": "Backend Dev"}
