@@ -2,7 +2,7 @@
 #
 #   cp .env.example .env      # fill in GEMINI_API_KEY / JINA_API_KEY / HIRE_ME_TECH_TOKEN
 #   docker compose up --build
-#   open http://localhost:8000
+#   open http://127.0.0.1:8000   (not localhost: on Windows it may try IPv6 ::1 first)
 #
 # For dashboard development with hot reload: `npm run dev` in dashboard/ (talks to :8000).
 
@@ -16,7 +16,7 @@ services:
       POSTGRES_DB: jobmatch
     volumes:
       - pgdata:/var/lib/postgresql/data
-    # Exposed on localhost only (5434, so it doesn't clash with a local Postgres on 5432)
+    # Exposed on 127.0.0.1 only (5434, so it doesn't clash with a local Postgres on 5432)
     ports:
       - "127.0.0.1:5434:5432"
     healthcheck:
@@ -34,8 +34,12 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    # Exposed on 127.0.0.1 only, like the db above and like run_server.bat (HOST=127.0.0.1): with an
+    # empty API_TOKEN anyone on the local network would otherwise reach the API and the resume.
+    # Inside the container uvicorn still listens on 0.0.0.0 (Docker needs it); this line decides
+    # who outside can connect. For access from another device, change it to "8000:8000" and set API_TOKEN.
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       # resume.txt + "Personal Context.txt": seed the profile on first run
       # (after that the profile lives in the DB and the Profile tab edits it there)
