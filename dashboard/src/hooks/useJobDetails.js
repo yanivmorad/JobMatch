@@ -26,7 +26,11 @@ export const useJobDetails = (job) => {
     return () => { cancelled = true; };
   }, [id, key, attempt]);
 
-  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  // ניסיון חוזר (אחרי שגיאה): מיד 'loading', כדי שיהיה ברור שמשהו קורה
+  const retry = useCallback(() => {
+    setState((prev) => ({ ...prev, status: 'loading' }));
+    setAttempt((n) => n + 1);
+  }, []);
 
   if (key === null) return { status: 'ready', details: null, retry };
   if (state.id !== id) return { status: 'loading', details: null, retry };

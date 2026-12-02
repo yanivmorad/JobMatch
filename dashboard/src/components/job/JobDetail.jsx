@@ -204,8 +204,9 @@ const ProcessingState = ({ job }) => {
 };
 
 // משרה שנכשלה: מה קרה, ותיקון במקום (הדבקת תוכן / ניסיון חוזר)
-// descLoading: התיאור עוד נטען. הטופס מוצג רק אחריו, כדי שימולא מראש בתיאור שנסרק
-const FailedState = ({ job, onAction, onRetry, descLoading = false }) => {
+// descLoading: התיאור עוד נטען. הטופס מוצג רק אחריו, כדי שימולא מראש בתיאור שנסרק.
+// descError: הטעינה נכשלה. הטופס מוצג ריק (אפשר להדביק), עם הודעה וניסיון חוזר לטעינה (onRetryDesc).
+const FailedState = ({ job, onAction, onRetry, descLoading = false, descError = false, onRetryDesc }) => {
   const manual = needsManualContent(job.status);
   const [title, setTitle] = useState(job.job_title && job.job_title !== 'Unknown' ? job.job_title : '');
   const [company, setCompany] = useState(job.company && !/^https?:/.test(job.company) && job.company !== 'Unknown' ? job.company : '');
@@ -236,6 +237,7 @@ const FailedState = ({ job, onAction, onRetry, descLoading = false }) => {
         </div>
       </div>
       {manual && descLoading && <DetailsLoading />}
+      {manual && descError && <DetailsError onRetry={onRetryDesc} />}
       {manual && !descLoading && (
         <div className="flex flex-col gap-3">
           <div className="grid grid-cols-2 max-sm:grid-cols-1 gap-3">
@@ -265,8 +267,9 @@ const FailedState = ({ job, onAction, onRetry, descLoading = false }) => {
             שמירה וניתוח
           </Button>
         )}
+        {/* לא בזמן טעינת התיאור: בסופה הרכיב נטען מחדש (key), ולחיצה שנייה הייתה אפשרית */}
         {!isManualJob(job) && (
-          <Button variant={manual ? 'secondary' : 'primary'} onClick={retry} disabled={Boolean(busy)}>
+          <Button variant={manual ? 'secondary' : 'primary'} onClick={retry} disabled={Boolean(busy) || descLoading}>
             {busy === 'retry' ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <RefreshCw size={16} aria-hidden />}
             נסה שוב
           </Button>
@@ -348,6 +351,8 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
             onAction={onAction}
             onRetry={onRetry}
             descLoading={detailsStatus === 'loading'}
+            descError={detailsStatus === 'error'}
+            onRetryDesc={retryDetails}
           />
         )}
 
