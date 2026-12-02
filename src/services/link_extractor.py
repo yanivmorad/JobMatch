@@ -58,6 +58,8 @@ _IGNORED_HOSTS = {
 
 _HIREMETECH_JOB_PATH = re.compile(r"^/(?:[a-z]{2}-[a-z]{2}/)?job/\d+/?$", re.IGNORECASE)
 _LINKEDIN_JOB_PATH = re.compile(r"/jobs/view/", re.IGNORECASE)
+# קישור שאי אפשר לפרש (אין דומיין, פורט לא תקין, "http://[")
+INVALID_LINK_REASON = "קישור לא תקין"
 
 
 @dataclass
@@ -314,7 +316,7 @@ def ignore_reason(url: str) -> Optional[str]:
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
     if not host or "." not in host:
-        return "קישור לא תקין"
+        return INVALID_LINK_REASON
     for domain, label in _IGNORED_HOSTS.items():
         if _host_matches(host, domain):
             return f"לא משרה ({label})"
@@ -340,8 +342,14 @@ def extract_job_links(text: str) -> ExtractedLinks:
         raw = _trim(match.group(0))
         if not raw:
             continue
-        url = normalize_job_url(raw)
-        found.append((match.start(), match.start() + len(raw), url, ignore_reason(url)))
+        try:
+            url = normalize_job_url(raw)
+            reason = ignore_reason(url)
+        except ValueError:
+            # פורט מחוץ לטווח / לא מספר, "http://[": urlsplit זורק. קודם כל ההודעה נפלה ב-500
+            # (intake, תצוגה מקדימה, בוטים). עכשיו רק הקישור הזה מסונן, והשאר ממשיכים.
+            url, reason = raw, INVALID_LINK_REASON
+        found.append((match.start(), match.start() + len(raw), url, reason))
 
     titles = _extract_titles(text, [(s, e, reason is None) for s, e, _u, reason in found])
 
