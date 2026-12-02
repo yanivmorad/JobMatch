@@ -108,3 +108,45 @@ async def test_update_application_status(db):
     assert job["application_status"] == "rejected"
     assert job["is_archived"] is True
     assert job["user_action"] == "ignored"
+
+
+async def _profile_columns(conn) -> dict:
+    rows = await conn.fetch(
+        "SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'profile'"
+    )
+    return {r["column_name"]: r["data_type"] for r in rows}
+
+
+async def test_profile_table_has_updated_at_on_empty_db(empty_db, raw_conn):
+    await postgres.get_pool()
+    cols = await _profile_columns(raw_conn)
+    assert cols.get("updated_at") == "timestamp with time zone"
+
+
+async def test_init_adds_profile_updated_at_to_legacy_table(empty_db, raw_conn):
+    """
+    T10: טבלת profile שנוצרה בלי updated_at. CREATE TABLE IF NOT EXISTS לא נוגע בטבלה קיימת,
+    ולכן בלי ALTER ... ADD COLUMN IF NOT EXISTS השמירה (שכותבת updated_at) נכשלת.
+    """
+    await raw_conn.execute(
+        """
+        CREATE TABLE profile (key TEXT PRIMARY KEY, content TEXT NOT NULL);
+        INSERT INTO profile (key, content) VALUES ('resume', 'קורות חיים ישנים');
+        """
+    )
+
+    pool = await postgres.get_pool()
+    async with pool.acquire() as conn:
+        await postgres.init_db(conn)  # ריצה שנייה על אותה טבלה: idempotent
+
+    cols = await _profile_columns(raw_conn)
+    assert cols.get("updated_at") == "timestamp with time zone"
+    # השורה הקיימת לא השתנתה, ו-updated_at שלה NULL: לא ידוע מתי נשמרה, ולא ממציאים זמן
+    row = await raw_conn.fetchrow("SELECT content, updated_at FROM profile WHERE key = 'resume'")
+    assert row["content"] == "קורות חיים ישנים"
+    assert row["updated_at"] is None
+
+    from services import profile_service
+
+    await profile_service.set_profile("resume", "קורות חיים חדשים")
+    assert await raw_conn.fetchval("SELECT updated_at FROM profile WHERE key = 'resume'") is not None

@@ -1,9 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, Check, Loader2, RefreshCw } from 'lucide-react';
 import Button from '../ui/Button';
 import { taskService } from '../../services/taskService';
+import { formatUpdatedAt, saveDirtyFields } from './profileSave';
 
-const Editor = ({ id, label, hint, value, onChange, dirty, placeholder, loading }) => (
+// "עודכן לאחרונה": updated_at מה-API. null = לא נשמר עדיין. ערך שלא מתפרש = לא מציגים כלום
+// (לא "לא נשמר עדיין", כי הוא כן נשמר).
+const LastUpdated = ({ updatedAt }) => {
+  if (updatedAt == null) return <span>לא נשמר עדיין</span>;
+  const text = formatUpdatedAt(updatedAt);
+  if (!text) return null;
+  return <span>עודכן לאחרונה: <time dateTime={updatedAt}>{text}</time></span>;
+};
+
+const Editor = ({ id, label, hint, value, onChange, dirty, placeholder, loading, updatedAt }) => (
   <section className="bg-surface rounded-lg shadow-[0_0_0_1px_var(--line)] flex flex-col min-h-0">
     <div className="px-5 max-sm:px-4 pt-4 pb-2.5 flex flex-col gap-0.5">
       <div className="flex items-center gap-2">
@@ -25,7 +35,10 @@ const Editor = ({ id, label, hint, value, onChange, dirty, placeholder, loading 
         className="mx-5 max-sm:mx-4 h-[52vh] max-sm:h-[44vh] resize-y rounded-md border border-line-strong bg-surface p-3.5 font-mono text-[13px] leading-[1.7] focus:outline-2 focus:outline-accent focus:outline-offset-1"
       />
     )}
-    <div className="px-5 max-sm:px-4 py-2.5 text-xs text-ink-3 num">{value.length.toLocaleString('he-IL')} תווים</div>
+    <div className="px-5 max-sm:px-4 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3 num">
+      <span>{value.length.toLocaleString('he-IL')} תווים</span>
+      {!loading && <span className="ms-auto"><LastUpdated updatedAt={updatedAt} /></span>}
+    </div>
   </section>
 );
 
@@ -33,20 +46,25 @@ const ProfileScreen = () => {
   const [resume, setResume] = useState('');
   const [context, setContext] = useState('');
   const [saved, setSaved] = useState({ resume: '', context: '' });
+  const [updatedAt, setUpdatedAt] = useState({ resume: null, context: null });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState(null);
 
+  // רק setters (יציבים), ולכן useCallback בלי תלויות, ו-useEffect יכול להשתמש בה
+  const applyLoaded = useCallback((r, c) => {
+    setResume(r.content || '');
+    setContext(c.content || '');
+    setSaved({ resume: r.content || '', context: c.content || '' });
+    setUpdatedAt({ resume: r.updated_at ?? null, context: c.updated_at ?? null });
+  }, []);
+
   const load = () => {
     setLoading(true);
     setLoadError(false);
     return Promise.all([taskService.getResume(), taskService.getContext()])
-      .then(([r, c]) => {
-        setResume(r.content || '');
-        setContext(c.content || '');
-        setSaved({ resume: r.content || '', context: c.content || '' });
-      })
+      .then(([r, c]) => applyLoaded(r, c))
       .catch((error) => {
         console.error('Error loading profile:', error);
         setLoadError(true);
@@ -58,10 +76,7 @@ const ProfileScreen = () => {
     let cancelled = false;
     Promise.all([taskService.getResume(), taskService.getContext()])
       .then(([r, c]) => {
-        if (cancelled) return;
-        setResume(r.content || '');
-        setContext(c.content || '');
-        setSaved({ resume: r.content || '', context: c.content || '' });
+        if (!cancelled) applyLoaded(r, c);
       })
       .catch((error) => {
         console.error('Error loading profile:', error);
@@ -69,7 +84,7 @@ const ProfileScreen = () => {
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, []);
+  }, [applyLoaded]);
 
   const dirtyResume = resume !== saved.resume;
   const dirtyContext = context !== saved.context;
@@ -79,10 +94,21 @@ const ProfileScreen = () => {
     setSaving(true);
     setMessage(null);
     try {
-      await Promise.all([taskService.saveResume(resume), taskService.saveContext(context)]);
-      setSaved({ resume, context });
-      setMessage({ type: 'success', text: 'נשמר. הניתוחים הבאים ישתמשו בגרסה הזו.' });
-      setTimeout(() => setMessage(null), 4000);
+      // רק שדה שנערך נשמר ומקבל updated_at חדש. בכישלון חלקי השדה שנשמר נשאר שמור,
+      // והשדה שנכשל נשאר מסומן "נערך" (saved שלו לא השתנה).
+      const result = await saveDirtyFields(
+        { resume, context },
+        { resume: dirtyResume, context: dirtyContext },
+        { resume: taskService.saveResume, context: taskService.saveContext },
+      );
+      setSaved((prev) => ({ ...prev, ...result.saved }));
+      setUpdatedAt((prev) => ({ ...prev, ...result.updatedAt }));
+      if (result.failed.length) {
+        setMessage({ type: 'error', text: 'השמירה נכשלה. השינויים עדיין כאן. בדוק שהשרת פועל ונסה שוב.' });
+      } else {
+        setMessage({ type: 'success', text: 'נשמר. הניתוחים הבאים ישתמשו בגרסה הזו.' });
+        setTimeout(() => setMessage(null), 4000);
+      }
     } catch (error) {
       console.error('Error saving profile:', error);
       setMessage({ type: 'error', text: 'השמירה נכשלה. השינויים עדיין כאן. בדוק שהשרת פועל ונסה שוב.' });
@@ -123,6 +149,7 @@ const ProfileScreen = () => {
             onChange={setResume}
             dirty={dirtyResume}
             loading={loading}
+            updatedAt={updatedAt.resume}
             placeholder="הדבק כאן את קורות החיים…"
           />
           <Editor
@@ -133,6 +160,7 @@ const ProfileScreen = () => {
             onChange={setContext}
             dirty={dirtyContext}
             loading={loading}
+            updatedAt={updatedAt.context}
             placeholder="מטרות קריירה, העדפות, אסטרטגיה…"
           />
         </div>
