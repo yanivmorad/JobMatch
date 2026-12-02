@@ -7,6 +7,7 @@ F16 (T12a): ה-interceptors ב-dashboard/src/services/taskService.js כתבו ל
 הבדיקה בונה את הדשבורד (vite build, כמה שניות) לתיקייה זמנית, בלי לגעת ב-dashboard/dist,
 וסורקת את ה-JS שנבנה. מדולגת אם אין Node או שלא הותקנו התלויות (cd dashboard && npm ci).
 """
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -16,15 +17,13 @@ import pytest
 DASHBOARD = Path(__file__).resolve().parent.parent / "dashboard"
 TASK_SERVICE = DASHBOARD / "src" / "services" / "taskService.js"
 
-# מחרוזות של הלוגים המפורטים (בקשה, תשובה וגוף השגיאה) שאסור שיגיעו לייצור
+# הלוגים המפורטים (בקשה, תשובה וגוף השגיאה) שאסור שיגיעו לייצור. התוויות נבדקות כמחרוזת
+# שלמה במרכאות, כדי לא להיתפס על שמות כמו URLSearchParams: בתוך axios.
 DEV_ONLY_MARKERS = (
-    "console.groupCollapsed",
-    "Request: ",
-    "Payload:",
-    "Params:",
-    "Response: ",
-    "Response:`",
-    "Data:`",
+    re.compile(r"console\.groupCollapsed"),
+    re.compile(r"Request: \$\{"),
+    re.compile(r"Response: \$\{"),
+    re.compile(r"[`'\"](Payload|Params|Status|Data|Message|Response):[`'\"]"),
 )
 
 
@@ -51,7 +50,7 @@ def prod_bundle(tmp_path_factory) -> str:
 
 
 def test_production_bundle_has_no_request_or_response_logging(prod_bundle):
-    found = [m for m in DEV_ONLY_MARKERS if m in prod_bundle]
+    found = [m.group(0) for p in DEV_ONLY_MARKERS for m in p.finditer(prod_bundle)]
     assert not found, f"detailed API logging leaked into the production build: {found}"
 
 
