@@ -28,6 +28,27 @@ export const verdictOf = (job) => {
   return 'other';
 };
 
+// הצ'יפ בשורת רשימה: תמיד אחד משלושה, כדי שההחלטה תיקרא במבט אחד גם בלי כותרת הקבוצה.
+// ערך לא מוכר מה-AI ('other') או חסר: "לבדוק" (לא מציגים טקסט גולמי בשורה)
+export const verdictChip = (job) => {
+  const v = verdictOf(job);
+  if (v === 'yes') return { kind: 'yes', label: 'להגיש' };
+  if (v === 'no') return { kind: 'no', label: 'לא להגיש' };
+  return { kind: 'check', label: 'לבדוק' };
+};
+
+// הכפתור הבולט בדף המשרה: 'applied' = "הגשתי", 'not_relevant' = "לא רלוונטי", null = שניהם שווים.
+// ההמלצה של ה-AI קובעת. בלי המלצה ברורה: רצועת הציון (חזקה / חלשה), ובהתאמה חלקית אין בולט.
+export const decisionPrimary = (job) => {
+  const v = verdictOf(job);
+  if (v === 'yes') return 'applied';
+  if (v === 'no') return 'not_relevant';
+  const band = hasScore(job) ? scoreBand(job.suitability_score) : null;
+  if (band === 'strong') return 'applied';
+  if (band === 'weak') return 'not_relevant';
+  return null;
+};
+
 // --- כותרת ---
 // "🔥 דרוש/ה Junior QA" -> "Junior QA". פתיחים של הודעות גיוס שלא אומרים כלום על המשרה.
 const OPENER_RE = /^(?:[\p{Extended_Pictographic}\p{Emoji_Presentation}️‍\s*•·\-–|:!]+)?(?:(?:דרוש(?:ים|ות|\/ה|\/ות|ה)?|מגייסים|מחפשים|hiring|we'?re hiring)\s*[:!\-–]?\s*)?/iu;
@@ -98,20 +119,32 @@ export const shortDate = (iso, now = Date.now()) => {
   return d.getFullYear() === new Date(now).getFullYear() ? dayFmt.format(d) : fullFmt.format(d);
 };
 
+// זמן יחסי בעברית: פונקציה אחת לכל הדשבורד (רשימות, דף משרה, ארכיון, "עודכן").
+// עד שבוע: "עכשיו" / "לפני 3 דק׳" / "לפני שעתיים" / "אתמול" / "לפני 5 ימים". משבוע: "8 בדצמ׳" (בשנה אחרת עם השנה).
+// לא "8.12": בעברית לא ברור מיד אם זה יום.חודש, וזה לא עונה על "כמה חדשה המשרה".
+const monthDayFmt = new Intl.DateTimeFormat('he-IL', { day: 'numeric', month: 'short' });
+const monthDayYearFmt = new Intl.DateTimeFormat('he-IL', { day: 'numeric', month: 'short', year: 'numeric' });
+const DAY_MS = 86_400_000;
+const startOfDay = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+
 export const relativeTime = (iso, now = Date.now()) => {
   if (!iso) return '';
   const t = new Date(iso).getTime();
   if (Number.isNaN(t)) return '';
+  // שעון השרת יכול להקדים קצת: זמן עתידי = "עכשיו"
   const sec = Math.max(0, Math.round((now - t) / 1000));
   if (sec < 45) return 'עכשיו';
   const min = Math.round(sec / 60);
-  if (min < 60) return `לפני ${min} דק׳`;
+  if (min < 60) return min === 1 ? 'לפני דקה' : `לפני ${min} דק׳`;
   const h = Math.round(min / 60);
-  if (h < 24) return h === 1 ? 'לפני שעה' : `לפני ${h} שעות`;
-  const days = Math.round(h / 24);
+  if (h < 24) return h === 1 ? 'לפני שעה' : h === 2 ? 'לפני שעתיים' : `לפני ${h} שעות`;
+  // מיממה ומעלה: לפי ימים בלוח (אתמול = היום הקודם), לא לפי חלונות של 24 שעות
+  const days = Math.max(1, Math.round((startOfDay(now) - startOfDay(t)) / DAY_MS));
   if (days === 1) return 'אתמול';
-  if (days < 30) return `לפני ${days} ימים`;
-  return shortDate(iso, now);
+  if (days === 2) return 'לפני יומיים';
+  if (days < 7) return `לפני ${days} ימים`;
+  const d = new Date(t);
+  return d.getFullYear() === new Date(now).getFullYear() ? monthDayFmt.format(d) : monthDayYearFmt.format(d);
 };
 
 export const daysSince = (iso, now = Date.now()) => {

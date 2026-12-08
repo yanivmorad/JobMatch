@@ -5,6 +5,8 @@
 export const MAX_RAW_TEXT_CHARS = 200_000;
 // מכאן מציגים אזהרה שמתקרבים למגבלה
 const NEAR_LIMIT_RATIO = 0.9;
+// מכאן מציגים את המגבלה עצמה ליד המונה ("/ 200,000"). מתחת לזה רק "140 תווים" (T31a)
+const SHOW_MAX_RATIO = 0.8;
 
 // ספירה חיה בצד הדפדפן, לפני שהשרת מחזיר את הזיהוי המלא. קישורים ייחודיים (הודעה שהועברה פעמיים
 // נספרת פעם אחת), בלי סימני פיסוק בסוף. השרת (link_extractor) קובע מה מהם משרה.
@@ -21,8 +23,9 @@ export const countLinks = (text) => {
 };
 
 export const textLimit = (length) => {
-  if (length > MAX_RAW_TEXT_CHARS) return { over: true, near: false };
-  return { over: false, near: length >= MAX_RAW_TEXT_CHARS * NEAR_LIMIT_RATIO };
+  const showMax = length > MAX_RAW_TEXT_CHARS * SHOW_MAX_RATIO;
+  if (length > MAX_RAW_TEXT_CHARS) return { over: true, near: false, showMax };
+  return { over: false, near: length >= MAX_RAW_TEXT_CHARS * NEAR_LIMIT_RATIO, showMax };
 };
 
 // התצוגה המקדימה (/jobs/extract-links) רק לטקסט שהשרת יקבל
