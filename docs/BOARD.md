@@ -44,6 +44,9 @@
 | T23 | P2 | `console.error(..., err)` בדשבורד מדפיס את אובייקט axios כולל גוף הבקשה: רק method/url/status | dashboard-dev | מוזג 2026-12-02 (`bf15257`). `describeError` ב-15 קריאות + סורק מבני ב-`tests/test_dashboard_error_logging.py` | T5 | `dashboard/T23-console-error-scrub` |
 | T24 | P2 | `/docs`, `/redoc`, `/openapi.json` כבויים כש-`API_TOKEN` מוגדר (F24) + שגיאת פרופיל בלי טקסט DB (F25) | api-dev | מוזג 2026-12-02 | — | `api/T24-docs-profile-errors` |
 | T26 | P2 | שדה "קישור למשרה" בטאב טקסט של משרה; 409/422 בלי לאבד את הטקסט (F26) | dashboard-dev | מוזג 2026-12-02 | T5 | `dashboard/T26-manual-link-field` |
+| T27 | P1 | פיד נקי: משרות שסומנו "לא רלוונטי"/"הגשתי" לא בפיד; משרה בלי סימון 7 ימים עוברת לארכיון (`user_action='stale'`, maintenance) | api-dev + dashboard-dev | מוזג 2026-12-08 | — | `api/T27-stale-feed`, `dashboard/T28-job-page-feed` |
+| T28 | P1 | דף משרה אחד מכל מסך (`#/job/<id>`, מסך מלא במובייל) | dashboard-dev | מוזג 2026-12-08 | — | `dashboard/T28-job-page-feed` |
+| T29 | P1 | נוחות בטלפון: PWA (manifest, אייקונים), safe-area, מקלדת, הדבקה ארוכה, מטרות לחיצה 44px | dashboard-dev | מוזג 2026-12-08 | T28 | `dashboard/T29-mobile-pwa` |
 | T6 | P1 | CI (GitHub Actions, Python 3.12) | infra-dev | מוזג 2026-12-02 (squash, `8ff57d3`), ירוק על `9b56c45` | — | `infra/T6-ci` |
 | T15 | P2 | Python 3.12 ב-venv | infra-dev | חלקי: CI בודק שאין לוגים ב-bundle, תיעוד 3.12, `.venv*/` ב-gitignore – מוזג ונפרס (`7b85544`). **חסום:** התקנת Python 3.12 מקומית מחכה לאישור UAC של המשתמש; ה-venv המקומי עדיין 3.10 | T6 | `infra/T15-python312` |
 | T7 | P1 | התאמת תיעוד | infra-dev | מוזג 2026-12-02, נפרס (`7172469`). טבלת API מלאה, 37 משתני סביבה, `dashboard/README.md`, compose על 127.0.0.1 + `tests/test_compose.py` | T2, T4, T5 | `infra/T7-docs` |
@@ -77,6 +80,7 @@
 | F26 | אין שדה קישור בטאב "טקסט של משרה" – ה-API תומך ב-`url` (T5) אבל הדשבורד לא שולח. שינוי UX: ממתין להחלטה | `IntakeScreen.jsx` | T26 (מוזג 2026-12-02) |
 
 ## החלטות
+- 2026-12-08 משרה בפיד שלא סומנה 7 ימים עוברת לארכיון אוטומטית (`stale`). פתיחה בלבד לא נחשבת "נגיעה". "לא רלוונטי"/"הגשתי" לא מופיעות ברשימות של משרות חדשות.
 - 2026-12-01 מעבר מסשנים לסוכני-משנה בניהול המתאם (`CLAUDE.md`). תוכנית "סגירת הלוח": 4 גלים, פריסה בסוף כל גל,
   בלי קריאות אמיתיות. `/health` הציבורי מצומצם לסטטוס, DB ו-workers; הפירוט ב-`/api/health` עם טוקן. T15: Python 3.12
   מותקן מקומית ב-winget (אפשרות א).
