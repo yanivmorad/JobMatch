@@ -53,8 +53,10 @@ def test_job_page_main_buttons_follow_the_recommendation():
     assert "decisionPrimary(" in src
     footer = _footer(src)
     assert "הגשתי" in footer and "לא רלוונטי" in footer
-    # שני כפתורי ההחלטה ברוחב שווה בנייד
-    assert footer.count("flex-1") >= 2
+    # שני כפתורי ההחלטה ברוחב שווה בנייד, ושניהם לפי decisionVariant
+    assert footer.count("className={decisionCls}") == 2
+    assert re.search(r"const decisionCls = '[^']*max-sm:flex-1", src)
+    assert footer.count("variant={decisionVariant(") == 2
 
 
 def test_external_link_is_secondary():
@@ -76,7 +78,8 @@ def test_more_menu_has_a_visible_label():
 @pytest.mark.parametrize("rel", ["components/job/JobRow.jsx", "components/screens/OverviewScreen.jsx", "components/run/RunRow.jsx"])
 def test_list_rows_show_verdict_chip_and_two_line_blocker(rel):
     src = _read(rel)
-    assert "VerdictChip" in src or "RowReason" in src, rel
+    # הבאות בתור משתמשות ב-JobRow עצמה; הקליטה ב-RowReason
+    assert "VerdictChip" in src or "RowReason" in src or "<JobRow" in src, rel
     row = _read("components/job/JobRow.jsx")
     assert "line-clamp-2" in row
     assert "VerdictChip" in row
