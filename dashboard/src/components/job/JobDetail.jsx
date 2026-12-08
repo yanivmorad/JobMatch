@@ -127,7 +127,7 @@ const FullDescription = ({ text }) => {
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink-2 hover:text-ink"
+        className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink-2 hover:text-ink touch:min-h-11"
       >
         <ChevronDown size={16} className={`transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden />
         {open ? 'הסתרת תיאור המשרה המקורי' : 'תיאור המשרה המקורי'}
