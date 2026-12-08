@@ -23,6 +23,10 @@ from db.jobs_repository import (
 from workers import worker_manager
 
 
+async def _zero():
+    return 0
+
+
 async def _insert(raw_conn, url, *, archived, days_ago, application_status="pending"):
     """שורה עם updated_at בעבר. ב-INSERT הטריגר (BEFORE UPDATE) לא רץ, אז הערך נשמר כמו שהוא."""
     await raw_conn.execute(
@@ -221,6 +225,7 @@ async def test_maintenance_worker_deletes_old_archive_each_round(monkeypatch, ca
 
     monkeypatch.setattr(worker_manager, "auto_archive_old_applications", zero)
     monkeypatch.setattr(worker_manager, "prune_inbound_messages", zero)
+    monkeypatch.setattr(worker_manager, "auto_archive_stale_feed_jobs", lambda _days: _zero())
     monkeypatch.setattr(worker_manager, "delete_archived_older_than", fake_delete)
     monkeypatch.setattr(worker_manager.asyncio, "sleep", fake_sleep)
 
@@ -250,6 +255,7 @@ async def test_deletion_error_does_not_stop_the_rest_of_the_round(monkeypatch):
         raise asyncio.CancelledError
 
     monkeypatch.setattr(worker_manager, "auto_archive_old_applications", zero)
+    monkeypatch.setattr(worker_manager, "auto_archive_stale_feed_jobs", lambda _days: _zero())
     monkeypatch.setattr(worker_manager, "delete_archived_older_than", failing_delete)
     monkeypatch.setattr(worker_manager, "prune_inbound_messages", fake_prune)
     monkeypatch.setattr(worker_manager.asyncio, "sleep", stop)

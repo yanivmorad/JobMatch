@@ -20,6 +20,10 @@ from workers import worker_manager
 # --- applied_at ---
 
 
+async def _zero():
+    return 0
+
+
 @pytest.mark.db
 async def test_applied_at_set_by_user_action_and_cleared_on_restore(db):
     url = "https://example.com/a"
@@ -186,6 +190,7 @@ async def test_maintenance_worker_runs_at_startup_and_survives_errors(monkeypatc
     async def fake_delete_archived(_days):
         return 0
 
+    monkeypatch.setattr(worker_manager, "auto_archive_stale_feed_jobs", lambda _days: _zero())
     monkeypatch.setattr(worker_manager, "delete_archived_older_than", fake_delete_archived)
     monkeypatch.setattr(worker_manager.asyncio, "sleep", fake_sleep)
 

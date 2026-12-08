@@ -523,7 +523,8 @@ async def update_manual_job(url: str, company: str, title: str, description: str
         """
         UPDATE jobs SET
             status = 'WAITING_FOR_AI', source = 'manual', company = $2, job_title = $3,
-            full_description = $4, scraped_at = NOW(), is_archived = FALSE, error_log = NULL
+            full_description = $4, scraped_at = NOW(), is_archived = FALSE, error_log = NULL,
+            user_action = CASE WHEN user_action = 'stale' THEN 'none' ELSE user_action END  -- חזרה מ-'stale' (T27)
         WHERE url = $1
         """,
         url,
@@ -558,6 +559,7 @@ async def retry_job(url: str) -> Optional[str]:
                 ELSE 'WAITING_FOR_SCRAPE'
             END)::job_status,
             error_log = NULL, is_archived = FALSE,
+            user_action = CASE WHEN user_action = 'stale' THEN 'none' ELSE user_action END,  -- חזרה מ-'stale' (T27)
             retry_count = 0, not_before = NULL  -- ניסיון ידני מתחיל ספירה מחדש
         WHERE url = $1
         RETURNING status::text
@@ -626,6 +628,33 @@ async def auto_archive_old_applications(days: int = 30) -> int:
     return int(result.split()[-1])
 
 
+async def auto_archive_stale_feed_jobs(days: int = 7) -> int:
+    """
+    משרה בפיד שלא נגעו בה `days` ימים (T27) -> ארכיון עם user_action = 'stale' (הדשבורד מציג "ירדה מהפיד").
+    "בפיד" = COMPLETED, לא בארכיון, application_status NULL/'pending' ו-user_action NULL/'none'.
+    משרה שסומנה, הוגשה או התקדמה בשלב לא נוגעים בה.
+    הגיל נמדד מ-GREATEST(COALESCE(analyzed_at, created_at), updated_at): updated_at (הטריגר
+    update_jobs_updated_at, ו-update_user_action במפורש) מתעדכן בכל נגיעה, ובפרט בחזרה מהארכיון
+    (action=none), כך שמשרה שהוחזרה לא תחזור לארכיון באותו סבב אלא רק אחרי `days` ימים נוספים.
+    updated_at = NOW() מפורש: מחיקת הארכיון (T17) סופרת מכאן. מחזיר את מספר המשרות שהועברו.
+    """
+    pool = await get_pool()
+    result = await pool.execute(
+        """
+        UPDATE jobs SET is_archived = TRUE, user_action = 'stale',
+            updated_at = NOW()  -- זמן הכניסה לארכיון (T17), לא רק דרך הטריגר
+        WHERE status = 'COMPLETED'
+          AND is_archived = FALSE
+          AND COALESCE(application_status, 'pending') = 'pending'
+          AND COALESCE(user_action, 'none') = 'none'
+          AND GREATEST(COALESCE(analyzed_at, created_at), updated_at)
+              < NOW() - make_interval(days => $1)
+        """,
+        days,
+    )
+    return int(result.split()[-1])
+
+
 async def clear_archived_jobs() -> int:
     """מחיקה פיזית של כל המשרות שסומנו כארכיון. מחזיר כמה נמחקו (0 כשהארכיון ריק)."""
     pool = await get_pool()
@@ -636,7 +665,8 @@ async def delete_archived_older_than(days: int) -> int:
     """
     מחיקה אוטומטית מהארכיון (T17): משרות בארכיון יותר מ-`days` ימים. מחזיר כמה נמחקו.
     אין עמודה של "מתי נכנסה לארכיון", ולכן נמדד לפי updated_at: שלושת ה-UPDATE-ים שמעבירים לארכיון
-    (update_user_action, update_application_status, auto_archive_old_applications) כותבים
+    (update_user_action, update_application_status, auto_archive_old_applications,
+    auto_archive_stale_feed_jobs) כותבים
     updated_at = NOW() במפורש, והטריגר update_jobs_updated_at מעדכן אותו בכל UPDATE אחר, כך
     ש-updated_at >= זמן הכניסה לארכיון. נגיעה מאוחרת בשורה (למשל שינוי סטטוס בתוך הארכיון) רק
     דוחה את המחיקה, אף פעם לא מקדימה אותה.
