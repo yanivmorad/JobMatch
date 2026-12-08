@@ -523,7 +523,8 @@ async def update_manual_job(url: str, company: str, title: str, description: str
         """
         UPDATE jobs SET
             status = 'WAITING_FOR_AI', source = 'manual', company = $2, job_title = $3,
-            full_description = $4, scraped_at = NOW(), is_archived = FALSE, error_log = NULL
+            full_description = $4, scraped_at = NOW(), is_archived = FALSE, error_log = NULL,
+            user_action = CASE WHEN user_action = 'stale' THEN 'none' ELSE user_action END  -- חזרה מ-'stale' (T27)
         WHERE url = $1
         """,
         url,
@@ -558,6 +559,7 @@ async def retry_job(url: str) -> Optional[str]:
                 ELSE 'WAITING_FOR_SCRAPE'
             END)::job_status,
             error_log = NULL, is_archived = FALSE,
+            user_action = CASE WHEN user_action = 'stale' THEN 'none' ELSE user_action END,  -- חזרה מ-'stale' (T27)
             retry_count = 0, not_before = NULL  -- ניסיון ידני מתחיל ספירה מחדש
         WHERE url = $1
         RETURNING status::text

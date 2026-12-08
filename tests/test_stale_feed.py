@@ -11,6 +11,8 @@ from db.jobs_repository import (
     auto_archive_stale_feed_jobs,
     delete_archived_older_than,
     get_job_by_url,
+    retry_job,
+    update_manual_job,
     update_application_status,
     update_user_action,
 )
@@ -95,6 +97,20 @@ async def test_application_status_change_on_stale_job_leaves_stale(db, raw_conn)
     await update_application_status(url, ApplicationStatus.APPLIED)
     job = await get_job_by_url(url)
     assert job["user_action"] == "applied"  # 'stale' לא "נדבק"
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("how", ["retry", "manual"])
+async def test_retry_or_manual_update_clears_stale_marker(db, raw_conn, how):
+    url = "https://x/back-" + how
+    await _insert(raw_conn, url)
+    await auto_archive_stale_feed_jobs(7)
+    if how == "retry":
+        assert await retry_job(url) is not None
+    else:
+        assert await update_manual_job(url, "c", "t", "d") is True
+    job = await get_job_by_url(url)
+    assert job["is_archived"] is False and job["user_action"] == "none"
 
 
 async def test_maintenance_worker_calls_stale_before_retention(monkeypatch):
