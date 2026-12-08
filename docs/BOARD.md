@@ -47,6 +47,8 @@
 | T27 | P1 | פיד נקי: משרות שסומנו "לא רלוונטי"/"הגשתי" לא בפיד; משרה בלי סימון 7 ימים עוברת לארכיון (`user_action='stale'`, maintenance) | api-dev + dashboard-dev | מוזג 2026-12-08 | — | `api/T27-stale-feed`, `dashboard/T28-job-page-feed` |
 | T28 | P1 | דף משרה אחד מכל מסך (`#/job/<id>`, מסך מלא במובייל) | dashboard-dev | מוזג 2026-12-08 | — | `dashboard/T28-job-page-feed` |
 | T29 | P1 | נוחות בטלפון: PWA (manifest, אייקונים), safe-area, מקלדת, הדבקה ארוכה, מטרות לחיצה 44px | dashboard-dev | מוזג 2026-12-08 | T28 | `dashboard/T29-mobile-pwa` |
+| T30 | P1 | ניווט כמו באפליקציה: שם משרה = דף משרה; back: משרה ← מסך ← בית ← יציאה; hash לכל מסך | dashboard-dev | מוזג 2026-12-09 | T28 | `dashboard/T30-nav-back` |
+| T31 | P1 | שיפורי עיצוב לפי סקר מובייל: החלטה בולטת בדף משרה, צ'יפ המלצה וחוסם בשורות, זמנים יחסיים, BiDi, ביטול אחרי החלטה (a); ארכיון עם סיבה, הגשות קומפקטיות, כשלונות מקופלים, שגיאת חיבור (b) | dashboard-dev | מוזג 2026-12-09 | T30 | `dashboard/T31a-job-page-rows`, `dashboard/T31b-screens` |
 | T6 | P1 | CI (GitHub Actions, Python 3.12) | infra-dev | מוזג 2026-12-02 (squash, `8ff57d3`), ירוק על `9b56c45` | — | `infra/T6-ci` |
 | T15 | P2 | Python 3.12 ב-venv | infra-dev | חלקי: CI בודק שאין לוגים ב-bundle, תיעוד 3.12, `.venv*/` ב-gitignore – מוזג ונפרס (`7b85544`). **חסום:** התקנת Python 3.12 מקומית מחכה לאישור UAC של המשתמש; ה-venv המקומי עדיין 3.10 | T6 | `infra/T15-python312` |
 | T7 | P1 | התאמת תיעוד | infra-dev | מוזג 2026-12-02, נפרס (`7172469`). טבלת API מלאה, 37 משתני סביבה, `dashboard/README.md`, compose על 127.0.0.1 + `tests/test_compose.py` | T2, T4, T5 | `infra/T7-docs` |
