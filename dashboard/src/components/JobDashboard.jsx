@@ -20,6 +20,7 @@ import { currentRun, pollDelay, shouldRefetch } from '../utils/queueView';
 import { actionErrorMessage, deleteAllowingNotFound, isNotFound } from '../utils/apiErrors';
 import { describeError } from '../utils/errorLog';
 import { verdictOf, relativeTime } from '../utils/jobView';
+import { isInFeed } from '../utils/feed';
 
 // משרות שממתינות לניתוח בזמן שמכסת ה-AI נגמרה: בלי ההסבר הזה הן נראות "תקועות"
 const AiQuotaNotice = ({ pausedUntil, waiting }) => {
@@ -246,9 +247,8 @@ const Dashboard = () => {
   const runJobs = currentRun(filteredJobs, now);
   const allRunJobs = currentRun(jobs, now);
 
-  const activeJobs = filteredJobs
-    .filter((j) => !j.is_archived && (j.application_status === 'pending' || !j.application_status) && j.status === 'COMPLETED')
-    .sort(byRecent);
+  // הפיד: רק משרות חדשות שעוד לא הוחלט עליהן (T27, כלל אחד ב-utils/feed.js)
+  const activeJobs = filteredJobs.filter(isInFeed).sort(byRecent);
 
   const appliedJobs = filteredJobs
     .filter((j) => !j.is_archived && j.application_status && !['pending', 'not_relevant'].includes(j.application_status))
@@ -258,7 +258,7 @@ const Dashboard = () => {
 
   const failedCount = jobs.filter((j) => isFailed(j.status)).length;
   const processingCount = jobs.filter((j) => isProcessing(j.status)).length;
-  const allActive = jobs.filter((j) => !j.is_archived && (j.application_status === 'pending' || !j.application_status) && j.status === 'COMPLETED');
+  const allActive = jobs.filter(isInFeed);
   const recommendedCount = allActive.filter((j) => verdictOf(j) === 'yes').length;
 
   const badges = {

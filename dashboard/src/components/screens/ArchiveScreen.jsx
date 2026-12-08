@@ -8,6 +8,7 @@ import { useConfirm } from '../../hooks/useConfirm';
 import JobDetail from '../job/JobDetail';
 import { AUTO_ARCHIVE_STATUSES, STATUS_CONFIG } from '../../constants/statusConfig';
 import { jobHeading, jobKey, reasonLine, shortDate } from '../../utils/jobView';
+import { STALE_REASON } from '../../utils/feed';
 
 // שינוי סטטוס ההגשה מהארכיון (כמו ה-select הקודם), עם הסבר מה יקרה
 const StatusMenu = ({ job, onUpdateStatus }) => {
@@ -39,16 +40,24 @@ const FILTERS = [
   { id: 'not_relevant', label: 'לא רלוונטי' },
   { id: 'ghosted', label: 'ללא מענה' },
   { id: 'rejected', label: 'דחייה' },
+  { id: 'stale', label: 'ירדו מהפיד' },
   { id: 'other', label: 'אחר' },
 ];
 const CLOSED = ['not_relevant', 'ghosted', 'rejected'];
+// T27: השרת מעביר לארכיון משרה שלא סומנה 7 ימים, עם user_action='stale'
+const isStale = (j) => j.user_action === 'stale';
+const matches = (j, f) => {
+  if (f === 'all') return true;
+  if (f === 'stale') return isStale(j);
+  if (f === 'other') return !CLOSED.includes(j.application_status) && !isStale(j);
+  return j.application_status === f;
+};
 
 const ArchiveScreen = ({ jobs, now, loading, onRestore, onDelete, onUpdateStatus, onRetry, onClearHistory, searching }) => {
   const [filter, setFilter] = useState('all');
   const [openKey, setOpenKey] = useState(null);
   const [confirm, confirmEl] = useConfirm();
 
-  const matches = (j, f) => (f === 'all' ? true : f === 'other' ? !CLOSED.includes(j.application_status) : j.application_status === f);
   const counts = Object.fromEntries(FILTERS.map((f) => [f.id, jobs.filter((j) => matches(j, f.id)).length]));
   const visible = jobs.filter((j) => matches(j, filter));
   const openJob = jobs.find((j) => jobKey(j) === openKey);
@@ -66,7 +75,7 @@ const ArchiveScreen = ({ jobs, now, loading, onRestore, onDelete, onUpdateStatus
   if (!loading && jobs.length === 0) {
     return searching
       ? <EmptyState icon={SearchX} title="אין בארכיון משרות שמתאימות לחיפוש" className="flex-1" />
-      : <EmptyState icon={Archive} title="הארכיון ריק" className="flex-1">משרות שסימנת "לא רלוונטי", או שנסגרו בדחייה או בלי מענה, יופיעו כאן. אפשר להחזיר כל אחת ללוח.</EmptyState>;
+      : <EmptyState icon={Archive} title="הארכיון ריק" className="flex-1">משרות שסימנת "לא רלוונטי", שנסגרו בדחייה או בלי מענה, או שירדו מהפיד אחרי 7 ימים בלי סימון, יופיעו כאן. אפשר להחזיר כל אחת ללוח.</EmptyState>;
   }
 
   return (
@@ -100,7 +109,7 @@ const ArchiveScreen = ({ jobs, now, loading, onRestore, onDelete, onUpdateStatus
                 <RowScore score={j.suitability_score} size="sm" />
                 <button type="button" onClick={() => setOpenKey(jobKey(j))} className="text-start min-w-0 flex flex-col rounded-sm">
                   <span className={`truncate ${titleIsUrl ? 'font-mono text-[13px] text-ink-2' : 'font-semibold'}`} dir="auto">{title}</span>
-                  <span className="truncate text-xs text-ink-3" dir="auto">{[sub, reason.kind === 'blocker' ? `⊘ ${reason.text}` : reason.text].filter(Boolean).join(' · ')}</span>
+                  <span className="truncate text-xs text-ink-3" dir="auto">{[sub, isStale(j) ? STALE_REASON : reason.kind === 'blocker' ? `⊘ ${reason.text}` : reason.text].filter(Boolean).join(' · ')}</span>
                 </button>
                 <span className="max-md:hidden"><StatusMenu job={j} onUpdateStatus={onUpdateStatus} /></span>
                 <span className="max-md:hidden num text-[13px] text-ink-3">{shortDate(j.analyzed_at || j.created_at, now)}</span>

@@ -5,6 +5,7 @@ import Button from '../ui/Button';
 import { FAILED_STATUS_LABELS, PIPELINE_STATUS_LABELS, isWorking, needsManualContent } from '../../constants/jobStatus';
 import { cleanTitle, cleanCompany, jobHost, scoreBand, SCORE_BANDS } from '../../utils/jobView';
 import { jobDisplayName } from '../../utils/queueView';
+import { feedExclusion } from '../../utils/feed';
 
 const runName = (job) => {
   const title = cleanTitle(job.job_title);
@@ -14,24 +15,27 @@ const runName = (job) => {
 };
 
 // שורה בניטור החי: נקודות הצינור, שם, ומצב. גובה קבוע; שינוי מצב מתחלף ברכות במקום.
+// משרה שכבר טופלה (הגשת / לא רלוונטית / ירדה מהפיד, T27) מוצגת מקוצרת עם תווית, לא כמשרה חדשה.
 export const RunRow = ({ job, onOpen }) => {
   const done = job.status === 'COMPLETED';
-  const band = done ? scoreBand(job.suitability_score) : null;
-  const label = done && band ? `ציון ${job.suitability_score}` : PIPELINE_STATUS_LABELS[job.status] || 'מעבד';
+  const handled = feedExclusion(job);
+  const band = done && !handled ? scoreBand(job.suitability_score) : null;
+  const label = handled ? handled.label : done && band ? `ציון ${job.suitability_score}` : PIPELINE_STATUS_LABELS[job.status] || 'מעבד';
   const content = (
     <>
       <ProcessingTrack status={job.status} />
-      <span className="flex-1 min-w-0 truncate font-medium" dir="auto">{runName(job)}</span>
+      <span className={`flex-1 min-w-0 truncate ${handled ? 'text-ink-3' : 'font-medium'}`} dir="auto">{runName(job)}</span>
       <span
-        key={job.status}
-        className={`state-fade text-xs whitespace-nowrap ${done ? 'font-semibold text-ink' : isWorking(job.status) ? 'font-semibold text-accent' : 'text-ink-2'}`}
+        key={handled ? handled.kind : job.status}
+        className={`state-fade text-xs whitespace-nowrap ${handled ? 'text-ink-3' : done ? 'font-semibold text-ink' : isWorking(job.status) ? 'font-semibold text-accent' : 'text-ink-2'}`}
+        data-feed={handled ? handled.kind : undefined}
       >
-        {done && band && <span className={`inline-block size-2 rounded-full me-1.5 ${SCORE_BANDS[band].fill}`} aria-hidden />}
+        {band && <span className={`inline-block size-2 rounded-full me-1.5 ${SCORE_BANDS[band].fill}`} aria-hidden />}
         {label}
       </span>
     </>
   );
-  const cls = 'w-full h-11 flex items-center gap-3 px-3.5 rounded-md text-start';
+  const cls = `w-full ${handled ? 'h-9' : 'h-11'} flex items-center gap-3 px-3.5 rounded-md text-start`;
   return done && onOpen ? (
     <button type="button" onClick={() => onOpen(job)} className={`${cls} hover:bg-hover`} data-testid="queue-item" data-status={job.status}>{content}</button>
   ) : (

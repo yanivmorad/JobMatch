@@ -3,6 +3,7 @@ import { AlertCircle, ArrowLeft, Ban, Check } from 'lucide-react';
 import { RowScore, VerdictBadge } from '../ui/Score';
 import { RunBar } from '../run/RunMini';
 import { runSummary } from '../../utils/queueView';
+import { feedRunCounts } from '../../utils/feed';
 import { PIPELINE_STAGES, STATUS_CONFIG } from '../../constants/statusConfig';
 import {
   SCORE_BANDS, isSameDay, runCounts, jobHeading, jobKey, reasonLine, relativeTime, scoreBand, sortForReview, verdictOf,
@@ -52,6 +53,8 @@ const OverviewScreen = ({ jobs, activeJobs, runJobs, failedCount, onNavigate, on
 
   const summary = runSummary(runJobs);
   const counts = runCounts(summary);
+  // מה שהושלם בריצה: חדשות (בפיד) מול כאלה שכבר טופלו, T27
+  const feedCounts = feedRunCounts(runJobs);
   const lastRunAt = runJobs.reduce((t, j) => {
     const v = new Date(j.created_at).getTime();
     return Number.isNaN(v) ? t : Math.max(t, v);
@@ -122,7 +125,8 @@ const OverviewScreen = ({ jobs, activeJobs, runJobs, failedCount, onNavigate, on
               <>
                 <RunBar summary={summary} height="h-2" />
                 <p className="flex flex-wrap gap-x-4 gap-y-1 text-[13px]">
-                  <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-go-fill" aria-hidden />{counts.done} הושלמו</span>
+                  <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-go-fill" aria-hidden />{feedCounts.fresh} חדשות</span>
+                  {feedCounts.handled > 0 && <span className="text-ink-3">{feedCounts.handled} כבר טופלו</span>}
                   {counts.failed > 0 && <span className="flex items-center gap-1.5 text-danger font-semibold"><span className="size-2 rounded-full bg-danger-fill" aria-hidden />{counts.failed} נכשלו</span>}
                   <span className="flex items-center gap-1.5 text-ink-2"><span className={`size-2 rounded-full box-border ${counts.processing ? 'bg-accent pulse-dot' : 'border-2 border-accent'}`} aria-hidden />{counts.processing} בעיבוד</span>
                 </p>

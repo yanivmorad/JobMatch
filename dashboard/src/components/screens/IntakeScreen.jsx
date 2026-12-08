@@ -9,6 +9,7 @@ import { useJobActions } from '../../hooks/useJobActions';
 import { taskService } from '../../services/taskService';
 import { isFailed } from '../../constants/jobStatus';
 import { runSummary } from '../../utils/queueView';
+import { feedRunCounts } from '../../utils/feed';
 import { jobKey, runCounts } from '../../utils/jobView';
 
 const EMPTY_PREVIEW = { text: '', jobs: [], ignored: [], titles: {} };
@@ -204,6 +205,7 @@ const IntakeScreen = ({ pendingJobs, runJobs, onJobAdded, onOpenJob }) => {
   const runList = runJobs.filter((j) => !isFailed(j.status));
   const summary = runSummary(runJobs);
   const counts = runCounts(summary);
+  const feedCounts = feedRunCounts(runJobs);
 
   const retry = async (url) => {
     setBusyUrl(url);
@@ -289,7 +291,7 @@ const IntakeScreen = ({ pendingJobs, runJobs, onJobAdded, onOpenJob }) => {
             {summary.total ? (
               <>
                 <strong className="text-ink font-semibold">{summary.total} קישורים בשעה האחרונה:</strong>{' '}
-                {counts.done} הושלמו
+                {counts.done} הושלמו{feedCounts.handled > 0 && ` (${feedCounts.handled} כבר טופלו)`}
                 {counts.failed > 0 && <> · <span className="text-danger font-semibold">{counts.failed} נכשלו</span></>}
                 {counts.processing > 0 && <> · {counts.processing} בעיבוד</>}
               </>
