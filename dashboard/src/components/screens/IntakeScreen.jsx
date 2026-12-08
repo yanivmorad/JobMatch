@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, Ban, Check, Loader2, Sparkles, X } from 'lucide-react';
+import { AlertCircle, Ban, Check, ChevronDown, Loader2, Sparkles, X } from 'lucide-react';
 import Button from '../ui/Button';
 import Dialog from '../ui/Dialog';
 import { useConfirm } from '../../hooks/useConfirm';
@@ -9,6 +9,7 @@ import { useJobActions } from '../../hooks/useJobActions';
 import { taskService } from '../../services/taskService';
 import { isFailed } from '../../constants/jobStatus';
 import { runSummary } from '../../utils/queueView';
+import { failedToggleLabel } from '../../utils/screenView';
 import { feedRunCounts } from '../../utils/feed';
 import { jobKey, runCounts } from '../../utils/jobView';
 import {
@@ -113,7 +114,7 @@ const RawImport = ({ rawInput, setRawInput, duplicateJobs, setDuplicateJobs, sub
           {previewError && <AlertCircle size={14} aria-hidden />}
           {heading}
         </h3>
-        {ignored.length > 0 && <span className="text-xs text-ink-3">{ignored.length} {ignored.length === 1 ? 'קישור יסונן' : 'קישורים יסוננו'}</span>}
+        {ignored.length > 0 && <span className="text-[13px] text-ink-2">{ignored.length} {ignored.length === 1 ? 'קישור יסונן' : 'קישורים יסוננו'}</span>}
       </div>
       {(links.length > 0 || ignored.length > 0) && (
         <ul className="flex flex-col gap-1.5 max-h-64 scroll-area">
@@ -134,7 +135,7 @@ const RawImport = ({ rawInput, setRawInput, duplicateJobs, setDuplicateJobs, sub
         </ul>
       )}
       {submitStatus === 'error' && (
-        <p role="alert" className="flex items-center gap-2 text-[13px] text-danger font-medium"><AlertCircle size={15} aria-hidden />השליחה נכשלה. בדוק שהשרת פועל ונסה שוב.</p>
+        <p role="alert" className="flex items-center gap-2 text-[13px] text-danger font-medium"><AlertCircle size={15} aria-hidden />השליחה נכשלה. בדוק את החיבור ונסה שוב.</p>
       )}
       {submitStatus === 'success' && (
         <p role="status" className="flex items-center gap-2 text-[13px] text-go font-medium"><Check size={15} strokeWidth={2.6} aria-hidden />נשלח. כל קישור מופיע ב"איפה כל קישור עומד" עם השלב שלו.</p>
@@ -178,7 +179,7 @@ const ManualText = ({ textTitle, setTextTitle, textUrl, setTextUrl, textInput, s
         dir="auto"
       />
     </label>
-    {submitStatus === 'error' && <p role="alert" className="text-[13px] text-danger font-medium">השליחה נכשלה. בדוק שהשרת פועל ונסה שוב.</p>}
+    {submitStatus === 'error' && <p role="alert" className="text-[13px] text-danger font-medium">השליחה נכשלה. בדוק את החיבור ונסה שוב.</p>}
     {submitStatus === 'success' && <p role="status" className="text-[13px] text-go font-medium">נשלח לניתוח.</p>}
     <div className={actionsCls}>
       <span className="flex-1 text-xs text-ink-3 num">{formatCount(textInput.length)} תווים</span>
@@ -240,6 +241,7 @@ const IntakeScreen = ({ pendingJobs, runJobs, onJobAdded, onOpenJob }) => {
   const [textUrl, setTextUrl] = useState('');
   const [jobToFix, setJobToFix] = useState(null);
   const [busyUrl, setBusyUrl] = useState(null);
+  const [failedOpen, setFailedOpen] = useState(false);
   const [confirm, confirmEl] = useConfirm();
 
   const {
@@ -330,7 +332,7 @@ const IntakeScreen = ({ pendingJobs, runJobs, onJobAdded, onOpenJob }) => {
         <div className="px-5 max-sm:px-4 pt-4 pb-3 flex flex-col gap-2.5 border-b border-line">
           <div className="flex items-center gap-2">
             <h2 id="run-h" className="text-[15px] font-bold flex-1">איפה כל קישור עומד</h2>
-            <span className="text-xs text-ink-3">{counts.processing ? 'מתעדכן כל 5 שניות' : 'מתעדכן אוטומטית'}</span>
+            <span className="text-[13px] text-ink-2">{counts.processing ? 'מתעדכן כל 5 שניות' : 'מתעדכן אוטומטית'}</span>
           </div>
           {summary.total > 0 && <RunBar summary={summary} height="h-2" />}
           <p aria-live="polite" className="text-[13px] text-ink-2" data-testid="run-summary">
@@ -348,18 +350,35 @@ const IntakeScreen = ({ pendingJobs, runJobs, onJobAdded, onOpenJob }) => {
           {duplicateJobs.map((dup) => (
             <DuplicateLinkItem key={dup.url} dup={dup} onRescan={handleRescan} onDismiss={handleDismissDuplicate} />
           ))}
-          {failedJobs.map((job) => (
-            <FailedRunItem
-              key={jobKey(job)}
-              job={job}
-              onOpen={onOpenJob}
-              busy={busyUrl === job.url}
-              onFix={setJobToFix}
-              onRetry={retry}
-              onRescan={handleRescan}
-              onDelete={remove}
-            />
-          ))}
+          {failedJobs.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setFailedOpen((o) => !o)}
+              aria-expanded={failedOpen}
+              aria-controls="failed-list"
+              className="w-full h-11 px-3.5 rounded-[10px] bg-danger-soft text-danger font-semibold text-[13px] flex items-center gap-2 text-start"
+            >
+              <AlertCircle size={15} aria-hidden />
+              <span className="flex-1">{failedToggleLabel(failedJobs.length, failedOpen)}</span>
+              <ChevronDown size={16} aria-hidden className={failedOpen ? 'rotate-180' : ''} />
+            </button>
+          )}
+          {failedOpen && (
+            <div id="failed-list" className="flex flex-col gap-1.5">
+              {failedJobs.map((job) => (
+                <FailedRunItem
+                  key={jobKey(job)}
+                  job={job}
+                  onOpen={onOpenJob}
+                  busy={busyUrl === job.url}
+                  onFix={setJobToFix}
+                  onRetry={retry}
+                  onRescan={handleRescan}
+                  onDelete={remove}
+                />
+              ))}
+            </div>
+          )}
           {runList.map((job) => <RunRow key={jobKey(job)} job={job} onOpen={onOpenJob} />)}
           {!runList.length && !failedJobs.length && !duplicateJobs.length && (
             <p className="px-3 py-8 text-center text-ink-3 text-[13px]">אין כרגע קישורים בעיבוד. משהו שתדביק כאן יופיע מיד, עם השלב שבו הוא נמצא.</p>
