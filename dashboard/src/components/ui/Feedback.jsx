@@ -4,15 +4,20 @@ import { AlertCircle, Check, Info, PauseCircle } from 'lucide-react';
 
 // ---------- Toast: אישור שקט לפעולות (במקום alert) ----------
 
+// toast(text, tone, action): action = { label, onAction } מוסיף כפתור (למשל "ביטול" אחרי "הגשתי", T31a).
+// הודעה עם פעולה נשארת 5 שניות, כדי שיהיה זמן ללחוץ באגודל; לחיצה מבצעת וסוגרת אותה.
+const UNDO_TOAST_MS = 5000;
+
 export const ToastProvider = ({ children }) => {
   const [toasts, setToasts] = useState([]);
   const seq = useRef(0);
-  const push = useCallback((text, tone = 'neutral') => {
+  const dismiss = useCallback((id) => setToasts((prev) => prev.filter((t) => t.id !== id)), []);
+  const push = useCallback((text, tone = 'neutral', action = null) => {
     seq.current += 1;
     const id = seq.current;
-    setToasts((prev) => [...prev.slice(-2), { id, text, tone }]);
-    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), tone === 'danger' ? 6000 : 3200);
-  }, []);
+    setToasts((prev) => [...prev.slice(-2), { id, text, tone, action }]);
+    setTimeout(() => dismiss(id), action ? UNDO_TOAST_MS : tone === 'danger' ? 6000 : 3200);
+  }, [dismiss]);
   return (
     <ToastContext.Provider value={push}>
       {children}
@@ -27,6 +32,15 @@ export const ToastProvider = ({ children }) => {
           >
             {t.tone === 'danger' ? <AlertCircle size={16} className="text-danger shrink-0" aria-hidden /> : <Check size={16} className="shrink-0" aria-hidden />}
             <span>{t.text}</span>
+            {t.action && (
+              <button
+                type="button"
+                onClick={() => { dismiss(t.id); t.action.onAction(); }}
+                className="-my-1 -me-2 ms-1 px-2.5 h-8 touch:min-h-11 rounded-sm font-semibold underline underline-offset-2 hover:opacity-80"
+              >
+                {t.action.label}
+              </button>
+            )}
           </div>
         ))}
       </div>

@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import {
   AlertCircle, Ban, Check, ChevronDown, Copy, ExternalLink, Loader2, MoreHorizontal, RefreshCw, RotateCcw,
-  Send, Sparkles, Trash2, TrendingUp,
+  Send, Sparkles, Trash2, TrendingUp, X,
 } from 'lucide-react';
 import Button from '../ui/Button';
 import { HeroScore, VerdictBadge } from '../ui/Score';
 import { Menu, MenuItem } from '../ui/Feedback';
+import { MetaLine } from '../ui/Meta';
 import { useToast } from '../../hooks/useToast';
 import { useConfirm } from '../../hooks/useConfirm';
 import { useJobDetails } from '../../hooks/useJobDetails';
@@ -15,31 +16,27 @@ import {
   FAILED_STATUS_LABELS, isFailed, isProcessing, needsManualContent,
 } from '../../constants/jobStatus';
 import {
-  blockersOf, gapsOf, isManualJob, jobHeading, jobHost, shortDate, verdictOf,
+  blockersOf, decisionPrimary, gapsOf, isManualJob, jobHeading, jobHost, relativeTime, verdictOf,
 } from '../../utils/jobView';
 import { mergeJobDetails } from '../../utils/jobDetails';
 
 // --- חלקים ---
 
+// מטא: חברה · "נוסף לפני 3 ימים" · האתר. כל פריט מבודד (MetaLine), בלי נקודה יתומה בתחילת שורה (T31a)
 const Header = ({ job }) => {
   const { title, sub, titleIsUrl } = jobHeading(job);
   const host = jobHost(job);
-  const meta = [sub, job.created_at ? `נוסף ${shortDate(job.created_at)}` : null].filter(Boolean);
+  const added = relativeTime(job.created_at);
+  const site = host && job.url?.startsWith('http') && (
+    <a href={job.url} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline inline-flex items-center gap-1 touch:min-h-11 align-middle" dir="ltr">
+      {host}<ExternalLink size={12} aria-hidden />
+    </a>
+  );
   return (
     <div className="flex flex-col gap-1.5">
-      <p className="text-[13px] text-ink-2 flex flex-wrap items-center gap-x-1.5">
-        {meta.map((m, i) => (
-          <React.Fragment key={m}>{i > 0 && <span aria-hidden>·</span>}<span dir="auto">{m}</span></React.Fragment>
-        ))}
-        {host && job.url?.startsWith('http') && (
-          <>
-            <span aria-hidden>·</span>
-            <a href={job.url} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline inline-flex items-center gap-1 touch:min-h-11" dir="ltr">
-              {host}<ExternalLink size={12} aria-hidden />
-            </a>
-          </>
-        )}
-      </p>
+      <div className="text-[13px] text-ink-2">
+        <MetaLine wrap items={[sub, added && `נוסף ${added}`, site]} />
+      </div>
       <h2 className={`font-bold leading-tight tracking-[-0.015em] ${titleIsUrl ? 'font-mono text-lg font-normal break-all' : 'text-[26px] max-sm:text-[22px]'}`} dir="auto">
         {title}
       </h2>
@@ -282,7 +279,8 @@ const FailedState = ({ job, onAction, onRetry, descLoading = false, descError = 
 
 // --- הפרט כולו ---
 // context: review (החלטה) / applied (מעקב) / archive (החזרה)
-const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus, onRetry, onDecided, layout = 'pane' }) => {
+// onUndo(job): ביטול "הגשתי" / "לא רלוונטי" מתוך ההודעה (T31a). בלעדיו ההודעה בלי "ביטול"
+const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus, onRetry, onDecided, onUndo, layout = 'pane' }) => {
   const toast = useToast();
   const [confirm, confirmEl] = useConfirm();
   const [busy, setBusy] = useState(null);
@@ -302,7 +300,9 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
     const ok = await onUpdateStatus(job.url, status);
     setBusy(null);
     if (ok) {
-      toast(status === 'applied' ? 'סומן כהוגש · עבר להגשות' : 'סומן כלא רלוונטי · עבר לארכיון');
+      // לחיצה לא מכוונת באגודל: 5 שניות לבטל (חזרה ל-pending דרך action 'none', בלי שינוי בשרת)
+      const undo = onUndo ? { label: 'ביטול', onAction: () => onUndo(job) } : null;
+      toast(status === 'applied' ? 'סומן כהוגש · עבר להגשות' : 'סומן כלא רלוונטי · עבר לארכיון', 'neutral', undo);
       onDecided?.(job);
     }
   };
@@ -335,6 +335,16 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
   };
 
   const verdict = verdictOf(job);
+  const deciding = completed && pending;
+  const primary = decisionPrimary(job);
+  // הבולט: "הגשתי" ירוק מלא / "לא רלוונטי" כהה מלא. בלי בולט (התאמה חלקית בלי המלצה): "הגשתי" ירוק רך
+  const decisionVariant = (status) => {
+    if (primary === status) return status === 'applied' ? 'goSolid' : 'primary';
+    return status === 'applied' && primary === null ? 'go' : 'secondary';
+  };
+  const decisionCls = 'max-sm:flex-1 justify-center sm:min-w-32';
+  // משני בנייד: אייקון מעל תווית קצרה, ברוחב קבוע, כדי שלשני כפתורי ההחלטה יישאר רוב הפס
+  const stackedCls = 'max-sm:flex-col max-sm:gap-0.5 max-sm:w-14 max-sm:px-0 max-sm:text-xs';
 
   return (
     <div className={`flex flex-col min-h-0 ${layout === 'pane' ? 'h-full' : ''}`}>
@@ -372,20 +382,18 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
         )}
       </div>
 
+      {/* פס הפעולות (T31a): "הגשתי" / "לא רלוונטי" הם הפעולה היומית - ראשונים, ובנייד ברוחב שווה.
+          הבולט ביניהם לפי ההמלצה (decisionPrimary); המקום שלהם קבוע, כך שהאגודל לא מחפש.
+          "לפתיחת המשרה באתר" ו"עוד" משניים: בנייד אייקון עם תווית קטנה מתחתיו. */}
       <footer className={`shrink-0 border-t border-line bg-surface flex flex-wrap items-center gap-2 ${layout === 'pane' ? 'px-9 max-xl:px-7 py-3.5' : 'px-5 max-sm:px-4 py-3 pb-[max(12px,var(--safe-bottom))] sticky bottom-0'}`}>
-        {external && (
-          <Button variant="accent" href={job.url} className="max-sm:px-3">
-            <span className="max-sm:hidden">לפתיחת המשרה באתר</span><span className="sm:hidden">לאתר המשרה</span>
-            <ExternalLink size={15} aria-hidden />
-          </Button>
-        )}
-        {completed && pending && (
+        {deciding && (
           <>
-            <Button variant="go" onClick={() => decide('applied')} disabled={Boolean(busy)} className="max-sm:px-3">
+            <Button variant={decisionVariant('applied')} onClick={() => decide('applied')} disabled={Boolean(busy)} className={decisionCls}>
               {busy === 'applied' ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <Send size={16} aria-hidden />}
               הגשתי
             </Button>
-            <Button variant="secondary" onClick={() => decide('not_relevant')} disabled={Boolean(busy)} className="max-sm:px-3">
+            <Button variant={decisionVariant('not_relevant')} onClick={() => decide('not_relevant')} disabled={Boolean(busy)} className={decisionCls}>
+              {busy === 'not_relevant' ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <X size={16} aria-hidden />}
               לא רלוונטי
             </Button>
           </>
@@ -396,6 +404,13 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
           </Button>
         )}
         <span className="flex-1 max-sm:hidden" />
+        {external && (
+          <Button variant="secondary" href={job.url} aria-label="לפתיחת המשרה באתר" className={deciding ? stackedCls : 'max-sm:px-3'}>
+            <ExternalLink size={deciding ? 16 : 15} aria-hidden />
+            <span className="max-sm:hidden">לפתיחת המשרה באתר</span>
+            <span className="sm:hidden" aria-hidden>{deciding ? 'לאתר' : 'לאתר המשרה'}</span>
+          </Button>
+        )}
         {completed && !manual && (
           <Button
             className="max-sm:hidden"
@@ -413,8 +428,8 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
           label="עוד פעולות"
           align="end"
           placement="up"
-          triggerClassName="h-10 w-10 touch:h-11 touch:w-11 max-sm:ms-auto inline-flex items-center justify-center rounded-md border border-line-strong bg-surface text-ink-2 hover:bg-hover"
-          trigger={<MoreHorizontal size={18} aria-hidden />}
+          triggerClassName={`h-10 touch:h-11 inline-flex items-center justify-center gap-1.5 px-3 rounded-md border border-line-strong bg-surface text-sm font-medium text-ink-2 hover:bg-hover ${deciding ? stackedCls : 'max-sm:ms-auto'}`}
+          trigger={<><MoreHorizontal size={18} aria-hidden /><span aria-hidden>עוד</span></>}
         >
           {(close) => (
             <>

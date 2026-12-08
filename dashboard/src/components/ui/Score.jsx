@@ -1,6 +1,23 @@
 import React from 'react';
-import { Check, X } from 'lucide-react';
-import { SCORE_BANDS, scoreBand, verdictOf } from '../../utils/jobView';
+import { Check, Eye, X } from 'lucide-react';
+import { SCORE_BANDS, scoreBand, verdictChip, verdictOf } from '../../utils/jobView';
+
+// הצ'יפ בשורת רשימה (T31a): להגיש (✓ ירוק) / לבדוק (צהוב) / לא להגיש (✕ ניטרלי). תמיד מוצג, כך
+// שההחלטה נקראת במבט אחד גם בסקירה, בסינון ובקליטה - לא רק בכותרת הקבוצה של "לבדיקה"
+const CHIP = {
+  yes: { cls: 'bg-go-soft text-go', icon: Check },
+  check: { cls: 'bg-warn-soft text-warn', icon: Eye },
+  no: { cls: 'bg-sunken text-ink-2', icon: X },
+};
+export const VerdictChip = ({ job }) => {
+  const { kind, label } = verdictChip(job);
+  const { cls, icon: Icon } = CHIP[kind];
+  return (
+    <span className={`shrink-0 inline-flex items-center gap-1 h-[22px] px-2 rounded-full text-xs font-semibold whitespace-nowrap ${cls}`}>
+      <Icon size={12} strokeWidth={3} aria-hidden />{label}
+    </span>
+  );
+};
 
 // מד ציון: המספר בדיו, המד בצבע הרצועה (מילוי + מסילה מאותה רצועה)
 const Meter = ({ value, band, className = '' }) => {
@@ -42,10 +59,11 @@ export const HeroScore = ({ score }) => {
   return (
     <div className="flex flex-col gap-2">
       <span className="text-xs font-semibold text-ink-2">ציון התאמה</span>
-      <div className="flex items-baseline gap-1.5">
+      {/* LTR מבודד: בלי זה ה-RTL הופך את הסדר ל-"100/ 88" */}
+      <bdi dir="ltr" className="self-start flex items-baseline gap-1.5">
         <span className="num text-[48px] max-sm:text-[40px] font-semibold leading-none tracking-[-0.03em]">{band ? score : '—'}</span>
         <span className="text-ink-3">/100</span>
-      </div>
+      </bdi>
       <Meter value={score} band={band} className="h-1.5 w-full" />
       {band && <span className={`text-xs font-semibold ${SCORE_BANDS[band].text}`}>{SCORE_BANDS[band].label}</span>}
     </div>

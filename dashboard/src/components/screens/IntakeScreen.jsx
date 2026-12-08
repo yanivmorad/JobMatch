@@ -98,7 +98,8 @@ const RawImport = ({ rawInput, setRawInput, duplicateJobs, setDuplicateJobs, sub
         dir="auto"
       />
       <p id="raw-input-stats" className={`-mt-1 text-xs num flex flex-wrap gap-x-2 ${limit.over ? 'text-danger font-semibold' : limit.near ? 'text-warn' : 'text-ink-3'}`}>
-        <span>{formatCount(rawInput.length)} / {formatCount(MAX_RAW_TEXT_CHARS)} תווים</span>
+        {/* T31a: הספירה LTR מבודדת (קודם הוצג "200,000 / 140"), והמגבלה רק מעל 80% ממנה */}
+        <span><bdi dir="ltr">{formatCount(rawInput.length)}{limit.showMax && ` / ${formatCount(MAX_RAW_TEXT_CHARS)}`}</bdi> תווים</span>
         <span aria-hidden>·</span>
         <span>{linkCount} {linkCount === 1 ? 'קישור' : 'קישורים'} בטקסט</span>
       </p>

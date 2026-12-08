@@ -1,12 +1,12 @@
 import React from 'react';
-import { AlertCircle, ArrowLeft, Ban, Check } from 'lucide-react';
-import { RowScore, VerdictBadge } from '../ui/Score';
+import { AlertCircle, ArrowLeft, Check } from 'lucide-react';
+import JobRow from '../job/JobRow';
 import { RunBar } from '../run/RunMini';
 import { runSummary } from '../../utils/queueView';
 import { feedRunCounts } from '../../utils/feed';
 import { PIPELINE_STAGES, STATUS_CONFIG } from '../../constants/statusConfig';
 import {
-  SCORE_BANDS, isSameDay, runCounts, jobHeading, jobKey, reasonLine, relativeTime, scoreBand, sortForReview, verdictOf,
+  SCORE_BANDS, isSameDay, runCounts, jobKey, relativeTime, scoreBand, sortForReview, verdictOf,
 } from '../../utils/jobView';
 
 const Panel = ({ title, action, children, className = '' }) => (
@@ -93,25 +93,12 @@ const OverviewScreen = ({ jobs, activeJobs, runJobs, failedCount, onNavigate, on
           {!loading && sorted.length === 0 && (
             <li className="px-5 py-8 text-center text-ink-2">אין משרות שמחכות להחלטה. משרות חדשות יופיעו כאן אחרי הניתוח.</li>
           )}
-          {!loading && sorted.slice(0, 6).map((j) => {
-            const { title, sub } = jobHeading(j);
-            const reason = reasonLine(j);
-            return (
-              <li key={jobKey(j)} className="border-t border-line first:border-t-0 sm:first:border-t">
-                <button type="button" onClick={() => onOpenJob(j)} className="w-full text-start flex gap-3.5 items-center px-5 max-sm:px-4 py-2.5 hover:bg-hover">
-                  <RowScore score={j.suitability_score} size="sm" />
-                  <span className="flex-1 min-w-0 flex flex-col">
-                    <span className="truncate font-semibold" dir="auto">{title}{sub && <span className="font-normal text-ink-2"> · {sub}</span>}</span>
-                    <span className="truncate text-xs text-ink-3">
-                      {reason.kind === 'blocker' && <Ban size={12} className="inline-block align-[-2px] me-1 text-danger" aria-label="חוסם:" />}
-                      <span dir="auto">{reason.text}</span>
-                    </span>
-                  </span>
-                  <span className={verdictOf(j) === 'yes' ? '' : 'max-sm:hidden'}><VerdictBadge job={j} /></span>
-                </button>
-              </li>
-            );
-          })}
+          {/* אותה שורה כמו ב"לבדיקה" (T31a): צ'יפ המלצה, חוסם ראשון בשתי שורות, זמן יחסי */}
+          {!loading && sorted.slice(0, 6).map((j) => (
+            <li key={jobKey(j)} className="border-t border-line first:border-t-0 sm:first:border-t">
+              <JobRow job={j} now={now} onSelect={onOpenJob} />
+            </li>
+          ))}
         </ul>
       </Panel>
 

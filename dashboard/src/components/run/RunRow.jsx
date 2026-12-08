@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertCircle, Edit3, ExternalLink, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import ProcessingTrack from '../ui/ProcessingTrack';
+import { RowReason } from '../job/JobRow';
 import Button from '../ui/Button';
 import { FAILED_STATUS_LABELS, PIPELINE_STATUS_LABELS, isWorking, needsManualContent } from '../../constants/jobStatus';
 import { cleanTitle, cleanCompany, jobHost, scoreBand, SCORE_BANDS } from '../../utils/jobView';
@@ -17,15 +18,17 @@ const runName = (job) => {
 // שורה בניטור החי: נקודות הצינור, שם, ומצב. גובה קבוע; שינוי מצב מתחלף ברכות במקום.
 // משרה שכבר טופלה (הגשת / לא רלוונטית / ירדה מהפיד, T27) מוצגת מקוצרת עם תווית, לא כמשרה חדשה.
 // לחיצה פותחת את דף המשרה בכל מצב, גם בעיבוד (T28).
+// משרה חדשה שהניתוח שלה הסתיים: שורה שנייה עם צ'יפ ההמלצה והחוסם הראשון (T31a), כמו ברשימת הבדיקה.
 export const RunRow = ({ job, onOpen }) => {
   const done = job.status === 'COMPLETED';
   const handled = feedExclusion(job);
   const band = done && !handled ? scoreBand(job.suitability_score) : null;
   const label = handled ? handled.label : done && band ? `ציון ${job.suitability_score}` : PIPELINE_STATUS_LABELS[job.status] || 'מעבד';
+  const analyzed = Boolean(band);
   const content = (
     <>
       <ProcessingTrack status={job.status} />
-      <span className={`flex-1 min-w-0 truncate ${handled ? 'text-ink-3' : 'font-medium'}`} dir="auto">{runName(job)}</span>
+      <span className={`min-w-0 truncate ${handled ? 'text-ink-3' : 'font-medium'}`} dir="auto">{runName(job)}</span>
       <span
         key={handled ? handled.kind : job.status}
         className={`state-fade text-xs whitespace-nowrap ${handled ? 'text-ink-3' : done ? 'font-semibold text-ink' : isWorking(job.status) ? 'font-semibold text-accent' : 'text-ink-2'}`}
@@ -34,9 +37,12 @@ export const RunRow = ({ job, onOpen }) => {
         {band && <span className={`inline-block size-2 rounded-full me-1.5 ${SCORE_BANDS[band].fill}`} aria-hidden />}
         {label}
       </span>
+      {/* שורה שנייה מתחת לשם ולציון, ברוחב שלהם יחד */}
+      {analyzed && <RowReason job={job} className="state-fade col-start-2 col-span-2" />}
     </>
   );
-  const cls = `w-full ${handled ? 'h-9 touch:h-11' : 'h-11'} flex items-center gap-3 px-3.5 rounded-md text-start`;
+  // גריד: נקודות | שם | מצב, והשורה השנייה (אחרי ניתוח) מתחת לשם ולמצב
+  const cls = `w-full ${handled ? 'h-9 touch:h-11' : analyzed ? 'min-h-11 py-2.5' : 'h-11'} grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 px-3.5 rounded-md text-start`;
   return onOpen ? (
     <button type="button" onClick={() => onOpen(job)} className={`${cls} hover:bg-hover`} data-testid="queue-item" data-status={job.status}>{content}</button>
   ) : (

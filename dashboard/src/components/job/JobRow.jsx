@@ -1,42 +1,53 @@
 import React from 'react';
 import { Ban } from 'lucide-react';
-import { RowScore, VerdictBadge } from '../ui/Score';
-import { jobHeading, reasonLine, shortDate, verdictOf } from '../../utils/jobView';
+import { RowScore, VerdictChip } from '../ui/Score';
+import { MetaLine } from '../ui/Meta';
+import { jobHeading, reasonLine, relativeTime } from '../../utils/jobView';
 
-// שורת משרה שנותחה: ציון | כותרת, חברה · תאריך | שורת סיבה (החוסם הראשון)
-// גובה קבוע, כך שרענון אוטומטי לא מזיז את הרשימה
-const JobRow = React.forwardRef(function JobRow({ job, selected, onSelect, showVerdict = true, now, ...rest }, ref) {
-  const { title, sub, titleIsUrl } = jobHeading(job);
+// ההחלטה במבט אחד (T31a): צ'יפ המלצה + החוסם הראשון, עד שתי שורות (לא נחתך באמצע המשפט).
+// משמש את שורות הרשימה (לבדיקה, הבאות בתור) ואת שורת הריצה שהסתיימה בקליטה.
+export const RowReason = ({ job, className = '' }) => {
   const reason = reasonLine(job);
-  const date = shortDate(job.analyzed_at || job.created_at, now);
+  const blocker = reason.kind === 'blocker';
+  return (
+    <span className={`flex items-start gap-1.5 ${className}`}>
+      <VerdictChip job={job} />
+      <span className={`flex-1 min-w-0 line-clamp-2 text-[13px] leading-[1.35] pt-0.5 ${blocker ? 'text-ink' : 'text-ink-2'}`}>
+        {blocker && <Ban size={12} className="inline-block align-[-1px] me-1 text-danger" aria-label="חוסם:" />}
+        <bdi>{reason.text}</bdi>
+        {/* רווח שלא נשבר: ה-"·" לא נפתח שורה לבד */}
+        {reason.more > 0 && <span className="text-ink-3">{' '}· עוד {reason.more}</span>}
+      </span>
+    </span>
+  );
+};
+
+// שורת משרה שנותחה: ציון | כותרת / חברה · זמן יחסי / צ'יפ + החוסם הראשון.
+// הגובה נקבע לפי התוכן (שורה או שתיים לחוסם), והתוכן יציב ברענון אוטומטי, כך שהרשימה לא קופצת.
+const JobRow = React.forwardRef(function JobRow({ job, selected, onSelect, now, ...rest }, ref) {
+  const { title, sub, titleIsUrl } = jobHeading(job);
+  const when = relativeTime(job.analyzed_at || job.created_at, now);
   return (
     <button
       ref={ref}
       type="button"
       onClick={() => onSelect(job)}
       aria-current={selected ? 'true' : undefined}
-      className={`w-full h-[78px] flex gap-3.5 items-start text-start ps-5 pe-5 max-sm:px-4 py-3 border-s-[3px] transition-colors ${selected ? 'bg-surface border-accent' : 'border-transparent hover:bg-hover'} focus-visible:-outline-offset-2`}
+      className={`w-full min-h-[78px] flex gap-3.5 items-start text-start ps-5 pe-5 max-sm:px-4 py-3 border-s-[3px] transition-colors ${selected ? 'bg-surface border-accent' : 'border-transparent hover:bg-hover'} focus-visible:-outline-offset-2`}
       {...rest}
     >
       <RowScore score={job.suitability_score} />
-      <span className="flex-1 min-w-0 flex flex-col gap-px">
+      <span className="flex-1 min-w-0 flex flex-col gap-1">
         <span className={`truncate font-semibold ${titleIsUrl ? 'font-mono font-normal text-[13px] text-ink-2' : ''}`} dir="auto">{title}</span>
-        <span className="truncate text-[13px] text-ink-2">
-          <span dir="auto">{sub || 'חברה לא ידועה'}</span>{date && <> · <span className="num">{date}</span></>}
-        </span>
-        <span className="truncate text-xs text-ink-3">
-          {reason.kind === 'blocker' && <Ban size={12} className="inline-block align-[-2px] me-1 text-danger" aria-label="חוסם:" />}
-          <span dir="auto">{reason.text}</span>
-          {reason.more > 0 && <span className="text-ink-3"> · עוד {reason.more}</span>}
-        </span>
+        <MetaLine className="-mt-0.5 truncate text-[13px] text-ink-2" items={[sub || 'חברה לא ידועה', when]} />
+        <RowReason job={job} />
       </span>
-      {showVerdict && verdictOf(job) === 'yes' && <span className="pt-0.5"><VerdictBadge job={job} /></span>}
     </button>
   );
 });
 
 export const JobRowSkeleton = () => (
-  <div className="h-[78px] flex gap-3.5 px-5 py-3.5 border-s-[3px] border-transparent" aria-hidden>
+  <div className="h-[96px] flex gap-3.5 px-5 py-3.5 border-s-[3px] border-transparent" aria-hidden>
     <span className="skeleton w-10 h-7" />
     <span className="flex-1 flex flex-col gap-2 pt-0.5">
       <span className="skeleton h-3 w-[64%]" />

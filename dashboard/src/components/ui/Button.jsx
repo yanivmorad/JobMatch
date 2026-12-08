@@ -4,6 +4,8 @@ const VARIANTS = {
   primary: 'bg-ink text-ink-inverse hover:opacity-90 font-semibold',
   accent: 'bg-accent text-ink-inverse hover:opacity-90 font-semibold',
   go: 'bg-go-soft text-go hover:brightness-95 font-semibold',
+  // "הגשתי" כשהמשרה מומלצת (T31a). --go ולא --go-fill: לבן על --go-fill לא עובר 4.5:1
+  goSolid: 'bg-go text-ink-inverse hover:opacity-90 font-semibold',
   secondary: 'bg-surface text-ink border border-line-strong hover:bg-hover font-medium',
   danger: 'bg-surface text-danger border border-line-strong hover:bg-danger-soft font-semibold',
   dangerSolid: 'bg-danger-fill text-white hover:opacity-90 font-semibold',
