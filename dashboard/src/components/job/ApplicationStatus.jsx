@@ -87,3 +87,28 @@ const ApplicationStepper = ({ job, onUpdateStatus, size = 'md' }) => {
 };
 
 export default ApplicationStepper;
+
+// שינוי סטטוס ההגשה מהארכיון (כמו ה-select הקודם), עם הסבר מה יקרה
+export const StatusMenu = ({ job, onUpdateStatus }) => {
+  const current = job.application_status || 'pending';
+  return (
+    <Menu
+      label={`סטטוס: ${STATUS_CONFIG[current]?.label || current}. שינוי`}
+      triggerClassName={`h-8 px-2.5 inline-flex items-center gap-1 rounded-md text-[13px] hover:bg-hover ${current === 'rejected' ? 'text-danger font-semibold' : 'text-ink-2'}`}
+      trigger={<>{STATUS_CONFIG[current]?.label || current}<ChevronDown size={13} aria-hidden /></>}
+    >
+      {(close) => Object.entries(STATUS_CONFIG).map(([k, cfg]) => (
+        <MenuItem
+          key={k}
+          close={close}
+          current={k === current}
+          tone={k === 'rejected' ? 'danger' : undefined}
+          hint={AUTO_ARCHIVE_STATUSES.includes(k) ? 'נשאר בארכיון' : 'יוצא מהארכיון'}
+          onSelect={() => k !== current && onUpdateStatus(job.url, k)}
+        >
+          {cfg.label}
+        </MenuItem>
+      ))}
+    </Menu>
+  );
+};

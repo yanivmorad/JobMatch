@@ -1,12 +1,11 @@
 import React, { useRef, useState } from 'react';
 import { Check, Inbox, Plus, SearchX, X } from 'lucide-react';
 import JobRow, { JobRowSkeleton } from '../job/JobRow';
-import JobDetail from '../job/JobDetail';
-import Dialog from '../ui/Dialog';
+import JobPage from '../job/JobPage';
 import Button from '../ui/Button';
 import { EmptyState } from '../ui/Feedback';
 import { useIsDesktop } from '../../hooks/useMediaQuery';
-import { jobHeading, jobKey, sortForReview, verdictOf } from '../../utils/jobView';
+import { jobKey, sortForReview, verdictOf } from '../../utils/jobView';
 
 const GROUPS = [
   { id: 'yes', label: 'מומלץ להגיש', icon: Check, cls: 'text-go', match: (v) => v === 'yes' || v === 'other' },
@@ -25,31 +24,26 @@ const FilterPill = ({ active, onClick, children }) => (
   </button>
 );
 
-// לבדיקה: רשימה ממוינת (מומלצות, ואז ציון) + פרט. בדסקטופ זה לצד זה, בנייד הפרט נפתח כגיליון.
-const ReviewScreen = ({ jobs, loading, now, selection, onSelect, onAction, onDelete, onUpdateStatus, onRetry, onNavigate, searching }) => {
+// לבדיקה: רשימה ממוינת (מומלצות, ואז ציון) + פרט. המשרה הפתוחה היא של הדשבורד (openId / onOpenJob, T28):
+// בדסקטופ היא מוצגת כאן בפאנל לצד הרשימה (ובלי משרה פתוחה - הראשונה), בנייד נפתח דף המשרה המשותף.
+const ReviewScreen = ({ jobs, loading, now, openId, onOpenJob, onCloseJob, onAction, onDelete, onUpdateStatus, onRetry, onNavigate, searching }) => {
   const isDesktop = useIsDesktop();
   const [filter, setFilter] = useState('all');
-  const [sheetOpen, setSheetOpen] = useState(false);
   const rowRefs = useRef(new Map());
 
   const sorted = sortForReview(jobs);
   const recommended = sorted.filter((j) => verdictOf(j) === 'yes');
   const visible = filter === 'yes' ? recommended : sorted;
 
-  const selectedJob = visible.find((j) => jobKey(j) === selection) || (isDesktop ? visible[0] : null);
+  const selectedJob = isDesktop ? (sorted.find((j) => j.id === openId) || visible[0] || null) : null;
   const selectedKey = selectedJob ? jobKey(selectedJob) : null;
-
-  const select = (job) => {
-    onSelect(jobKey(job));
-    if (!isDesktop) setSheetOpen(true);
-  };
 
   const onListKey = (e) => {
     if (!['ArrowDown', 'ArrowUp'].includes(e.key) || !visible.length) return;
     e.preventDefault();
     const i = visible.findIndex((j) => jobKey(j) === selectedKey);
     const next = visible[e.key === 'ArrowDown' ? Math.min(visible.length - 1, i + 1) : Math.max(0, i - 1)];
-    onSelect(jobKey(next));
+    onOpenJob(next);
     rowRefs.current.get(jobKey(next))?.focus();
   };
 
@@ -57,26 +51,9 @@ const ReviewScreen = ({ jobs, loading, now, selection, onSelect, onAction, onDel
   const onDecided = (job) => {
     const i = visible.findIndex((j) => jobKey(j) === jobKey(job));
     const next = visible[i + 1] || visible[i - 1];
-    if (next && jobKey(next) !== jobKey(job)) onSelect(jobKey(next));
-    else {
-      onSelect(null);
-      setSheetOpen(false);
-    }
+    if (next && jobKey(next) !== jobKey(job)) onOpenJob(next);
+    else onCloseJob();
   };
-
-  const detail = selectedJob && (
-    <JobDetail
-      key={selectedKey}
-      job={selectedJob}
-      context="review"
-      layout={isDesktop ? 'pane' : 'sheet'}
-      onAction={onAction}
-      onDelete={onDelete}
-      onUpdateStatus={onUpdateStatus}
-      onRetry={onRetry}
-      onDecided={onDecided}
-    />
-  );
 
   if (!loading && jobs.length === 0) {
     return searching ? (
@@ -126,7 +103,7 @@ const ReviewScreen = ({ jobs, loading, now, selection, onSelect, onAction, onDel
                     job={j}
                     now={now}
                     selected={isDesktop && jobKey(j) === selectedKey}
-                    onSelect={select}
+                    onSelect={onOpenJob}
                     showVerdict={g.id !== 'yes'}
                   />
                 ))}
@@ -136,24 +113,24 @@ const ReviewScreen = ({ jobs, loading, now, selection, onSelect, onAction, onDel
         </div>
       </section>
 
-      {isDesktop ? (
+      {isDesktop && (
         <article aria-label="פרטי המשרה" className="flex-1 min-w-0 bg-surface flex flex-col min-h-0">
           {loading ? (
             <div className="p-9 flex flex-col gap-4" aria-hidden>
               <span className="skeleton h-3 w-48" /><span className="skeleton h-7 w-96" /><span className="skeleton h-36 w-full rounded-lg" />
             </div>
-          ) : detail}
+          ) : (
+            <JobPage
+              layout="pane"
+              job={selectedJob}
+              onAction={onAction}
+              onDelete={onDelete}
+              onUpdateStatus={onUpdateStatus}
+              onRetry={onRetry}
+              onDecided={onDecided}
+            />
+          )}
         </article>
-      ) : (
-        <Dialog
-          open={sheetOpen && Boolean(selectedJob)}
-          onClose={() => setSheetOpen(false)}
-          title={selectedJob ? jobHeading(selectedJob).title : ''}
-          hideTitle
-          variant="sheet"
-        >
-          {detail}
-        </Dialog>
       )}
     </div>
   );

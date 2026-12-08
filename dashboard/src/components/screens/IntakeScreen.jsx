@@ -306,6 +306,7 @@ const IntakeScreen = ({ pendingJobs, runJobs, onJobAdded, onOpenJob }) => {
             <FailedRunItem
               key={jobKey(job)}
               job={job}
+              onOpen={onOpenJob}
               busy={busyUrl === job.url}
               onFix={setJobToFix}
               onRetry={retry}

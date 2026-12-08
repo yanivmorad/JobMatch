@@ -16,6 +16,7 @@ const runName = (job) => {
 
 // שורה בניטור החי: נקודות הצינור, שם, ומצב. גובה קבוע; שינוי מצב מתחלף ברכות במקום.
 // משרה שכבר טופלה (הגשת / לא רלוונטית / ירדה מהפיד, T27) מוצגת מקוצרת עם תווית, לא כמשרה חדשה.
+// לחיצה פותחת את דף המשרה בכל מצב, גם בעיבוד (T28).
 export const RunRow = ({ job, onOpen }) => {
   const done = job.status === 'COMPLETED';
   const handled = feedExclusion(job);
@@ -36,7 +37,7 @@ export const RunRow = ({ job, onOpen }) => {
     </>
   );
   const cls = `w-full ${handled ? 'h-9' : 'h-11'} flex items-center gap-3 px-3.5 rounded-md text-start`;
-  return done && onOpen ? (
+  return onOpen ? (
     <button type="button" onClick={() => onOpen(job)} className={`${cls} hover:bg-hover`} data-testid="queue-item" data-status={job.status}>{content}</button>
   ) : (
     <div className={cls} data-testid="queue-item" data-status={job.status}>{content}</div>
@@ -44,14 +45,18 @@ export const RunRow = ({ job, onOpen }) => {
 };
 
 // משרה שנכשלה: מוצמדת לראש הניטור, עם הסבר ופעולות גלויות תמיד
-export const FailedRunItem = ({ job, onFix, onRetry, onRescan, onDelete, busy }) => {
+export const FailedRunItem = ({ job, onOpen, onFix, onRetry, onRescan, onDelete, busy }) => {
   const duplicate = job.status === 'DUPLICATE';
   const manual = needsManualContent(job.status);
   return (
     <div className={`rounded-[10px] px-3.5 py-3 flex flex-col gap-2.5 ${duplicate ? 'bg-warn-soft' : 'bg-danger-soft'}`} data-testid="queue-item" data-status={job.status}>
       <div className="flex items-center gap-3">
         <ProcessingTrack status={job.status} />
-        <span className="flex-1 min-w-0 truncate font-semibold" dir="auto">{runName(job)}</span>
+        {onOpen ? (
+          <button type="button" onClick={() => onOpen(job)} className="flex-1 min-w-0 truncate font-semibold text-start hover:underline" dir="auto">{runName(job)}</button>
+        ) : (
+          <span className="flex-1 min-w-0 truncate font-semibold" dir="auto">{runName(job)}</span>
+        )}
         <span className={`text-xs font-semibold whitespace-nowrap ${duplicate ? 'text-warn' : 'text-danger'}`}>{PIPELINE_STATUS_LABELS[job.status]}</span>
       </div>
       <p className="text-[13px] text-ink leading-relaxed break-words">
