@@ -34,9 +34,9 @@ const Header = ({ job }) => {
   );
   return (
     <div className="flex flex-col gap-1.5">
-      <p className="text-[13px] text-ink-2">
-        <MetaLine items={[sub, added && `נוסף ${added}`, site]} />
-      </p>
+      <div className="text-[13px] text-ink-2">
+        <MetaLine wrap items={[sub, added && `נוסף ${added}`, site]} />
+      </div>
       <h2 className={`font-bold leading-tight tracking-[-0.015em] ${titleIsUrl ? 'font-mono text-lg font-normal break-all' : 'text-[26px] max-sm:text-[22px]'}`} dir="auto">
         {title}
       </h2>

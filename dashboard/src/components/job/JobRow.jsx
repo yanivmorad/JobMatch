@@ -15,7 +15,8 @@ export const RowReason = ({ job, className = '' }) => {
       <span className={`flex-1 min-w-0 line-clamp-2 text-[13px] leading-[1.35] pt-0.5 ${blocker ? 'text-ink' : 'text-ink-2'}`}>
         {blocker && <Ban size={12} className="inline-block align-[-1px] me-1 text-danger" aria-label="חוסם:" />}
         <bdi>{reason.text}</bdi>
-        {reason.more > 0 && <span className="text-ink-3">{' '}(+{reason.more})</span>}
+        {/* רווח שלא נשבר: ה-"·" לא נפתח שורה לבד */}
+        {reason.more > 0 && <span className="text-ink-3">{' '}· עוד {reason.more}</span>}
       </span>
     </span>
   );

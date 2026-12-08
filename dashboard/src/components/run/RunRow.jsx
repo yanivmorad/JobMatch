@@ -28,10 +28,7 @@ export const RunRow = ({ job, onOpen }) => {
   const content = (
     <>
       <ProcessingTrack status={job.status} />
-      <span className="flex-1 min-w-0 flex flex-col gap-1">
-        <span className={`truncate ${handled ? 'text-ink-3' : 'font-medium'}`} dir="auto">{runName(job)}</span>
-        {analyzed && <RowReason job={job} className="state-fade" />}
-      </span>
+      <span className={`min-w-0 truncate ${handled ? 'text-ink-3' : 'font-medium'}`} dir="auto">{runName(job)}</span>
       <span
         key={handled ? handled.kind : job.status}
         className={`state-fade text-xs whitespace-nowrap ${handled ? 'text-ink-3' : done ? 'font-semibold text-ink' : isWorking(job.status) ? 'font-semibold text-accent' : 'text-ink-2'}`}
@@ -40,9 +37,12 @@ export const RunRow = ({ job, onOpen }) => {
         {band && <span className={`inline-block size-2 rounded-full me-1.5 ${SCORE_BANDS[band].fill}`} aria-hidden />}
         {label}
       </span>
+      {/* שורה שנייה מתחת לשם ולציון, ברוחב שלהם יחד */}
+      {analyzed && <RowReason job={job} className="state-fade col-start-2 col-span-2" />}
     </>
   );
-  const cls = `w-full ${handled ? 'h-9 touch:h-11 items-center' : analyzed ? 'min-h-11 py-2 items-start' : 'h-11 items-center'} flex gap-3 px-3.5 rounded-md text-start`;
+  // גריד: נקודות | שם | מצב, והשורה השנייה (אחרי ניתוח) מתחת לשם ולמצב
+  const cls = `w-full ${handled ? 'h-9 touch:h-11' : analyzed ? 'min-h-11 py-2.5' : 'h-11'} grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 px-3.5 rounded-md text-start`;
   return onOpen ? (
     <button type="button" onClick={() => onOpen(job)} className={`${cls} hover:bg-hover`} data-testid="queue-item" data-status={job.status}>{content}</button>
   ) : (
