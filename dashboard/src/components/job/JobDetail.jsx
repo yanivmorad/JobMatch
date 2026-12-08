@@ -227,7 +227,7 @@ const FailedState = ({ job, onAction, onRetry, descLoading = false, descError = 
 
   const fieldCls = 'w-full rounded-md border border-line-strong bg-surface px-3 py-2.5 focus:outline-2 focus:outline-accent focus:outline-offset-1';
   return (
-    <div className="flex flex-col gap-4 max-md:pb-[calc(var(--sticky-bottom)+1rem)]">
+    <div className="flex flex-col gap-4 max-md:pb-[calc(var(--safe-bottom)+1.5rem)]">
       <div role="alert" className="flex gap-2.5 px-4 py-3 rounded-[10px] bg-danger-soft">
         <AlertCircle size={18} className="text-danger shrink-0 mt-0.5" aria-hidden />
         <div className="flex flex-col gap-1 text-sm">

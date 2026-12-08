@@ -24,6 +24,7 @@ export const sortByClosed = (jobs) =>
 export const failedToggleLabel = (count, open) =>
   `${count} ${count === 1 ? 'נכשלה' : 'נכשלו'} – ${open ? 'הסתר' : 'הצג'}`;
 
-// הודעת שגיאת חיבור. את ההוראה למפתח מציגים רק בפיתוח
+// הודעת שגיאת חיבור. את ההוראה למפתח (הפקודה) מציגים רק בפיתוח
+export const DEV_SERVER_COMMAND = 'python src/server.py';
 export const connectionErrorHint = (dev = false) =>
-  (dev ? 'ודא שהשרת רץ (python src/server.py) ונסה שוב.' : 'בדוק את החיבור לאינטרנט ונסה שוב.');
+  (dev ? 'ודא שהשרת המקומי רץ ונסה שוב.' : 'בדוק את החיבור לאינטרנט ונסה שוב.');

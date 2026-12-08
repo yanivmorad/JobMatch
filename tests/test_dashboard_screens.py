@@ -66,4 +66,4 @@ def test_connection_error_has_no_dev_command_in_production():
 def test_failed_job_form_clears_bottom_bar():
     src = _read("components/job/JobDetail.jsx")
     m = re.search(r"const FailedState = .*?return \(\s*<div className=\"([^\"]*)\"", src, re.S)
-    assert m and "pb-[" in m.group(1) and "--sticky-bottom" in m.group(1)
+    assert m and "pb-[" in m.group(1) and "--safe-bottom" in m.group(1)

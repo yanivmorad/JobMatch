@@ -26,7 +26,7 @@ import { describeError } from '../utils/errorLog';
 import { verdictOf, relativeTime, sortForReview } from '../utils/jobView';
 import { findJob } from '../utils/jobRoute';
 import { isInFeed } from '../utils/feed';
-import { connectionErrorHint } from '../utils/screenView';
+import { DEV_SERVER_COMMAND, connectionErrorHint } from '../utils/screenView';
 
 // משרות שממתינות לניתוח בזמן שמכסת ה-AI נגמרה: בלי ההסבר הזה הן נראות "תקועות"
 const AiQuotaNotice = ({ pausedUntil, waiting }) => {
@@ -358,7 +358,7 @@ const Dashboard = () => {
             <div className="flex-1 flex flex-col items-center justify-center text-center gap-3 px-6 py-16">
               <span className="size-12 rounded-full bg-danger-soft text-danger inline-flex items-center justify-center"><WifiOff size={22} aria-hidden /></span>
               <h2 className="text-[17px] font-bold">אין חיבור לשרת</h2>
-              <p className="text-ink-2 max-w-[44ch]">הדשבורד לא הצליח לטעון משרות. {connectionErrorHint(import.meta.env.DEV)}</p>
+              <p className="text-ink-2 max-w-[44ch]">הדשבורד לא הצליח לטעון משרות. {connectionErrorHint(import.meta.env.DEV)}{import.meta.env.DEV && <> <bdi dir="ltr" className="font-mono text-[13px]">{DEV_SERVER_COMMAND}</bdi></>}</p>
               <Button variant="primary" onClick={retryInitialLoad}><RefreshCw size={16} aria-hidden />נסה שוב</Button>
             </div>
           ) : (

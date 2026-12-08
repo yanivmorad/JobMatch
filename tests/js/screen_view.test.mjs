@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { closeReason, connectionErrorHint, failedToggleLabel, sortByClosed } from '../../dashboard/src/utils/screenView.js';
+import { DEV_SERVER_COMMAND, closeReason, connectionErrorHint, failedToggleLabel, sortByClosed } from '../../dashboard/src/utils/screenView.js';
 
 const NOW = Date.parse('2026-12-09T12:00:00Z');
 const daysAgo = (d) => new Date(NOW - d * 86400000).toISOString();
@@ -40,5 +40,6 @@ test('failedToggleLabel: count plus show/hide', () => {
 
 test('connectionErrorHint: command only in dev', () => {
   assert.ok(!connectionErrorHint(false).includes('python'));
-  assert.ok(connectionErrorHint(true).includes('python src/server.py'));
+  assert.ok(!connectionErrorHint(true).includes('python'));
+  assert.equal(DEV_SERVER_COMMAND, 'python src/server.py');
 });
