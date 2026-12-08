@@ -1,12 +1,13 @@
 import React, { useEffect, useId, useRef } from 'react';
-import { X } from 'lucide-react';
+import { ArrowRight, X } from 'lucide-react';
 import { createPortal } from 'react-dom';
 
 const FOCUSABLE = 'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 // דיאלוג נגיש: role=dialog, Esc סוגר, פוקוס כלוא ומוחזר לכפתור שפתח.
-// variant="sheet": בנייד מסך מלא (גיליון), בדסקטופ פאנל צד. "center": חלון קטן במרכז.
-const Dialog = ({ open, onClose, title, hideTitle = false, variant = 'center', children, footer, size = 'md', initialFocusRef }) => {
+// variant="sheet": בנייד (< md) מסך מלא, מ-md פאנל צד. "center": חלון קטן במרכז.
+// backLabel: בנייד כפתור "חזרה" בראש המסך המלא במקום ה-X (דף המשרה, T28)
+const Dialog = ({ open, onClose, title, hideTitle = false, variant = 'center', children, footer, size = 'md', initialFocusRef, backLabel }) => {
   const panelRef = useRef(null);
   const titleId = useId();
   const onCloseRef = useRef(onClose);
@@ -46,8 +47,9 @@ const Dialog = ({ open, onClose, title, hideTitle = false, variant = 'center', c
   if (!open) return null;
 
   const widths = { sm: 'sm:max-w-md', md: 'sm:max-w-xl', lg: 'sm:max-w-3xl', xl: 'sm:max-w-4xl' };
+  const sheetWidths = { sm: 'md:max-w-md', md: 'md:max-w-xl', lg: 'md:max-w-3xl', xl: 'md:max-w-4xl' };
   const panelCls = variant === 'sheet'
-    ? `fixed inset-0 sm:inset-y-0 sm:start-auto sm:end-0 w-full ${widths[size]} sm:w-[min(100%,56rem)] bg-surface flex flex-col sheet-in sm:shadow-overlay`
+    ? `fixed inset-0 md:inset-y-0 md:start-auto md:end-0 w-full ${sheetWidths[size]} md:w-[min(100%,56rem)] bg-surface flex flex-col sheet-in md:shadow-overlay`
     : `relative w-full ${widths[size]} max-h-[min(90dvh,760px)] bg-surface rounded-lg shadow-overlay flex flex-col pop-in`;
 
   return createPortal(
@@ -62,9 +64,14 @@ const Dialog = ({ open, onClose, title, hideTitle = false, variant = 'center', c
         className={`${panelCls} outline-none ${variant === 'center' ? 'max-sm:rounded-b-none max-sm:max-h-[92dvh]' : ''}`}
       >
         <div className={`flex items-center gap-2 shrink-0 px-5 max-sm:px-4 ${hideTitle ? 'h-14 border-b border-line' : 'pt-5 pb-3'}`}>
+          {backLabel && (
+            <button type="button" onClick={onClose} className="md:hidden h-10 -ms-2 px-2 inline-flex items-center gap-1.5 rounded-md text-[15px] font-semibold text-ink hover:bg-hover">
+              <ArrowRight size={20} aria-hidden />{backLabel}
+            </button>
+          )}
           <h2 id={titleId} className={hideTitle ? 'sr-only' : 'text-[17px] font-bold flex-1'}>{title}</h2>
           {hideTitle && <span className="flex-1" />}
-          <button type="button" onClick={onClose} aria-label="סגירה" className="size-10 -me-2 inline-flex items-center justify-center rounded-md text-ink-2 hover:bg-hover hover:text-ink">
+          <button type="button" onClick={onClose} aria-label="סגירה" className={`size-10 -me-2 inline-flex items-center justify-center rounded-md text-ink-2 hover:bg-hover hover:text-ink ${backLabel ? 'max-md:hidden' : ''}`}>
             <X size={20} aria-hidden />
           </button>
         </div>

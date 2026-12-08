@@ -1,9 +1,7 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { ArrowLeft, Columns3, Inbox, SearchX } from 'lucide-react';
-import Dialog from '../ui/Dialog';
 import Button from '../ui/Button';
 import { EmptyState } from '../ui/Feedback';
-import JobDetail from '../job/JobDetail';
 import { CloseMenu } from '../job/ApplicationStatus';
 import { PIPELINE_STAGES, STATUS_CONFIG } from '../../constants/statusConfig';
 import { daysSince, jobHeading, jobKey } from '../../utils/jobView';
@@ -50,9 +48,8 @@ const AppCard = ({ job, now, onOpen, onUpdateStatus }) => {
 };
 
 // הגשות כ-pipeline: עמודה לכל שלב. לחיצה על שלב הבא מקדמת; "סגירה" מסיימת.
-const ApplicationsScreen = ({ jobs, now, loading, onAction, onDelete, onUpdateStatus, onRetry, onNavigate, searching }) => {
-  const [openKey, setOpenKey] = useState(null);
-  const openJob = jobs.find((j) => jobKey(j) === openKey);
+// לחיצה על כרטיס פותחת את דף המשרה המשותף (onOpenJob, T28)
+const ApplicationsScreen = ({ jobs, now, loading, onUpdateStatus, onOpenJob, onNavigate, searching }) => {
 
   const columns = PIPELINE_STAGES.map((k) => ({ key: k, label: STATUS_CONFIG[k].label, items: jobs.filter((j) => j.application_status === k) }));
   const closed = jobs.filter((j) => !PIPELINE_STAGES.includes(j.application_status));
@@ -89,25 +86,11 @@ const ApplicationsScreen = ({ jobs, now, loading, onAction, onDelete, onUpdateSt
               <div className="rounded-xl border border-dashed border-line-strong/60 text-ink-3 text-[13px] px-4 py-6 text-center">ריק</div>
             )}
             {c.items.map((j) => (
-              <AppCard key={jobKey(j)} job={j} now={now} onOpen={(job) => setOpenKey(jobKey(job))} onUpdateStatus={onUpdateStatus} />
+              <AppCard key={jobKey(j)} job={j} now={now} onOpen={onOpenJob} onUpdateStatus={onUpdateStatus} />
             ))}
           </section>
         ))}
       </div>
-
-      <Dialog open={Boolean(openJob)} onClose={() => setOpenKey(null)} title={openJob ? jobHeading(openJob).title : ''} hideTitle variant="sheet">
-        {openJob && (
-          <JobDetail
-            job={openJob}
-            context="applied"
-            layout="sheet"
-            onAction={onAction}
-            onDelete={async (job) => { const ok = await onDelete(job); if (ok) setOpenKey(null); return ok; }}
-            onUpdateStatus={onUpdateStatus}
-            onRetry={onRetry}
-          />
-        )}
-      </Dialog>
     </div>
   );
 };

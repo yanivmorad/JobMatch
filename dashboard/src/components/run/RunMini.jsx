@@ -1,6 +1,7 @@
 import React from 'react';
 import { runSummary } from '../../utils/queueView';
 import { runCounts } from '../../utils/jobView';
+import { feedRunCounts } from '../../utils/feed';
 
 // פס הריצה: כמה הושלמו / נכשלו / בעיבוד, כחלוקה של שלם אחד (segmented bar דק)
 export const RunBar = ({ summary, height = 'h-1.5' }) => {
@@ -28,6 +29,8 @@ export const RunBar = ({ summary, height = 'h-1.5' }) => {
 const RunMini = ({ runJobs, onOpen }) => {
   const summary = runSummary(runJobs);
   const c = runCounts(summary);
+  // מה שהושלם: חדשות (בפיד) מול כאלה שכבר טופלו (הגשת / לא רלוונטי), T27
+  const f = feedRunCounts(runJobs);
   return (
     <button
       type="button"
@@ -43,7 +46,8 @@ const RunMini = ({ runJobs, onOpen }) => {
           <RunBar summary={summary} />
           <span className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-ink-2" aria-live="polite">
             {c.processing > 0 && <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-accent pulse-dot" aria-hidden />{c.processing} בעיבוד</span>}
-            {c.done > 0 && <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-go-fill" aria-hidden />{c.done} הושלמו</span>}
+            {f.fresh > 0 && <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-go-fill" aria-hidden />{f.fresh} חדשות</span>}
+            {f.handled > 0 && <span className="text-ink-3">{f.handled} כבר טופלו</span>}
             {c.failed > 0 && <span className="flex items-center gap-1.5 text-danger font-semibold"><span className="size-2 rounded-full bg-danger-fill" aria-hidden />{c.failed} נכשל{c.failed > 1 ? 'ו' : ''}</span>}
           </span>
         </>

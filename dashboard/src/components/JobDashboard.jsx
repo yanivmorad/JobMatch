@@ -10,16 +10,21 @@ import ApplicationsScreen from './screens/ApplicationsScreen';
 import ArchiveScreen from './screens/ArchiveScreen';
 import ProfileScreen from './screens/ProfileScreen';
 import RunMini from './run/RunMini';
+import JobPage from './job/JobPage';
 import Button from './ui/Button';
 import { Notice, ToastProvider } from './ui/Feedback';
 import { useToast } from '../hooks/useToast';
+import { useOpenJob } from '../hooks/useOpenJob';
+import { useIsDesktop } from '../hooks/useMediaQuery';
 import { taskService } from '../services/taskService';
 import { isFailed, isInPipeline, isProcessing } from '../constants/jobStatus';
 import { AUTO_ARCHIVE_STATUSES } from '../constants/statusConfig';
 import { currentRun, pollDelay, shouldRefetch } from '../utils/queueView';
 import { actionErrorMessage, deleteAllowingNotFound, isNotFound } from '../utils/apiErrors';
 import { describeError } from '../utils/errorLog';
-import { verdictOf, relativeTime } from '../utils/jobView';
+import { verdictOf, relativeTime, sortForReview } from '../utils/jobView';
+import { findJob } from '../utils/jobRoute';
+import { isInFeed } from '../utils/feed';
 
 // משרות שממתינות לניתוח בזמן שמכסת ה-AI נגמרה: בלי ההסבר הזה הן נראות "תקועות"
 const AiQuotaNotice = ({ pausedUntil, waiting }) => {
@@ -44,7 +49,9 @@ const Dashboard = () => {
   // הבדיקה האחרונה מול השרת נכשלה: מציגים את הנתונים האחרונים עם הודעה
   const [offline, setOffline] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [reviewSelection, setReviewSelection] = useState(null);
+  // דף המשרה (T28): משרה פתוחה אחת לכל הדשבורד, ב-#/job/<id>. כל מסך פותח דרך openJob
+  const { openId, openJob, closeJob } = useOpenJob();
+  const isDesktop = useIsDesktop();
   // כל מודלי ה-AI בהפסקה (המכסה היומית החינמית של Gemini נוצלה) - עד מתי
   const [aiPausedUntil, setAiPausedUntil] = useState(null);
   // "עכשיו" של הניטור החי. מתעדכן בכל טעינה / בדיקת תור, לא בזמן render
@@ -246,9 +253,8 @@ const Dashboard = () => {
   const runJobs = currentRun(filteredJobs, now);
   const allRunJobs = currentRun(jobs, now);
 
-  const activeJobs = filteredJobs
-    .filter((j) => !j.is_archived && (j.application_status === 'pending' || !j.application_status) && j.status === 'COMPLETED')
-    .sort(byRecent);
+  // הפיד: רק משרות חדשות שעוד לא הוחלט עליהן (T27, כלל אחד ב-utils/feed.js)
+  const activeJobs = filteredJobs.filter(isInFeed).sort(byRecent);
 
   const appliedJobs = filteredJobs
     .filter((j) => !j.is_archived && j.application_status && !['pending', 'not_relevant'].includes(j.application_status))
@@ -258,7 +264,7 @@ const Dashboard = () => {
 
   const failedCount = jobs.filter((j) => isFailed(j.status)).length;
   const processingCount = jobs.filter((j) => isProcessing(j.status)).length;
-  const allActive = jobs.filter((j) => !j.is_archived && (j.application_status === 'pending' || !j.application_status) && j.status === 'COMPLETED');
+  const allActive = jobs.filter(isInFeed);
   const recommendedCount = allActive.filter((j) => verdictOf(j) === 'yes').length;
 
   const badges = {
@@ -270,13 +276,35 @@ const Dashboard = () => {
 
   const mainRef = useRef(null);
   const navigate = (tab) => {
+    if (openId !== null) closeJob();
     setActiveTab(tab);
     window.scrollTo({ top: 0 });
     if (mainRef.current) mainRef.current.scrollTop = 0;
   };
-  const openInReview = (job) => {
-    setReviewSelection(job.id ?? job.url);
-    navigate('active');
+
+  // דף המשרה. בדסקטופ, משרה מהרשימה של "לבדיקה" מוצגת בפאנל של המסך עצמו (רשימה + פרטים)
+  const openJobRow = findJob(jobs, openId);
+  const shownInReviewPane = isDesktop && activeTab === 'active' && activeJobs.some((j) => j.id === openId);
+  // אחרי החלטה מתוך "לבדיקה" (בנייד): ממשיכים למשרה הבאה. ממסך אחר: נשארים בדף ורואים את המצב החדש
+  const onPageDecided = (job) => {
+    if (activeTab !== 'active') return;
+    const order = sortForReview(activeJobs);
+    const i = order.findIndex((j) => j.id === job.id);
+    const next = order[i + 1] || order[i - 1];
+    if (next && next.id !== job.id) openJob(next);
+    else closeJob();
+  };
+  // מחיקה: ב"לבדיקה" onPageDecided ממשיך לבאה; בכל מסך אחר הדף נסגר
+  const onPageDelete = async (job) => {
+    const ok = await handleDeleteJob(job);
+    if (ok && activeTab !== 'active') closeJob();
+    return ok;
+  };
+  // "החזרה ללוח" מהארכיון: הדף נסגר וחוזרים לארכיון
+  const onPageAction = async (job, action, data) => {
+    const ok = await handleCardAction(job, action, data);
+    if (ok && action === 'none' && job.is_archived) closeJob();
+    return ok;
   };
 
   const syncedLabel = syncedAt ? `עודכן ${relativeTime(syncedAt, now)}` : '';
@@ -340,15 +368,16 @@ const Dashboard = () => {
                   runJobs={allRunJobs}
                   failedCount={failedCount}
                   onNavigate={navigate}
-                  onOpenJob={openInReview}
+                  onOpenJob={openJob}
                 />
               )}
               {activeTab === 'active' && (
                 <ReviewScreen
                   {...screenProps}
                   jobs={activeJobs}
-                  selection={reviewSelection}
-                  onSelect={setReviewSelection}
+                  openId={openId}
+                  onOpenJob={openJob}
+                  onCloseJob={closeJob}
                   onAction={handleCardAction}
                   onDelete={handleDeleteJob}
                   onUpdateStatus={handleUpdateApplicationStatus}
@@ -363,17 +392,15 @@ const Dashboard = () => {
                   pendingJobs={pendingJobs}
                   runJobs={runJobs}
                   onJobAdded={fetchJobs}
-                  onOpenJob={openInReview}
+                  onOpenJob={openJob}
                 />
               )}
               {activeTab === 'applied' && (
                 <ApplicationsScreen
                   {...screenProps}
                   jobs={appliedJobs}
-                  onAction={handleCardAction}
-                  onDelete={handleDeleteJob}
                   onUpdateStatus={handleUpdateApplicationStatus}
-                  onRetry={handleRetryJob}
+                  onOpenJob={openJob}
                   onNavigate={navigate}
                   searching={Boolean(s)}
                 />
@@ -383,9 +410,8 @@ const Dashboard = () => {
                   {...screenProps}
                   jobs={historyJobs}
                   onRestore={handleCardAction}
-                  onDelete={handleDeleteJob}
                   onUpdateStatus={handleUpdateApplicationStatus}
-                  onRetry={handleRetryJob}
+                  onOpenJob={openJob}
                   onClearHistory={handleClearHistory}
                   searching={Boolean(s)}
                 />
@@ -396,6 +422,17 @@ const Dashboard = () => {
         </main>
       </div>
       <BottomNav activeTab={activeTab} onNavigate={navigate} badges={badges} />
+      <JobPage
+        open={openId !== null && !shownInReviewPane}
+        job={openJobRow}
+        loading={loadState === 'loading'}
+        onClose={closeJob}
+        onAction={onPageAction}
+        onDelete={onPageDelete}
+        onUpdateStatus={handleUpdateApplicationStatus}
+        onRetry={handleRetryJob}
+        onDecided={onPageDecided}
+      />
     </div>
   );
 };
