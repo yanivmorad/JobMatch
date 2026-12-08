@@ -31,11 +31,22 @@ test('a paste of ~50 messages with ~80 links is counted quickly', () => {
 });
 
 test('textLimit: over the limit blocks sending, near the limit warns', () => {
-  assert.deepEqual(t.textLimit(0), { over: false, near: false });
-  assert.deepEqual(t.textLimit(1000), { over: false, near: false });
-  assert.deepEqual(t.textLimit(190_000), { over: false, near: true });
-  assert.deepEqual(t.textLimit(200_000), { over: false, near: true });
-  assert.deepEqual(t.textLimit(200_001), { over: true, near: false });
+  assert.equal(t.textLimit(0).over, false);
+  assert.equal(t.textLimit(0).near, false);
+  assert.equal(t.textLimit(1000).near, false);
+  assert.equal(t.textLimit(190_000).near, true);
+  assert.equal(t.textLimit(200_000).over, false);
+  assert.equal(t.textLimit(200_000).near, true);
+  assert.equal(t.textLimit(200_001).over, true);
+  assert.equal(t.textLimit(200_001).near, false);
+});
+
+// T31a: המכסה ("/ 200,000") מוצגת רק מעל 80% ממנה. הדבקה רגילה מציגה רק "140 תווים"
+test('textLimit: the max is shown only above 80% of it', () => {
+  assert.equal(t.textLimit(140).showMax, false);
+  assert.equal(t.textLimit(159_999).showMax, false);
+  assert.equal(t.textLimit(160_001).showMax, true);
+  assert.equal(t.textLimit(200_001).showMax, true);
 });
 
 test('shouldPreview: only non-empty text within the limit goes to the server', () => {
