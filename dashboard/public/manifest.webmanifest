@@ -1,0 +1,19 @@
+{
+  "name": "JobMatch – התאמת משרות",
+  "short_name": "JobMatch",
+  "description": "מדביקים הודעות משרות, והמערכת מוצאת את המשרות ומנתחת כל אחת מול קורות החיים.",
+  "lang": "he",
+  "dir": "rtl",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#F4F3EF",
+  "background_color": "#F4F3EF",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
