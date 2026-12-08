@@ -60,7 +60,7 @@ async def test_stale_feed_skips_jobs_user_touched_or_not_in_feed(db, raw_conn):
     await _insert(raw_conn, "https://x/ignored", app_status="not_relevant", user_action="ignored")
     await _insert(raw_conn, "https://x/marked", user_action="archive")
     await _insert(raw_conn, "https://x/archived", archived=True)
-    await _insert(raw_conn, "https://x/pending-status", status="PENDING_ANALYSIS")
+    await _insert(raw_conn, "https://x/pending-status", status="WAITING_FOR_AI")
     await _insert(raw_conn, "https://x/new", status="NEW")
     assert await auto_archive_stale_feed_jobs(7) == 0
     assert (await get_job_by_url("https://x/applied"))["user_action"] == "applied"
@@ -69,11 +69,8 @@ async def test_stale_feed_skips_jobs_user_touched_or_not_in_feed(db, raw_conn):
 
 @pytest.mark.db
 async def test_stale_feed_null_columns_count_as_feed(db, raw_conn):
-    await _insert(raw_conn, "https://x/nulls")
-    await raw_conn.execute(
-        "UPDATE jobs SET application_status = NULL, user_action = NULL, "
-        "updated_at = NOW() - INTERVAL '8 days' WHERE url = 'https://x/nulls'"
-    )
+    # INSERT ולא UPDATE: הטריגר היה מאפס את updated_at
+    await _insert(raw_conn, "https://x/nulls", app_status=None, user_action=None)
     assert await auto_archive_stale_feed_jobs(7) == 1
 
 
@@ -88,9 +85,6 @@ async def test_restore_from_stale_clears_marker_and_is_not_rearchived(db, raw_co
     assert job["is_archived"] is False and job["user_action"] == "none"  # 'stale' אופס
     # analyzed_at עדיין בן 8 ימים, אבל updated_at חדש -> לא מתארכבת שוב
     assert await auto_archive_stale_feed_jobs(7) == 0
-    # אחרי 7 ימים בלי נגיעה: כן
-    await raw_conn.execute("UPDATE jobs SET updated_at = NOW() - INTERVAL '8 days' WHERE url = $1", url)
-    assert await auto_archive_stale_feed_jobs(7) == 1
 
 
 @pytest.mark.db

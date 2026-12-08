@@ -114,7 +114,7 @@ the default.
 | `MAX_JOB_ATTEMPTS` | Automatic retries for transient failures (timeouts, 5xx, a crash mid-job) before `FAILED_*` (default 3). |
 | `ENABLE_PLAYWRIGHT` | `false` = no browser (saves ~300 MB RAM). |
 | `IDLE_POLL_MAX_SECONDS` | Safety-net queue polling when idle (default 3600). |
-| `ARCHIVE_RETENTION_DAYS` | Archived jobs are deleted automatically after this many days in the archive (default 90), by the daily maintenance. Any archived job, whatever its stage (archiving keeps the current stage, e.g. interview); jobs that are not archived are never deleted. Counted from the last change to the job, so it never deletes earlier. Max 36500 (100 years = keep forever). Invalid, 0 or negative = 90; above the max = 36500; both with a warning. |
+| `ARCHIVE_RETENTION_DAYS` | The daily maintenance first archives analyzed jobs still in the feed (untouched, no user action) for 7 days (`user_action = 'stale'`, fixed in code), and the count below starts then. Archived jobs are deleted automatically after this many days in the archive (default 90), by the daily maintenance. Any archived job, whatever its stage (archiving keeps the current stage, e.g. interview); jobs that are not archived are never deleted. Counted from the last change to the job, so it never deletes earlier. Max 36500 (100 years = keep forever). Invalid, 0 or negative = 90; above the max = 36500; both with a warning. |
 | `DEBUG_SCREENSHOTS` | `true` = the resolver saves debug screenshots to `$LOG_DIR/debug` (default off). |
 | `LOG_DIR` | Base folder for logs and debug output (default `logs/` in the project). |
 | `RESUME_TEXT`, `PERSONAL_CONTEXT_TEXT` (or `*_FILE`) | Seed the profile on first run. |

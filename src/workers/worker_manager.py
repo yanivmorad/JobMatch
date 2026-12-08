@@ -32,6 +32,7 @@ from typing import Callable, Dict
 
 from db.jobs_repository import (
     auto_archive_old_applications,
+    auto_archive_stale_feed_jobs,
     delete_archived_older_than,
     fail_or_retry,
     fetch_next_job,
@@ -416,6 +417,10 @@ def archive_retention_days() -> int:
     return days
 
 
+# משרה בפיד שלא נגעו בה כל כך הרבה ימים עוברת לארכיון ('stale')
+FEED_STALE_DAYS = 7
+
+
 async def maintenance_worker(interval_seconds: float = MAINTENANCE_INTERVAL_SECONDS):
     """
     תחזוקה יומית: הגשות בלי מענה מעל 30 יום -> ghosted (לפי applied_at).
@@ -429,6 +434,14 @@ async def maintenance_worker(interval_seconds: float = MAINTENANCE_INTERVAL_SECO
             count = await auto_archive_old_applications()
             if count:
                 logger.info(f"👻 Maintenance: {count} applications marked as ghosted")
+            try:
+                # try נפרד, לפני המחיקה: משרה שהועברה עכשיו מתחילה לספור 90 יום מעכשיו
+                stale = await auto_archive_stale_feed_jobs(FEED_STALE_DAYS)
+                if stale:
+                    logger.info(f"🗂️ Maintenance: {stale} stale feed jobs archived")
+            except Exception as e:
+                logger.error(f"❌ Maintenance: stale feed archive failed: {e}")
+                _touch("maintenance_worker", last_error=str(e)[:300])
             try:
                 # try נפרד: כישלון במחיקה לא מדלג על ניקוי ההודעות ועל עדכון מצב ה-worker
                 retention = archive_retention_days()
