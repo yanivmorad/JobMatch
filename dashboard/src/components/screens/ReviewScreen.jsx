@@ -26,7 +26,7 @@ const FilterPill = ({ active, onClick, children }) => (
 
 // לבדיקה: רשימה ממוינת (מומלצות, ואז ציון) + פרט. המשרה הפתוחה היא של הדשבורד (openId / onOpenJob, T28):
 // בדסקטופ היא מוצגת כאן בפאנל לצד הרשימה (ובלי משרה פתוחה - הראשונה), בנייד נפתח דף המשרה המשותף.
-const ReviewScreen = ({ jobs, loading, now, openId, onOpenJob, onCloseJob, onAction, onDelete, onUpdateStatus, onRetry, onNavigate, searching }) => {
+const ReviewScreen = ({ jobs, loading, now, openId, onOpenJob, onCloseJob, onAction, onDelete, onUpdateStatus, onRetry, onUndo, onNavigate, searching }) => {
   const isDesktop = useIsDesktop();
   const [filter, setFilter] = useState('all');
   const rowRefs = useRef(new Map());
@@ -104,7 +104,6 @@ const ReviewScreen = ({ jobs, loading, now, openId, onOpenJob, onCloseJob, onAct
                     now={now}
                     selected={isDesktop && jobKey(j) === selectedKey}
                     onSelect={onOpenJob}
-                    showVerdict={g.id !== 'yes'}
                   />
                 ))}
               </div>
@@ -127,6 +126,7 @@ const ReviewScreen = ({ jobs, loading, now, openId, onOpenJob, onCloseJob, onAct
               onDelete={onDelete}
               onUpdateStatus={onUpdateStatus}
               onRetry={onRetry}
+              onUndo={onUndo}
               onDecided={onDecided}
             />
           )}

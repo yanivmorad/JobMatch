@@ -302,6 +302,15 @@ const Dashboard = () => {
     if (ok && activeTab !== 'active') closeJob();
     return ok;
   };
+  // "ביטול" בהודעה שאחרי "הגשתי" / "לא רלוונטי" (T31a): המשרה חוזרת ל-pending (action 'none', כמו
+  // "החזרה ללוח"). אם דף משרה עדיין פתוח (בלבדיקה כבר עברנו לבאה) - חוזרים אליה כדי להחליט שוב.
+  // openId נקרא מ-ref: ההודעה נוצרה ב-render קודם
+  const openIdRef = useRef(openId);
+  useEffect(() => { openIdRef.current = openId; });
+  const undoDecision = async (job) => {
+    const ok = await handleCardAction(job, 'none');
+    if (ok && openIdRef.current !== null && openIdRef.current !== job.id) openJob(job);
+  };
   // "החזרה ללוח" מהארכיון: הדף נסגר וחוזרים לארכיון
   const onPageAction = async (job, action, data) => {
     const ok = await handleCardAction(job, action, data);
@@ -325,7 +334,12 @@ const Dashboard = () => {
 
   return (
     <div className="min-h-dvh lg:h-dvh lg:overflow-hidden flex bg-page text-ink" dir="rtl">
-      <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:start-2 focus:z-[200] focus:bg-surface focus:px-3 focus:py-2 focus:rounded-md">דילוג לתוכן</a>
+      {/* פוקוס לתוכן בלי לשנות את ה-hash: "#main" היה מוסיף רשומה להיסטוריה, וה-hash שייך לניווט (T30) */}
+      <a
+        href="#main"
+        onClick={(e) => { e.preventDefault(); mainRef.current?.focus(); }}
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:start-2 focus:z-[200] focus:bg-surface focus:px-3 focus:py-2 focus:rounded-md"
+      >דילוג לתוכן</a>
       <Rail
         activeTab={activeTab}
         onNavigate={navigate}
@@ -352,7 +366,7 @@ const Dashboard = () => {
         )}
         <AiQuotaNotice pausedUntil={aiPausedUntil} waiting={jobs.filter((j) => j.status === 'WAITING_FOR_AI').length} />
 
-        <main id="main" ref={mainRef} className="flex-1 min-h-0 flex flex-col lg:overflow-y-auto">
+        <main id="main" ref={mainRef} tabIndex={-1} className="flex-1 min-h-0 flex flex-col lg:overflow-y-auto focus:outline-none">
           {loadState === 'error' ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center gap-3 px-6 py-16">
               <span className="size-12 rounded-full bg-danger-soft text-danger inline-flex items-center justify-center"><WifiOff size={22} aria-hidden /></span>
@@ -384,6 +398,7 @@ const Dashboard = () => {
                   onDelete={handleDeleteJob}
                   onUpdateStatus={handleUpdateApplicationStatus}
                   onRetry={handleRetryJob}
+                  onUndo={undoDecision}
                   onNavigate={navigate}
                   searching={Boolean(s)}
                 />
@@ -433,6 +448,7 @@ const Dashboard = () => {
         onDelete={onPageDelete}
         onUpdateStatus={handleUpdateApplicationStatus}
         onRetry={handleRetryJob}
+        onUndo={undoDecision}
         onDecided={onPageDecided}
       />
     </div>
