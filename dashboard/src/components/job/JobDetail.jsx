@@ -375,7 +375,7 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
       <footer className={`shrink-0 border-t border-line bg-surface flex flex-wrap items-center gap-2 ${layout === 'pane' ? 'px-9 max-xl:px-7 py-3.5' : 'px-5 max-sm:px-4 py-3 pb-[max(12px,var(--safe-bottom))] sticky bottom-0'}`}>
         {external && (
           <Button variant="accent" href={job.url} className="max-sm:px-3">
-            <span className="max-sm:hidden">לדף המשרה</span><span className="sm:hidden">למשרה</span>
+            <span className="max-sm:hidden">לפתיחת המשרה באתר</span><span className="sm:hidden">לאתר המשרה</span>
             <ExternalLink size={15} aria-hidden />
           </Button>
         )}

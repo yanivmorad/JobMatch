@@ -14,7 +14,7 @@ import JobPage from './job/JobPage';
 import Button from './ui/Button';
 import { Notice, ToastProvider } from './ui/Feedback';
 import { useToast } from '../hooks/useToast';
-import { useOpenJob } from '../hooks/useOpenJob';
+import { useNavigation } from '../hooks/useNavigation';
 import { useKeyboardInset } from '../hooks/useKeyboardInset';
 import { useIsDesktop } from '../hooks/useMediaQuery';
 import { taskService } from '../services/taskService';
@@ -43,15 +43,15 @@ const byRecent = (a, b) => new Date(b.analyzed_at || b.created_at) - new Date(a.
 
 const Dashboard = () => {
   const toast = useToast();
-  const [activeTab, setActiveTab] = useState('dashboard');
   const [jobs, setJobs] = useState([]);
   // loading -> ready, או error אם הטעינה הראשונה נכשלה (קודם: "אין משרות" בזמן טעינה)
   const [loadState, setLoadState] = useState('loading');
   // הבדיקה האחרונה מול השרת נכשלה: מציגים את הנתונים האחרונים עם הודעה
   const [offline, setOffline] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  // דף המשרה (T28): משרה פתוחה אחת לכל הדשבורד, ב-#/job/<id>. כל מסך פותח דרך openJob
-  const { openId, openJob, closeJob } = useOpenJob();
+  // המסך הפעיל ודף המשרה (T28, T30): ב-hash ובהיסטוריה, כך ש"חזור" של הטלפון עובד כמו באפליקציה.
+  // כל מסך פותח משרה דרך openJob; מעבר מסך דרך navigate
+  const { activeTab, openId, navigate: goTo, openJob, closeJob } = useNavigation();
   useKeyboardInset();
   const isDesktop = useIsDesktop();
   // כל מודלי ה-AI בהפסקה (המכסה היומית החינמית של Gemini נוצלה) - עד מתי
@@ -277,9 +277,9 @@ const Dashboard = () => {
   };
 
   const mainRef = useRef(null);
+  // מעבר מסך: גם סוגר משרה פתוחה (הפאנל של "לבדיקה" בדסקטופ). המחסנית ב-utils/navRoute.js
   const navigate = (tab) => {
-    if (openId !== null) closeJob();
-    setActiveTab(tab);
+    goTo(tab);
     window.scrollTo({ top: 0 });
     if (mainRef.current) mainRef.current.scrollTop = 0;
   };

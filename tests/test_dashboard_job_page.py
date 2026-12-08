@@ -2,7 +2,7 @@
 T28: דף משרה אחד, מכל מסך. באג: הסקירה והקליטה פתחו משרה דרך הבחירה של מסך "לבדיקה"
 (openInReview), שמחפש רק במשרות שמחכות להחלטה. משרה בהגשות, בארכיון או שלא הושלמה לא נפתחה
 (בדסקטופ נפתחה במקומה המשרה הראשונה ברשימה). ההגשות והארכיון החזיקו כל אחד עותק משלו של JobDetail.
-עכשיו: מצב אחד ב-JobDashboard (useOpenJob, hash #/job/<id>), וכל מסך קורא ל-onOpenJob(job).
+עכשיו: מצב אחד ב-JobDashboard (useNavigation מ-T30, hash #/job/<id>), וכל מסך קורא ל-onOpenJob(job).
 
 T27 (צד הדשבורד): משרה שסומנה "הגשתי" / "לא רלוונטי" או שירדה מהפיד (stale) לא מופיעה ברשימות של
 משרות חדשות. כלל אחד: isInFeed ב-dashboard/src/utils/feed.js.
@@ -52,7 +52,7 @@ def test_feed_logic_in_node():
 
 @needs_node
 def test_job_route_logic_in_node():
-    _run_node("job_route.test.mjs", 7)
+    _run_node("job_route.test.mjs", 3)
 
 
 # --- T28: דף משרה אחד ---
@@ -82,7 +82,7 @@ def test_dashboard_has_one_open_job_state_for_all_screens():
     src = _read("components/JobDashboard.jsx")
     assert "openInReview" not in src  # הבאג: פתיחה דרך הבחירה של מסך "לבדיקה"
     assert "reviewSelection" not in src
-    assert "useOpenJob(" in src
+    assert "useNavigation(" in src
     assert "<JobPage" in src
     for screen in JOB_SCREENS:
         m = re.search(rf"<{screen}\b(.*?)/>", src, re.S)
@@ -91,8 +91,9 @@ def test_dashboard_has_one_open_job_state_for_all_screens():
 
 
 def test_open_job_hook_syncs_with_the_hash_and_back_button():
-    src = _read("hooks/useOpenJob.js")
-    assert "createJobRouter(" in src
+    # T30: הניווט (מסך + משרה) עבר ל-useNavigation / navRoute
+    src = _read("hooks/useNavigation.js")
+    assert "createNavRouter(" in src
     assert "popstate" in src and "hashchange" in src
 
 
