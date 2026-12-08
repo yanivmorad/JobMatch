@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { Archive, RotateCcw, SearchX, Trash2 } from 'lucide-react';
+import { Archive, Ban, CircleSlash, Clock, RotateCcw, SearchX, Trash2, XCircle } from 'lucide-react';
 import Button from '../ui/Button';
 import { RowScore } from '../ui/Score';
 import { EmptyState } from '../ui/Feedback';
 import { useConfirm } from '../../hooks/useConfirm';
 import { StatusMenu } from '../job/ApplicationStatus';
 import { jobHeading, jobKey, reasonLine, shortDate } from '../../utils/jobView';
+import { closeReason, sortByClosed } from '../../utils/screenView';
 import { STALE_REASON } from '../../utils/feed';
 
 const FILTERS = [
@@ -26,13 +27,20 @@ const matches = (j, f) => {
   return j.application_status === f;
 };
 
+// אייקון ניטרלי לסיבת הסגירה (לא נשען על צבע בלבד)
+const CLOSE_ICONS = { not_relevant: Ban, stale: Clock, rejected: XCircle, ghosted: CircleSlash, other: Archive };
+const CloseIcon = ({ kind }) => {
+  const Icon = CLOSE_ICONS[kind] || Archive;
+  return <Icon size={13} className="shrink-0 text-ink-3" aria-hidden />;
+};
+
 // לחיצה על משרה פותחת את דף המשרה המשותף (onOpenJob, T28)
 const ArchiveScreen = ({ jobs, now, loading, onRestore, onUpdateStatus, onOpenJob, onClearHistory, searching }) => {
   const [filter, setFilter] = useState('all');
   const [confirm, confirmEl] = useConfirm();
 
   const counts = Object.fromEntries(FILTERS.map((f) => [f.id, jobs.filter((j) => matches(j, f.id)).length]));
-  const visible = jobs.filter((j) => matches(j, filter));
+  const visible = sortByClosed(jobs.filter((j) => matches(j, filter)));
 
   const clear = async () => {
     const ok = await confirm({
@@ -76,18 +84,27 @@ const ArchiveScreen = ({ jobs, now, loading, onRestore, onUpdateStatus, onOpenJo
           {!loading && visible.map((j) => {
             const { title, sub, titleIsUrl } = jobHeading(j);
             const reason = reasonLine(j);
+            const closed = closeReason(j, now);
+            const detail = reason.kind === 'blocker' ? `⊘ ${reason.text}` : reason.text;
             return (
-              <li key={jobKey(j)} className="border-b border-line last:border-b-0 grid grid-cols-[56px_minmax(0,1fr)_128px] md:grid-cols-[56px_minmax(0,1fr)_150px_80px_128px] gap-x-4 items-center px-5 max-sm:px-3 max-sm:gap-x-2.5 min-h-[60px] py-2 hover:bg-hover">
+              <li key={jobKey(j)} className="border-b border-line last:border-b-0 grid grid-cols-[56px_minmax(0,1fr)_auto] md:grid-cols-[56px_minmax(0,1fr)_150px_80px_128px] gap-x-4 items-center px-5 max-sm:px-3 max-sm:gap-x-2.5 min-h-[60px] py-2 hover:bg-hover">
                 <RowScore score={j.suitability_score} size="sm" />
                 <button type="button" onClick={() => onOpenJob(j)} className="text-start min-w-0 min-h-11 justify-center flex flex-col rounded-sm">
                   <span className={`truncate ${titleIsUrl ? 'font-mono text-[13px] text-ink-2' : 'font-semibold'}`} dir="auto">{title}</span>
-                  <span className="truncate text-xs text-ink-3" dir="auto">{[sub, isStale(j) ? STALE_REASON : reason.kind === 'blocker' ? `⊘ ${reason.text}` : reason.text].filter(Boolean).join(' · ')}</span>
+                  {sub && <span className="truncate text-[13px] text-ink-2" dir="auto">{sub}</span>}
+                  <span className="text-[13px] text-ink-2 flex items-center gap-1.5 min-w-0" data-close-kind={closed.kind}>
+                    <CloseIcon kind={closed.kind} />
+                    <bdi className="truncate">{closed.label}</bdi>
+                    {closed.when && <span className="shrink-0 text-ink-3">·</span>}
+                    {closed.when && <bdi className="shrink-0">{closed.when}</bdi>}
+                  </span>
+                  <span className="max-md:hidden truncate text-xs text-ink-3" dir="auto">{isStale(j) ? STALE_REASON : detail}</span>
                 </button>
                 <span className="max-md:hidden"><StatusMenu job={j} onUpdateStatus={onUpdateStatus} /></span>
-                <span className="max-md:hidden num text-[13px] text-ink-3">{shortDate(j.analyzed_at || j.created_at, now)}</span>
+                <span className="max-md:hidden num text-[13px] text-ink-2">{shortDate(j.analyzed_at || j.created_at, now)}</span>
                 <span className="flex justify-end">
-                  <Button size="sm" variant="secondary" onClick={() => onRestore(j, 'none')} aria-label={`החזרה ללוח: ${title}`}>
-                    <RotateCcw size={14} aria-hidden /><span className="max-sm:hidden">החזרה ללוח</span>
+                  <Button size="sm" variant="secondary" className="max-md:min-w-11 max-md:justify-center touch:h-11" onClick={() => onRestore(j, 'none')} aria-label={`החזרה לבדיקה: ${title}`}>
+                    <RotateCcw size={16} aria-hidden /><span className="max-md:hidden">החזרה לבדיקה</span>
                   </Button>
                 </span>
               </li>
