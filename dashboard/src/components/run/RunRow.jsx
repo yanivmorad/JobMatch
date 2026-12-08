@@ -36,7 +36,7 @@ export const RunRow = ({ job, onOpen }) => {
       </span>
     </>
   );
-  const cls = `w-full ${handled ? 'h-9' : 'h-11'} flex items-center gap-3 px-3.5 rounded-md text-start`;
+  const cls = `w-full ${handled ? 'h-9 touch:h-11' : 'h-11'} flex items-center gap-3 px-3.5 rounded-md text-start`;
   return onOpen ? (
     <button type="button" onClick={() => onOpen(job)} className={`${cls} hover:bg-hover`} data-testid="queue-item" data-status={job.status}>{content}</button>
   ) : (
@@ -53,7 +53,7 @@ export const FailedRunItem = ({ job, onOpen, onFix, onRetry, onRescan, onDelete,
       <div className="flex items-center gap-3">
         <ProcessingTrack status={job.status} />
         {onOpen ? (
-          <button type="button" onClick={() => onOpen(job)} className="flex-1 min-w-0 truncate font-semibold text-start hover:underline" dir="auto">{runName(job)}</button>
+          <button type="button" onClick={() => onOpen(job)} className="flex-1 min-w-0 truncate font-semibold text-start hover:underline touch:min-h-11" dir="auto">{runName(job)}</button>
         ) : (
           <span className="flex-1 min-w-0 truncate font-semibold" dir="auto">{runName(job)}</span>
         )}
@@ -76,7 +76,7 @@ export const FailedRunItem = ({ job, onOpen, onFix, onRetry, onRescan, onDelete,
           </>
         )}
         {job.url?.startsWith('http') && (
-          <a href={job.url} target="_blank" rel="noopener noreferrer" className="text-[13px] text-accent hover:underline inline-flex items-center gap-1 px-1">
+          <a href={job.url} target="_blank" rel="noopener noreferrer" className="text-[13px] text-accent hover:underline inline-flex items-center gap-1 px-1 touch:h-11 touch:px-2">
             לקישור<ExternalLink size={12} aria-hidden />
           </a>
         )}

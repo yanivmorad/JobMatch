@@ -53,14 +53,14 @@ const ArchiveScreen = ({ jobs, now, loading, onRestore, onUpdateStatus, onOpenJo
   return (
     <div className="px-7 max-sm:px-4 py-5 max-sm:py-4 flex flex-col gap-3.5">
       {confirmEl}
-      <div role="group" aria-label="סינון לפי סיבת סגירה" className="flex gap-1.5 overflow-x-auto -mx-1 px-1 pb-1">
+      <div role="group" aria-label="סינון לפי סיבת סגירה" className="flex gap-1.5 touch:gap-2 overflow-x-auto -mx-1 px-1 pb-1">
         {FILTERS.filter((f) => f.id === 'all' || counts[f.id] > 0).map((f) => (
           <button
             key={f.id}
             type="button"
             aria-pressed={filter === f.id}
             onClick={() => setFilter(f.id)}
-            className={`h-8 px-3.5 rounded-full text-[13px] whitespace-nowrap ${filter === f.id ? 'bg-ink text-ink-inverse font-semibold' : 'bg-surface border border-line-strong hover:bg-hover'}`}
+            className={`h-8 touch:h-11 px-3.5 touch:px-4 shrink-0 rounded-full text-[13px] whitespace-nowrap ${filter === f.id ? 'bg-ink text-ink-inverse font-semibold' : 'bg-surface border border-line-strong hover:bg-hover'}`}
           >
             {f.label} · <span className="num">{counts[f.id]}</span>
           </button>
@@ -79,7 +79,7 @@ const ArchiveScreen = ({ jobs, now, loading, onRestore, onUpdateStatus, onOpenJo
             return (
               <li key={jobKey(j)} className="border-b border-line last:border-b-0 grid grid-cols-[56px_minmax(0,1fr)_128px] md:grid-cols-[56px_minmax(0,1fr)_150px_80px_128px] gap-x-4 items-center px-5 max-sm:px-3 max-sm:gap-x-2.5 min-h-[60px] py-2 hover:bg-hover">
                 <RowScore score={j.suitability_score} size="sm" />
-                <button type="button" onClick={() => onOpenJob(j)} className="text-start min-w-0 flex flex-col rounded-sm">
+                <button type="button" onClick={() => onOpenJob(j)} className="text-start min-w-0 min-h-11 justify-center flex flex-col rounded-sm">
                   <span className={`truncate ${titleIsUrl ? 'font-mono text-[13px] text-ink-2' : 'font-semibold'}`} dir="auto">{title}</span>
                   <span className="truncate text-xs text-ink-3" dir="auto">{[sub, isStale(j) ? STALE_REASON : reason.kind === 'blocker' ? `⊘ ${reason.text}` : reason.text].filter(Boolean).join(' · ')}</span>
                 </button>

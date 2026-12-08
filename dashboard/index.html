@@ -3,6 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <!-- PWA (T29): התקנה כאפליקציה מהטלפון. בלי service worker: לא נדרש להתקנה, ולא שומרים cache של API עם טוקן -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="JobMatch" />
+    <!-- התוכן נמשך מתחת לפס הסטטוס; הריווח העליון מ-var(--safe-top) ב-tokens.css -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#F4F3EF" media="(prefers-color-scheme: light)" />

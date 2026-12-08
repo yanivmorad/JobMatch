@@ -18,7 +18,7 @@ export const ToastProvider = ({ children }) => {
       {children}
       <div
         aria-live="polite"
-        className="fixed z-[120] bottom-[calc(76px+env(safe-area-inset-bottom))] lg:bottom-6 inset-x-0 flex flex-col items-center gap-2 pointer-events-none px-4"
+        className="fixed z-[120] bottom-[calc(var(--bottom-nav-h)+16px+var(--safe-bottom))] lg:bottom-6 inset-x-0 flex flex-col items-center gap-2 pointer-events-none px-4"
       >
         {toasts.map((t) => (
           <div
@@ -122,7 +122,7 @@ export const MenuItem = ({ onSelect, close, children, hint, tone, icon: Icon, cu
     type="button"
     role="menuitem"
     onClick={() => { close?.(); onSelect?.(); }}
-    className={`w-full text-start px-3.5 py-2 flex items-start gap-2.5 hover:bg-hover focus:bg-hover outline-none ${current ? 'bg-accent-soft' : ''}`}
+    className={`w-full text-start px-3.5 py-2 touch:min-h-11 touch:py-2.5 flex items-start gap-2.5 hover:bg-hover focus:bg-hover outline-none ${current ? 'bg-accent-soft' : ''}`}
   >
     {Icon && <Icon size={16} className={`mt-0.5 shrink-0 ${tone === 'danger' ? 'text-danger' : 'text-ink-2'}`} aria-hidden />}
     <span className="flex flex-col">

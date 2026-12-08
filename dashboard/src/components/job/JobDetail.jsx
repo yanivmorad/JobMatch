@@ -34,7 +34,7 @@ const Header = ({ job }) => {
         {host && job.url?.startsWith('http') && (
           <>
             <span aria-hidden>·</span>
-            <a href={job.url} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline inline-flex items-center gap-1" dir="ltr">
+            <a href={job.url} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline inline-flex items-center gap-1 touch:min-h-11" dir="ltr">
               {host}<ExternalLink size={12} aria-hidden />
             </a>
           </>
@@ -127,7 +127,7 @@ const FullDescription = ({ text }) => {
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink-2 hover:text-ink"
+        className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink-2 hover:text-ink touch:min-h-11"
       >
         <ChevronDown size={16} className={`transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden />
         {open ? 'הסתרת תיאור המשרה המקורי' : 'תיאור המשרה המקורי'}
@@ -372,7 +372,7 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
         )}
       </div>
 
-      <footer className={`shrink-0 border-t border-line bg-surface flex flex-wrap items-center gap-2 ${layout === 'pane' ? 'px-9 max-xl:px-7 py-3.5' : 'px-5 max-sm:px-4 py-3 pb-[max(12px,env(safe-area-inset-bottom))] sticky bottom-0'}`}>
+      <footer className={`shrink-0 border-t border-line bg-surface flex flex-wrap items-center gap-2 ${layout === 'pane' ? 'px-9 max-xl:px-7 py-3.5' : 'px-5 max-sm:px-4 py-3 pb-[max(12px,var(--safe-bottom))] sticky bottom-0'}`}>
         {external && (
           <Button variant="accent" href={job.url} className="max-sm:px-3">
             <span className="max-sm:hidden">לדף המשרה</span><span className="sm:hidden">למשרה</span>
@@ -413,7 +413,7 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
           label="עוד פעולות"
           align="end"
           placement="up"
-          triggerClassName="h-10 w-10 max-sm:h-11 max-sm:w-11 max-sm:ms-auto inline-flex items-center justify-center rounded-md border border-line-strong bg-surface text-ink-2 hover:bg-hover"
+          triggerClassName="h-10 w-10 touch:h-11 touch:w-11 max-sm:ms-auto inline-flex items-center justify-center rounded-md border border-line-strong bg-surface text-ink-2 hover:bg-hover"
           trigger={<MoreHorizontal size={18} aria-hidden />}
         >
           {(close) => (

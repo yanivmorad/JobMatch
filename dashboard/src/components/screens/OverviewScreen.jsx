@@ -20,7 +20,7 @@ const Panel = ({ title, action, children, className = '' }) => (
 );
 
 const LinkButton = ({ onClick, children }) => (
-  <button type="button" onClick={onClick} className="text-[13px] font-semibold text-accent hover:underline inline-flex items-center gap-1">
+  <button type="button" onClick={onClick} className="text-[13px] font-semibold text-accent hover:underline inline-flex items-center gap-1 touch:h-11 touch:-my-2">
     {children}<ArrowLeft size={14} aria-hidden />
   </button>
 );

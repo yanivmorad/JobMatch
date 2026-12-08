@@ -18,7 +18,7 @@ const FilterPill = ({ active, onClick, children }) => (
     type="button"
     aria-pressed={active}
     onClick={onClick}
-    className={`h-8 px-3.5 rounded-full text-[13px] whitespace-nowrap transition-colors ${active ? 'bg-ink text-ink-inverse font-semibold' : 'bg-surface border border-line-strong text-ink hover:bg-hover'}`}
+    className={`h-8 touch:h-11 px-3.5 touch:px-4 rounded-full text-[13px] whitespace-nowrap transition-colors ${active ? 'bg-ink text-ink-inverse font-semibold' : 'bg-surface border border-line-strong text-ink hover:bg-hover'}`}
   >
     {children}
   </button>

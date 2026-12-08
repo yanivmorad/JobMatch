@@ -57,7 +57,7 @@ const Badge = ({ badge }) => {
 
 // סרגל צד (דסקטופ, ≥1024px)
 export const Rail = ({ activeTab, onNavigate, badges, footer }) => (
-  <nav aria-label="ניווט ראשי" className="hidden lg:flex w-[232px] shrink-0 flex-col gap-1 px-3.5 py-5 border-e border-line h-dvh sticky top-0">
+  <nav aria-label="ניווט ראשי" className="hidden lg:flex w-[232px] shrink-0 flex-col gap-1 px-3.5 py-5 pt-[calc(20px+var(--safe-top))] border-e border-line h-dvh sticky top-0">
     <button type="button" onClick={() => onNavigate('dashboard')} className="px-2.5 pt-1 pb-5 w-fit rounded-md" aria-label="JobMatch, לסקירה">
       <Logo />
     </button>
@@ -88,7 +88,7 @@ export const Rail = ({ activeTab, onNavigate, badges, footer }) => (
 export const BottomNav = ({ activeTab, onNavigate, badges }) => (
   <nav
     aria-label="ניווט ראשי"
-    className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-surface border-t border-line grid grid-cols-6 pb-[env(safe-area-inset-bottom)]"
+    className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-surface border-t border-line grid grid-cols-6 pb-safe px-safe"
   >
     {TABS.map((t) => {
       const active = activeTab === t.id;

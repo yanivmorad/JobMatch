@@ -15,6 +15,7 @@ import Button from './ui/Button';
 import { Notice, ToastProvider } from './ui/Feedback';
 import { useToast } from '../hooks/useToast';
 import { useOpenJob } from '../hooks/useOpenJob';
+import { useKeyboardInset } from '../hooks/useKeyboardInset';
 import { useIsDesktop } from '../hooks/useMediaQuery';
 import { taskService } from '../services/taskService';
 import { isFailed, isInPipeline, isProcessing } from '../constants/jobStatus';
@@ -51,6 +52,7 @@ const Dashboard = () => {
   const [searchQuery, setSearchQuery] = useState('');
   // דף המשרה (T28): משרה פתוחה אחת לכל הדשבורד, ב-#/job/<id>. כל מסך פותח דרך openJob
   const { openId, openJob, closeJob } = useOpenJob();
+  useKeyboardInset();
   const isDesktop = useIsDesktop();
   // כל מודלי ה-AI בהפסקה (המכסה היומית החינמית של Gemini נוצלה) - עד מתי
   const [aiPausedUntil, setAiPausedUntil] = useState(null);
@@ -330,7 +332,7 @@ const Dashboard = () => {
         badges={badges}
         footer={<RunMini runJobs={allRunJobs} onOpen={() => navigate('add')} />}
       />
-      <div className="flex-1 min-w-0 flex flex-col pb-[calc(60px+env(safe-area-inset-bottom))] lg:pb-0 lg:h-dvh">
+      <div className="flex-1 min-w-0 flex flex-col px-safe pb-[calc(var(--bottom-nav-h)+var(--safe-bottom))] lg:pb-0 lg:h-dvh">
         <TopBar
           title={tab.label}
           subtitle={subtitles[activeTab]}
