@@ -31,6 +31,29 @@
   --skeleton: #E6E4DE;
   --scrim: rgba(23, 25, 28, 0.42);
   --shadow-overlay: 0 16px 40px -12px rgba(23, 25, 28, 0.22), 0 0 0 1px rgba(23, 25, 28, 0.06);
+
+  /* מסך הטלפון (T29). המקום היחיד שקורא ל-env(safe-area-inset-*): השאר דרך המשתנים או
+     ה-utilities pt-safe / pb-safe / px-safe ב-index.css.
+     safe-x סימטרי (המקסימום של שני הצדדים) כדי לעבוד עם padding-inline בלי left/right. */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-x: max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+  /* גובה הניווט התחתון (מתחת ל-lg) */
+  --bottom-nav-h: 60px;
+  /* כמה מהמסך המקלדת מכסה. מתעדכן מ-visualViewport (hooks/useKeyboardInset.js) */
+  --keyboard-inset: 0px;
+  /* איפה פס פעולות sticky נעצר: מעל הניווט התחתון, ומעל המקלדת כשהיא פתוחה */
+  --sticky-bottom: calc(var(--bottom-nav-h) + var(--safe-bottom));
+}
+
+:root[data-keyboard="open"] {
+  --sticky-bottom: var(--keyboard-inset);
+}
+
+@media (min-width: 1024px) {
+  :root {
+    --sticky-bottom: 0px;
+  }
 }
 
 @media (prefers-color-scheme: dark) {

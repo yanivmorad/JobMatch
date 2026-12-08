@@ -11,10 +11,10 @@ const VARIANTS = {
 };
 
 const SIZES = {
-  sm: 'h-8 px-3 text-[13px] gap-1.5 rounded-md',
-  md: 'h-10 px-4 text-sm gap-2 rounded-md max-sm:h-11',
-  icon: 'h-10 w-10 justify-center rounded-md max-sm:h-11 max-sm:w-11',
-  iconSm: 'h-8 w-8 justify-center rounded-md',
+  sm: 'h-8 px-3 text-[13px] gap-1.5 rounded-md touch:h-11 touch:px-3.5',
+  md: 'h-10 px-4 text-sm gap-2 rounded-md touch:h-11',
+  icon: 'h-10 w-10 justify-center rounded-md touch:h-11 touch:w-11',
+  iconSm: 'h-8 w-8 justify-center rounded-md touch:h-11 touch:w-11',
 };
 
 // כפתור אחד לכל הדשבורד. href הופך אותו לקישור (נפתח בטאב חדש כשהוא חיצוני).

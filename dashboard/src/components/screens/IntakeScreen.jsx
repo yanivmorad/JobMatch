@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, Ban, Check, Loader2, Sparkles } from 'lucide-react';
+import { AlertCircle, Ban, Check, Loader2, Sparkles, X } from 'lucide-react';
 import Button from '../ui/Button';
 import Dialog from '../ui/Dialog';
 import { useConfirm } from '../../hooks/useConfirm';
@@ -11,30 +11,45 @@ import { isFailed } from '../../constants/jobStatus';
 import { runSummary } from '../../utils/queueView';
 import { feedRunCounts } from '../../utils/feed';
 import { jobKey, runCounts } from '../../utils/jobView';
+import {
+  MAX_RAW_TEXT_CHARS, countLinks, formatCount, previewDelay, shouldPreview, textLimit,
+} from '../../utils/intakeText';
 
 const EMPTY_PREVIEW = { text: '', jobs: [], ignored: [], titles: {} };
 const fieldCls = 'w-full rounded-md border border-line-strong bg-surface px-3.5 py-3 leading-relaxed resize-none focus:outline-2 focus:outline-accent focus:outline-offset-1';
+// T29: שדה טקסט ארוך גדל עם התוכן עד גובה מקסימלי, ומשם גולל בפנים (הדבקה של עשרות הודעות)
+const growCls = 'field-sizing-content overflow-y-auto';
+// פס הפעולות בתחתית: נשאר על המסך מעל הניווט התחתון, ומעל המקלדת כשהיא פתוחה (.sticky-actions)
+const actionsCls = 'sticky-actions mt-auto -mx-5 max-sm:-mx-4 px-5 max-sm:px-4 py-3 border-t border-line flex flex-wrap items-center gap-3';
 
 // --- הדבקה חופשית: השרת מחלץ את קישורי המשרות (אותה לוגיקה שתשמש גם את הבוט) ---
 const RawImport = ({ rawInput, setRawInput, duplicateJobs, setDuplicateJobs, submitStatus, onSubmit }) => {
   const [preview, setPreview] = useState(EMPTY_PREVIEW);
   const hasText = rawInput.trim().length > 0;
+  const limit = textLimit(rawInput.length);
+  const canPreview = shouldPreview(rawInput);
+  // ספירה מקומית ומיידית; הזיהוי של השרת (משרה או לא) מגיע אחרי ה-debounce
+  const linkCount = useMemo(() => countLinks(rawInput), [rawInput]);
 
   useEffect(() => {
-    if (!hasText) return undefined;
+    if (!canPreview) return undefined;
+    let stale = false;
     const timer = setTimeout(() => {
       taskService.extractLinks(rawInput)
-        .then((res) => setPreview({ text: rawInput, jobs: res.jobs, ignored: res.ignored, titles: res.titles || {} }))
-        .catch(() => setPreview({ ...EMPTY_PREVIEW, text: rawInput, error: true }));
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [rawInput, hasText]);
+        .then((res) => { if (!stale) setPreview({ text: rawInput, jobs: res.jobs, ignored: res.ignored, titles: res.titles || {} }); })
+        .catch(() => { if (!stale) setPreview({ ...EMPTY_PREVIEW, text: rawInput, error: true }); });
+    }, previewDelay(rawInput.length));
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [rawInput, canPreview]);
 
-  const links = hasText ? preview.jobs : [];
-  const ignored = hasText ? preview.ignored : [];
-  const titles = hasText ? preview.titles : {};
-  const checking = hasText && preview.text !== rawInput;
-  const previewError = hasText && preview.error;
+  const links = canPreview ? preview.jobs : [];
+  const ignored = canPreview ? preview.ignored : [];
+  const titles = canPreview ? preview.titles : {};
+  const checking = canPreview && preview.text !== rawInput;
+  const previewError = canPreview && preview.error;
   const sending = submitStatus === 'sending';
 
   const send = () => {
@@ -43,15 +58,27 @@ const RawImport = ({ rawInput, setRawInput, duplicateJobs, setDuplicateJobs, sub
     setDuplicateJobs([]);
     onSubmit(text);
   };
+  const clear = () => {
+    setRawInput('');
+    setDuplicateJobs([]);
+  };
 
   let heading = 'הקישורים שיזוהו יופיעו כאן';
-  if (checking) heading = 'מזהה קישורי משרות…';
+  if (limit.over) heading = 'הטקסט ארוך מדי לזיהוי';
+  else if (checking) heading = 'מזהה קישורי משרות…';
   else if (previewError) heading = 'השרת לא זמין, אי אפשר לזהות קישורים';
   else if (hasText) heading = links.length ? `זוהו ${links.length} ${links.length === 1 ? 'משרה' : 'משרות'}` : 'לא נמצאו קישורי משרות';
 
   return (
     <div className="flex flex-col gap-3 flex-1 min-h-0">
-      <label htmlFor="raw-input" className="text-xs font-semibold text-ink-2">הדבקה מוואטסאפ, לינקדאין או רשימת קישורים</label>
+      <div className="flex items-center gap-2 min-h-8">
+        <label htmlFor="raw-input" className="flex-1 min-w-0 text-xs font-semibold text-ink-2">הדבקה מוואטסאפ, לינקדאין או רשימת קישורים</label>
+        {hasText && (
+          <Button size="sm" variant="ghost" onClick={clear} className="-me-2 shrink-0">
+            <X size={14} aria-hidden />נקה
+          </Button>
+        )}
+      </div>
       <textarea
         id="raw-input"
         value={rawInput}
@@ -61,9 +88,25 @@ const RawImport = ({ rawInput, setRawInput, duplicateJobs, setDuplicateJobs, sub
         }}
         rows={8}
         placeholder="הדבק כאן הודעות, פוסטים או רשימת קישורים. אפשר כמה הודעות יחד."
-        className={`${fieldCls} min-h-44`}
+        className={`${fieldCls} ${growCls} min-h-44 max-h-[45dvh]`}
+        aria-describedby="raw-input-stats"
+        aria-invalid={limit.over || undefined}
+        autoComplete="off"
+        autoCorrect="off"
+        spellCheck={false}
         dir="auto"
       />
+      <p id="raw-input-stats" className={`-mt-1 text-xs num flex flex-wrap gap-x-2 ${limit.over ? 'text-danger font-semibold' : limit.near ? 'text-warn' : 'text-ink-3'}`}>
+        <span>{formatCount(rawInput.length)} / {formatCount(MAX_RAW_TEXT_CHARS)} תווים</span>
+        <span aria-hidden>·</span>
+        <span>{linkCount} {linkCount === 1 ? 'קישור' : 'קישורים'} בטקסט</span>
+      </p>
+      {limit.over && (
+        <p role="alert" className="flex items-start gap-2 text-[13px] text-danger font-medium">
+          <AlertCircle size={15} className="mt-0.5 shrink-0" aria-hidden />
+          הטקסט ארוך מדי: עד {formatCount(MAX_RAW_TEXT_CHARS)} תווים בכל שליחה. מחק חלק מההודעות, או שלח אותן בשתי פעמים.
+        </p>
+      )}
       <div className="flex items-center gap-2 pt-1" aria-live="polite">
         <h3 className={`text-[13px] font-bold flex-1 flex items-center gap-1.5 ${previewError ? 'text-danger' : ''}`}>
           {checking && <Loader2 size={14} className="animate-spin text-ink-3" aria-hidden />}
@@ -96,9 +139,9 @@ const RawImport = ({ rawInput, setRawInput, duplicateJobs, setDuplicateJobs, sub
       {submitStatus === 'success' && (
         <p role="status" className="flex items-center gap-2 text-[13px] text-go font-medium"><Check size={15} strokeWidth={2.6} aria-hidden />נשלח. כל קישור מופיע ב"איפה כל קישור עומד" עם השלב שלו.</p>
       )}
-      <div className="mt-auto pt-3 border-t border-line flex flex-wrap items-center gap-3">
-        <span className="flex-1 text-xs text-ink-3 min-w-40">פרמטרי מעקב (utm) יוסרו אוטומטית</span>
-        <Button variant="primary" onClick={send} disabled={links.length === 0 || checking || sending}>
+      <div className={actionsCls}>
+        <span className="flex-1 text-xs text-ink-3 min-w-40 max-sm:hidden">פרמטרי מעקב (utm) יוסרו אוטומטית</span>
+        <Button variant="primary" onClick={send} disabled={links.length === 0 || checking || sending || limit.over} className="max-sm:flex-1 justify-center">
           {sending ? <><Loader2 size={16} className="animate-spin" aria-hidden />שולח…</> : `שליחת ${links.length || ''} ${links.length === 1 ? 'משרה' : 'משרות'} לעיבוד`.replace('  ', ' ')}
         </Button>
       </div>
@@ -115,10 +158,13 @@ const ManualText = ({ textTitle, setTextTitle, textUrl, setTextUrl, textInput, s
     <label className="flex flex-col gap-1.5 text-xs font-semibold text-ink-2">קישור למשרה (לא חובה)
       <input
         type="url"
+        inputMode="url"
         value={textUrl}
         onChange={(e) => setTextUrl(e.target.value)}
         placeholder="https://… הקישור שממנו הגיע הטקסט"
         className={`${fieldCls} py-2.5 text-sm font-normal text-ink text-start`}
+        autoCapitalize="off"
+        autoCorrect="off"
         dir="ltr"
       />
     </label>
@@ -128,14 +174,14 @@ const ManualText = ({ textTitle, setTextTitle, textUrl, setTextUrl, textInput, s
         onChange={(e) => setTextInput(e.target.value)}
         rows={10}
         placeholder="הדבק כאן את תיאור המשרה המלא."
-        className={`${fieldCls} min-h-56 flex-1 text-sm font-normal text-ink`}
+        className={`${fieldCls} ${growCls} min-h-56 max-h-[50dvh] flex-1 text-sm font-normal text-ink`}
         dir="auto"
       />
     </label>
     {submitStatus === 'error' && <p role="alert" className="text-[13px] text-danger font-medium">השליחה נכשלה. בדוק שהשרת פועל ונסה שוב.</p>}
     {submitStatus === 'success' && <p role="status" className="text-[13px] text-go font-medium">נשלח לניתוח.</p>}
-    <div className="pt-3 border-t border-line flex items-center gap-3">
-      <span className="flex-1 text-xs text-ink-3 num">{textInput.length.toLocaleString('he-IL')} תווים</span>
+    <div className={actionsCls}>
+      <span className="flex-1 text-xs text-ink-3 num">{formatCount(textInput.length)} תווים</span>
       <Button variant="primary" onClick={() => onSubmit(textInput, textTitle, textUrl)} disabled={!textInput.trim() || submitStatus === 'sending'}>
         {submitStatus === 'sending' ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <Sparkles size={16} aria-hidden />}
         ניתוח הטקסט
@@ -249,7 +295,7 @@ const IntakeScreen = ({ pendingJobs, runJobs, onJobAdded, onOpenJob }) => {
               aria-selected={mode === t.id}
               aria-controls={`panel-${t.id}`}
               onClick={() => setMode(t.id)}
-              className={`h-9 px-3.5 rounded-md ${mode === t.id ? 'bg-page font-semibold text-ink' : 'text-ink-2 hover:text-ink hover:bg-hover'}`}
+              className={`h-9 touch:h-11 px-3.5 rounded-md ${mode === t.id ? 'bg-page font-semibold text-ink' : 'text-ink-2 hover:text-ink hover:bg-hover'}`}
             >
               {t.label}
             </button>

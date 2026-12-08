@@ -23,7 +23,7 @@ test('countLinks counts distinct http(s) and www links', () => {
 });
 
 test('a paste of ~50 messages with ~80 links is counted quickly', () => {
-  const text = Array.from({ length: 80 }, (_, i) => message(i)).join('').repeat(4);
+  const text = Array.from({ length: 80 }, (_, i) => message(i)).join('').repeat(8);
   assert.ok(text.length > 30_000);
   const start = performance.now();
   assert.equal(t.countLinks(text), 80);

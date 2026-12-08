@@ -23,7 +23,7 @@ const AppCard = ({ job, now, onOpen, onUpdateStatus }) => {
   const next = i >= 0 ? PIPELINE_STAGES[i + 1] : null;
   return (
     <article className="bg-surface rounded-xl shadow-[0_0_0_1px_var(--line)] p-3.5 flex flex-col gap-2.5">
-      <button type="button" onClick={() => onOpen(job)} className="text-start flex gap-3 items-start rounded-md -m-1 p-1 hover:bg-hover">
+      <button type="button" onClick={() => onOpen(job)} className="text-start flex gap-3 items-start rounded-md -m-1 p-1 touch:min-h-12 hover:bg-hover">
         <span className="flex-1 min-w-0">
           <span className="block truncate font-semibold" dir="auto">{title}</span>
           <span className="block truncate text-[13px] text-ink-2" dir="auto">{sub || 'חברה לא ידועה'}</span>
@@ -33,7 +33,7 @@ const AppCard = ({ job, now, onOpen, onUpdateStatus }) => {
         )}
       </button>
       <span className="text-xs text-ink-3">{sinceLabel(job, now)}</span>
-      <div className="flex gap-1.5">
+      <div className="flex gap-1.5 touch:gap-2">
         {next ? (
           <Button size="sm" variant="secondary" className="flex-1 justify-center !bg-accent-soft !text-accent !border-transparent font-semibold" onClick={() => onUpdateStatus(job.url, next)}>
             {STATUS_CONFIG[next].label}<ArrowLeft size={14} aria-hidden />

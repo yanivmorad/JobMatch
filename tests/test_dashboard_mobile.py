@@ -126,8 +126,10 @@ def test_bottom_nav_and_job_page_use_safe_area():
     assert "pb-safe" in bottom_nav and "px-safe" in bottom_nav
     # דף המשרה במסך מלא (Dialog sheet): ראש מתחת לשעון / ה-notch, וצדדים בלנדסקייפ
     dialog = _read(SRC / "components" / "ui" / "Dialog.jsx")
-    assert "max-md:pt-safe" in dialog
-    assert "px-safe" in dialog
+    sheet = re.search(r"const panelCls = variant === 'sheet'\s*\?\s*`([^`]*)`", dialog).group(1)
+    assert "pt-safe" in sheet and "px-safe" in sheet
+    # המקלדת לא מסתירה את תחתית הדף / הדיאלוג
+    assert "bottom-[var(--keyboard-inset)]" in sheet
     assert "var(--safe-bottom)" in dialog
     top_bar = _read(SRC / "components" / "layout" / "TopBar.jsx")
     assert "pt-safe" in top_bar

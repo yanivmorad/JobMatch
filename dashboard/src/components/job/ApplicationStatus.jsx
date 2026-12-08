@@ -11,7 +11,7 @@ export const CloseMenu = ({ job, onUpdateStatus, label = 'סגירה', compact =
   return (
     <Menu
       label={`סגירה או העברה של ${job.job_title || 'המשרה'}`}
-      triggerClassName={`inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-surface hover:bg-hover text-ink ${compact ? 'h-8 px-2.5 text-[13px]' : 'h-10 px-3 text-sm'}`}
+      triggerClassName={`inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-surface hover:bg-hover text-ink ${compact ? 'h-8 px-2.5 text-[13px]' : 'h-10 px-3 text-sm'} touch:h-11`}
       trigger={<>{label}<ChevronDown size={14} aria-hidden /></>}
     >
       {(close) => (
@@ -48,7 +48,7 @@ const ApplicationStepper = ({ job, onUpdateStatus, size = 'md' }) => {
   const status = job.application_status || 'pending';
   const currentIndex = PIPELINE_STAGES.indexOf(status);
   const closed = STATUS_CONFIG[status]?.closed;
-  const h = size === 'sm' ? 'h-8 text-[13px] px-2.5' : 'h-9 text-sm px-3';
+  const h = `${size === 'sm' ? 'h-8 text-[13px] px-2.5' : 'h-9 text-sm px-3'} touch:h-11`;
   return (
     <div className="flex flex-wrap items-center gap-2">
       <div role="group" aria-label="שלב ההגשה" className="inline-flex items-center gap-1 p-1 rounded-md bg-surface shadow-[0_0_0_1px_var(--line)] max-w-full overflow-x-auto">
@@ -94,7 +94,7 @@ export const StatusMenu = ({ job, onUpdateStatus }) => {
   return (
     <Menu
       label={`סטטוס: ${STATUS_CONFIG[current]?.label || current}. שינוי`}
-      triggerClassName={`h-8 px-2.5 inline-flex items-center gap-1 rounded-md text-[13px] hover:bg-hover ${current === 'rejected' ? 'text-danger font-semibold' : 'text-ink-2'}`}
+      triggerClassName={`h-8 touch:h-11 px-2.5 inline-flex items-center gap-1 rounded-md text-[13px] hover:bg-hover ${current === 'rejected' ? 'text-danger font-semibold' : 'text-ink-2'}`}
       trigger={<>{STATUS_CONFIG[current]?.label || current}<ChevronDown size={13} aria-hidden /></>}
     >
       {(close) => Object.entries(STATUS_CONFIG).map(([k, cfg]) => (

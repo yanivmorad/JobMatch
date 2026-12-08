@@ -42,6 +42,11 @@
   #root {
     height: 100%;
   }
+  html {
+    /* iOS בלנדסקייפ לא מגדיל טקסט לבד */
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
   body {
     margin: 0;
     background: var(--bg);
@@ -83,6 +88,27 @@
   }
 }
 
+/* touch: מכשיר מגע או מסך צר. מטרות לחיצה של 44px (touch:h-11) בלי לשנות את הדסקטופ עם עכבר */
+@custom-variant touch {
+  @media (pointer: coarse) {
+    @slot;
+  }
+  @media (max-width: 767.98px) {
+    @slot;
+  }
+}
+
+/* safe-area (T29): המשתנים ב-tokens.css. pt-safe לראש מסך מלא, pb-safe לתחתית, px-safe לצדדים בלנדסקייפ */
+@utility pt-safe {
+  padding-top: var(--safe-top);
+}
+@utility pb-safe {
+  padding-bottom: var(--safe-bottom);
+}
+@utility px-safe {
+  padding-inline: var(--safe-x);
+}
+
 /* utility (לא component) כדי ש-lg:scroll-area יעבוד */
 @utility scroll-area {
   overflow-y: auto;
@@ -112,6 +138,22 @@
   .skeleton {
     background: var(--skeleton);
     border-radius: 4px;
+  }
+  /* פס פעולות שנשאר נגיש: מעל הניווט התחתון, ומעל המקלדת כשהיא פתוחה (--sticky-bottom ב-tokens.css) */
+  .sticky-actions {
+    position: sticky;
+    bottom: var(--sticky-bottom);
+    z-index: 10;
+    background: var(--surface);
+  }
+}
+
+/* iOS מגדיל את הדף כשנכנסים לשדה עם גופן קטן מ-16px. מחוץ ל-@layer כדי לגבור על text-sm של Tailwind */
+@media (pointer: coarse), (max-width: 767.98px) {
+  input,
+  textarea,
+  select {
+    font-size: max(16px, 1em);
   }
 }
 
