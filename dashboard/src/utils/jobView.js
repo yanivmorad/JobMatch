@@ -152,6 +152,14 @@ export const daysSince = (iso, now = Date.now()) => {
   return Number.isNaN(t) ? null : Math.floor((now - t) / 86400000);
 };
 
+// T34: הגשה בשלב applied בלי עדכון 14 יום ומעלה מסומנת בכרטיס. לפי applied_at, ובלעדיו updated_at
+export const STALE_APPLICATION_DAYS = 14;
+export const isStaleApplication = (job, now = Date.now()) => {
+  if (job.application_status !== 'applied') return false;
+  const d = daysSince(job.applied_at || job.updated_at, now);
+  return d !== null && d >= STALE_APPLICATION_DAYS;
+};
+
 export const isSameDay = (iso, now = Date.now()) => {
   if (!iso) return false;
   const d = new Date(iso);
