@@ -53,8 +53,9 @@ def test_job_page_main_buttons_follow_the_recommendation():
     assert "decisionPrimary(" in src
     footer = _footer(src)
     assert "הגשתי" in footer and "לא רלוונטי" in footer
-    # שני כפתורי ההחלטה ברוחב שווה בנייד, ושניהם לפי decisionVariant
-    assert footer.count("className={decisionCls}") == 2
+    # שני כפתורי ההחלטה (ועוד "נסה שוב" של משרה שנכשלה, T33) ברוחב שווה בנייד; ההחלטה לפי decisionVariant
+    assert footer.count("className={decisionCls}") == 3
+    assert "נסה שוב" in footer and footer.count('variant="primary"') == 1
     assert re.search(r"const decisionCls = '[^']*max-sm:flex-1", src)
     assert footer.count("variant={decisionVariant(") == 2
 

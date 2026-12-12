@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { decisionPrimary, relativeTime, verdictChip } from '../../dashboard/src/utils/jobView.js';
+import { decisionPrimary, isStaleApplication, relativeTime, verdictChip } from '../../dashboard/src/utils/jobView.js';
 
 // "עכשיו" קבוע בשעון המקומי: 9.12.2026 בשעה 12:00
 const NOW = new Date(2026, 11, 9, 12, 0, 0).getTime();
@@ -75,4 +75,15 @@ test('decisionPrimary: no recommendation -> by score band, none for a partial ma
   assert.equal(decisionPrimary({ suitability_score: 30 }), 'not_relevant');
   assert.equal(decisionPrimary({ suitability_score: 60 }), null);
   assert.equal(decisionPrimary({ recommendation: 'אולי' }), null);
+});
+
+// T34: הגשה שלא התעדכנה 14 יום
+test('isStaleApplication: 13 no, 14 yes, other stage no, applied_at missing falls back to updated_at', () => {
+  const a = (status, applied, updated) => ({ application_status: status, applied_at: applied && ago(applied), updated_at: updated && ago(updated) });
+  assert.equal(isStaleApplication(a('applied', 13 * DAY), NOW), false);
+  assert.equal(isStaleApplication(a('applied', 14 * DAY), NOW), true);
+  assert.equal(isStaleApplication(a('interview', 40 * DAY, 40 * DAY), NOW), false);
+  assert.equal(isStaleApplication(a('applied', null, 20 * DAY), NOW), true);
+  assert.equal(isStaleApplication(a('applied', null, 2 * DAY), NOW), false);
+  assert.equal(isStaleApplication({ application_status: 'applied' }, NOW), false);
 });

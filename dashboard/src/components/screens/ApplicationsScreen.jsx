@@ -5,7 +5,7 @@ import { EmptyState } from '../ui/Feedback';
 import { RowScore } from '../ui/Score';
 import { CloseMenu } from '../job/ApplicationStatus';
 import { PIPELINE_STAGES, STATUS_CONFIG } from '../../constants/statusConfig';
-import { daysSince, jobHeading, jobKey } from '../../utils/jobView';
+import { daysSince, isStaleApplication, jobHeading, jobKey } from '../../utils/jobView';
 
 const sinceLabel = (job, now) => {
   const stage = job.application_status;
@@ -31,6 +31,9 @@ const AppCard = ({ job, now, onOpen, onUpdateStatus }) => {
         </span>
         <RowScore score={job.suitability_score} size="sm" />
       </button>
+      {isStaleApplication(job, now) && (
+        <span className="self-start text-xs font-semibold text-warn bg-warn-soft rounded-full px-2 leading-5">אין עדכון 14+ יום</span>
+      )}
       <div className="flex items-center gap-1.5 touch:gap-2">
         <span className="flex-1 min-w-0 text-[13px] text-ink-2 truncate">
           {next ? sinceLabel(job, now) : STATUS_CONFIG[status]?.closed ? `נסגר: ${STATUS_CONFIG[status].label}` : `${sinceLabel(job, now)} · השלב האחרון`}

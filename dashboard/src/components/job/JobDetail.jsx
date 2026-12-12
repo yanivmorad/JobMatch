@@ -264,9 +264,10 @@ const FailedState = ({ job, onAction, onRetry, descLoading = false, descError = 
             שמירה וניתוח
           </Button>
         )}
-        {/* לא בזמן טעינת התיאור: בסופה הרכיב נטען מחדש (key), ולחיצה שנייה הייתה אפשרית */}
-        {!isManualJob(job) && (
-          <Button variant={manual ? 'secondary' : 'primary'} onClick={retry} disabled={Boolean(busy) || descLoading}>
+        {/* "נסה שוב" הראשי עבר לפס הפעולות (T33). בגוף נשאר רק כשהדבקת הטקסט היא הראשית.
+            לא בזמן טעינת התיאור: בסופה הרכיב נטען מחדש (key), ולחיצה שנייה הייתה אפשרית */}
+        {manual && !isManualJob(job) && (
+          <Button variant="secondary" onClick={retry} disabled={Boolean(busy) || descLoading}>
             {busy === 'retry' ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <RefreshCw size={16} aria-hidden />}
             נסה שוב
           </Button>
@@ -336,6 +337,9 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
 
   const verdict = verdictOf(job);
   const deciding = completed && pending;
+  // T33: משרה שנכשלה וניתנת לניסיון חוזר - "נסה שוב" הוא הפעולה הראשית בפס. כשצריך הדבקת טקסט, ההדבקה ראשית ואין כאן כפתור
+  const retryable = failed && !gone && !needsManualContent(job.status) && !manual;
+  const secondaryStacked = deciding || retryable;
   const primary = decisionPrimary(job);
   // הבולט: "הגשתי" ירוק מלא / "לא רלוונטי" כהה מלא. בלי בולט (התאמה חלקית בלי המלצה): "הגשתי" ירוק רך
   const decisionVariant = (status) => {
@@ -398,6 +402,12 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
             </Button>
           </>
         )}
+        {retryable && (
+          <Button variant="primary" onClick={reanalyze} disabled={Boolean(busy) || detailsStatus === 'loading'} className={decisionCls}>
+            {busy === 'retry' ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <RefreshCw size={16} aria-hidden />}
+            נסה שוב
+          </Button>
+        )}
         {context === 'archive' && (
           <Button variant="secondary" onClick={() => onAction(job, 'none')}>
             <RotateCcw size={16} aria-hidden />החזרה ללוח
@@ -405,10 +415,10 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
         )}
         <span className="flex-1 max-sm:hidden" />
         {external && (
-          <Button variant="secondary" href={job.url} aria-label="לפתיחת המשרה באתר" className={deciding ? stackedCls : 'max-sm:px-3'}>
-            <ExternalLink size={deciding ? 16 : 15} aria-hidden />
+          <Button variant="secondary" href={job.url} aria-label="לפתיחת המשרה באתר" className={secondaryStacked ? stackedCls : 'max-sm:px-3'}>
+            <ExternalLink size={secondaryStacked ? 16 : 15} aria-hidden />
             <span className="max-sm:hidden">לפתיחת המשרה באתר</span>
-            <span className="sm:hidden" aria-hidden>{deciding ? 'לאתר' : 'לאתר המשרה'}</span>
+            <span className="sm:hidden" aria-hidden>{secondaryStacked ? 'לאתר' : 'לאתר המשרה'}</span>
           </Button>
         )}
         {completed && !manual && (
@@ -428,7 +438,7 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
           label="עוד פעולות"
           align="end"
           placement="up"
-          triggerClassName={`h-10 touch:h-11 inline-flex items-center justify-center gap-1.5 px-3 rounded-md border border-line-strong bg-surface text-sm font-medium text-ink-2 hover:bg-hover ${deciding ? stackedCls : 'max-sm:ms-auto'}`}
+          triggerClassName={`h-10 touch:h-11 inline-flex items-center justify-center gap-1.5 px-3 rounded-md border border-line-strong bg-surface text-sm font-medium text-ink-2 hover:bg-hover ${secondaryStacked ? stackedCls : 'max-sm:ms-auto'}`}
           trigger={<><MoreHorizontal size={18} aria-hidden /><span aria-hidden>עוד</span></>}
         >
           {(close) => (
