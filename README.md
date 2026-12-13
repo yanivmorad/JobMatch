@@ -55,6 +55,10 @@ run_server.bat                                       # or: python -m uvicorn src
 cd dashboard && npm ci && npm run dev                # http://localhost:5173 (talks to :8000)
 ```
 
+Dashboard work without a real server, DB or keys: `python scripts/mock_api.py` (port 8765, in-memory
+fake data covering every job status), then `VITE_API_URL=http://127.0.0.1:8765 npm run dev -- --port 5180`
+(or the `mock-api` + `dashboard-mock` entries in `.claude/launch.json`). See `dashboard/README.md`.
+
 ### Tests
 
 ```bash
