@@ -1,0 +1,503 @@
+"""
+שרת API מדומה לדשבורד: בלי DB, בלי רשת, בלי Gemini/Jina ובלי מפתחות.
+
+הרצה (מתוך שורש הריפו):
+    .venv/Scripts/python.exe scripts/mock_api.py [--port 8765]
+ואז הדשבורד מול המוק: ב-`.claude/launch.json` "mock-api" ו-"dashboard-mock"
+(VITE_API_URL=http://127.0.0.1:8765, פורט 5180).
+
+- מממש כל נתיב ש-`dashboard/src/services/taskService.js` קורא לו (בדיקה: tests/test_mock_api.py).
+- הנתונים בזיכרון בלבד ונטענים מחדש בכל הרצה. כל טוקן מתקבל. כל הנתונים פיקטיביים.
+- משרה חדשה (הדבקה / קישור / ידנית) מתקדמת בעצמה: בתור -> פענוח -> סריקה -> ניתוח -> מנותחת, שניה לכל שלב.
+- קישור שמכיל "fail" נכשל בסריקה (FAILED_SCRAPE), כדי לראות את הזרימה של משרה שנכשלה.
+- לא מייבא כלום מ-src/, כדי שלא יפתח חיבור ל-DB בטעות.
+"""
+import argparse
+import re
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
+
+from fastapi import Body, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+DEFAULT_PORT = 8765
+STEP_SECONDS = 1.0  # כמה זמן משרה חדשה נשארת בכל שלב בצינור
+
+# השלבים של משרה חדשה, לפי סדר
+PIPELINE = ["NEW", "RESOLVING", "SCRAPING", "ANALYZING", "COMPLETED"]
+
+# קישורים שהמוק מזהה כמשרות (בדומה ל-link_extractor האמיתי, בגרסה פשוטה)
+_JOB_HOSTS = ("linkedin.com/jobs", "comeet.com", "greenhouse.io", "lever.co", "hiremetech", "workday", "jobs.", "careers.")
+_URL_RE = re.compile(r"https?://[^\s<>\"')\]]+")
+
+app = FastAPI(title="JobMatch mock API")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+_STARTED = time.time()
+JOBS: Dict[int, Dict[str, Any]] = {}
+PROFILE: Dict[str, Dict[str, Any]] = {}
+_next_id = 1
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(dt: Optional[datetime]) -> Optional[str]:
+    return dt.isoformat() if dt else None
+
+
+def _analysis(score: int, prob: int, rec: str, summary: str, blockers: List[str], gaps: List[str]) -> dict:
+    return {
+        "suitability_score": score,
+        "acceptance_probability": prob,
+        "recommendation": rec,
+        "showstoppers": blockers,
+        "gap_analysis": gaps,
+        "job_summary_hebrew": summary,
+        "formatted_message": f"*{summary}*\nציון התאמה: {score}\nסיכוי קבלה: {prob}%",
+    }
+
+
+def _add(url: str, status: str, company: str, title: str, *, days_ago: float = 0, source: str = "mock",
+         analysis: Optional[dict] = None, application_status: str = "pending", archived: bool = False,
+         user_action: str = "none", applied_days_ago: Optional[float] = None, error_log: Optional[str] = None,
+         description: Optional[str] = None, source_url: Optional[str] = None, animate: bool = False) -> dict:
+    """מוסיף משרה לזיכרון. animate=True: מתחילה ב-NEW ומתקדמת לבד עד לסטטוס שביקשו."""
+    global _next_id
+    created = _now() - timedelta(days=days_ago)
+    job = {
+        "id": _next_id,
+        "url": url,
+        "source_url": source_url or url,
+        "status": status,
+        "company": company,
+        "job_title": title,
+        "source": source,
+        "user_action": user_action,
+        "application_status": application_status,
+        "applied_at": _iso(_now() - timedelta(days=applied_days_ago)) if applied_days_ago is not None else None,
+        "is_archived": archived,
+        "error_log": error_log,
+        "retry_count": 0,
+        "not_before": None,
+        "created_at": _iso(created),
+        "updated_at": _iso(created),
+        "scraped_at": _iso(created) if status not in ("NEW", "PENDING_RESOLVE", "RESOLVING", "FAILED_RESOLVE") else None,
+        "analyzed_at": _iso(created) if status == "COMPLETED" else None,
+        "full_description": description or f"תיאור משרה פיקטיבי עבור {title} ב-{company}.\nדרישות: ניסיון, עבודת צוות, אנגלית.",
+        "_analysis": analysis,
+        "_final": status,
+        "_anim_t0": None,
+    }
+    if animate:
+        job["status"] = "NEW"
+        job["_anim_t0"] = time.time()
+    JOBS[job["id"]] = job
+    _next_id += 1
+    return job
+
+
+def _seed() -> None:
+    JOBS.clear()
+    PROFILE.clear()
+    global _next_id
+    _next_id = 1
+    good = _analysis(88, 72, "להגיש", "משרת פיתוח Backend בחברת מוצר, התאמה גבוהה לניסיון.", [], ["ניסיון ב-Kubernetes"])
+    mid = _analysis(61, 40, "להגיש", "תפקיד מעורב: חצי פיתוח וחצי תמיכה.", [], ["ניסיון ניהולי", "Go"])
+    bad = _analysis(32, 8, "לא להגיש", "דורש 8 שנות ניסיון ותואר שני.", ["8 שנות ניסיון"], ["תואר שני", "ניסיון ניהולי"])
+    # מנותחות, ממתינות להחלטה
+    _add("https://example-jobs.test/jobs/1001", "COMPLETED", "אלפא טק", "מפתח/ת Backend", days_ago=1, analysis=good)
+    _add("https://example-jobs.test/jobs/1002", "COMPLETED", "בטא סיסטמס", "מפתח/ת Full Stack", days_ago=2, analysis=mid)
+    _add("https://example-jobs.test/jobs/1003", "COMPLETED", "גמא דאטה", "מהנדס/ת נתונים בכיר/ה", days_ago=3, analysis=bad)
+    # הוגשו: אחת טרייה, אחת ישנה (מעל 14 יום) ללא עדכון, אחת בראיון
+    _add("https://example-jobs.test/jobs/1004", "COMPLETED", "דלתא סופט", "מפתח/ת Python", days_ago=5, analysis=good,
+         application_status="applied", user_action="applied", applied_days_ago=3, archived=True)
+    _add("https://example-jobs.test/jobs/1005", "COMPLETED", "אפסילון", "מפתח/ת Node.js", days_ago=30, analysis=good,
+         application_status="applied", user_action="applied", applied_days_ago=21, archived=True)
+    _add("https://example-jobs.test/jobs/1006", "COMPLETED", "זטא לבס", "מהנדס/ת תוכנה", days_ago=12, analysis=good,
+         application_status="interview", user_action="applied", applied_days_ago=9, archived=True)
+    _add("https://example-jobs.test/jobs/1007", "COMPLETED", "אתא רשת", "מפתח/ת Frontend", days_ago=20, analysis=mid,
+         application_status="rejected", user_action="applied", applied_days_ago=15, archived=True)
+    # לא רלוונטית / ארכיון
+    _add("https://example-jobs.test/jobs/1008", "COMPLETED", "תטא מערכות", "DevOps", days_ago=8, analysis=bad,
+         application_status="not_relevant", user_action="ignored", archived=True)
+    # בעיבוד, בכל שלב
+    for i, st in enumerate(["NEW", "PENDING_RESOLVE", "RESOLVING", "WAITING_FOR_SCRAPE", "SCRAPING", "WAITING_FOR_AI", "ANALYZING"]):
+        _add(f"https://example-jobs.test/jobs/11{i:02d}", st, "Identifying...", "Identifying...", days_ago=0.01)
+    # נכשלו
+    _add("https://example-jobs.test/jobs/1201", "FAILED_RESOLVE", "Identifying...", "Identifying...", days_ago=1,
+         error_log="לא ניתן לפענח את הקישור")
+    _add("https://example-jobs.test/jobs/1202", "FAILED_SCRAPE", "יוטא", "מפתח/ת Java", days_ago=1,
+         error_log="הדף דורש התחברות")
+    _add("https://example-jobs.test/jobs/1203", "FAILED_ANALYSIS", "כפא", "QA Automation", days_ago=1,
+         error_log="תשובת ה-AI לא עברה אימות", description="תיאור משרה שנסרק בהצלחה, הניתוח נכשל.")
+    _add("https://example-jobs.test/jobs/1204", "NO_DATA", "למדא", "Data Analyst", days_ago=2,
+         error_log="הדף ריק אחרי הסריקה")
+    dup = _add("https://example-jobs.test/jobs/1001?ref=dup", "DUPLICATE", "אלפא טק", "מפתח/ת Backend", days_ago=0.5,
+               error_log="משרה כפולה")
+    dup["source_url"] = "https://example-jobs.test/jobs/1001"
+    # ידנית
+    _add("manual://seed-1", "COMPLETED", "מו חברה", "משרה ידנית", days_ago=4, source="manual", analysis=mid)
+    PROFILE["resume"] = {"content": "קורות חיים פיקטיביים.\nמפתח/ת תוכנה, 5 שנות ניסיון ב-Python וב-React.", "updated_at": _iso(_now() - timedelta(days=2))}
+    PROFILE["context"] = {"content": "הקשר אישי פיקטי: מחפש/ת עבודה היברידית במרכז.", "updated_at": _iso(_now() - timedelta(days=2))}
+
+
+_seed()
+
+
+def _tick(job: dict) -> None:
+    """מקדם משרה חדשה בצינור לפי הזמן שעבר (בלי threads: מחושב בכל קריאה)."""
+    t0 = job.get("_anim_t0")
+    if t0 is None:
+        return
+    final = job["_final"]
+    steps = int((time.time() - t0) / STEP_SECONDS)
+    if "fail" in job["url"].lower() and final == "COMPLETED" and not job.get("_retried"):
+        final = "FAILED_SCRAPE"
+    path = PIPELINE[:3] if final.startswith("FAILED") else PIPELINE
+    if steps >= len(path):
+        job["status"] = final
+        job["_anim_t0"] = None
+        if final == "COMPLETED":
+            host = urlsplit(job["url"]).hostname or "example"
+            job["company"] = host.split(".")[0].capitalize() if job["company"] == "Identifying..." else job["company"]
+            if job["job_title"] == "Identifying...":
+                job["job_title"] = "משרה שנקלטה"
+            job["_analysis"] = job["_analysis"] or _analysis(
+                70, 50, "להגיש", "ניתוח פיקטיבי של המוק.", [], ["פער לדוגמה"])
+            job["analyzed_at"] = job["scraped_at"] = job["updated_at"] = _iso(_now())
+        else:
+            job["error_log"] = "הדף דורש התחברות (מוק)"
+            job["updated_at"] = _iso(_now())
+        return
+    job["status"] = path[steps]
+    job["updated_at"] = _iso(_now())
+
+
+def _tick_all() -> None:
+    for job in JOBS.values():
+        _tick(job)
+
+
+def _public(job: dict, full: bool) -> dict:
+    out = {k: v for k, v in job.items() if not k.startswith("_")}
+    analysis = job.get("_analysis")
+    if analysis:
+        out.update({k: v for k, v in analysis.items() if full or k not in ("formatted_message", "job_summary_hebrew")})
+    if not full:
+        out.pop("full_description", None)
+    return out
+
+
+def _not_found() -> HTTPException:
+    return HTTPException(status_code=404, detail="Job not found")
+
+
+def _by_url(url: str) -> Optional[dict]:
+    for job in JOBS.values():
+        if url in (job["url"], job["source_url"]):
+            return job
+    return None
+
+
+def _is_job_link(url: str) -> bool:
+    return any(h in url.lower() for h in _JOB_HOSTS) or "example-jobs.test" in url
+
+
+def _extract(text: str) -> dict:
+    jobs, ignored, titles = [], [], {}
+    for raw in _URL_RE.findall(text or ""):
+        url = raw.rstrip(".,;:!?")
+        if url in jobs or any(i["url"] == url for i in ignored):
+            continue
+        if _is_job_link(url):
+            jobs.append(url)
+        else:
+            ignored.append({"url": url, "reason": "לא נראה כקישור למשרה"})
+    return {"jobs": jobs, "ignored": ignored, "titles": titles}
+
+
+def _ingest(urls: List[str], source: str) -> dict:
+    added, skipped = [], []
+    for url in urls:
+        existing = _by_url(url)
+        if existing:
+            skipped.append({"id": existing["id"], "url": url, "date": (existing["created_at"] or "")[:10],
+                            "company": existing["company"], "status": existing["status"]})
+            continue
+        job = _add(url, "COMPLETED", "Identifying...", "Identifying...", source=source, animate=True)
+        added.append({"id": job["id"], "url": url})
+    return {
+        "message": f"Processed {len(added) + len(skipped)} jobs",
+        "added": len(added), "added_urls": [j["url"] for j in added], "added_jobs": added,
+        "skipped": len(skipped), "skipped_urls": skipped,
+    }
+
+
+# --- בקשות ---
+
+class UrlsBody(BaseModel):
+    urls: List[str]
+
+
+class TextBody(BaseModel):
+    text: str
+
+
+class ManualJobBody(BaseModel):
+    text: str
+    title: Optional[str] = "משרה ידנית"
+    company: Optional[str] = "לא צוין"
+    url: Optional[str] = None
+
+
+class ActionBody(BaseModel):
+    url: str
+    action: str
+
+
+class ManualUpdateBody(BaseModel):
+    url: str
+    company: str
+    title: str
+    description: str
+
+
+class StatusBody(BaseModel):
+    url: str
+    status: str
+    is_archived: Optional[bool] = None
+
+
+class ContentBody(BaseModel):
+    content: str
+
+
+# --- בריאות ---
+
+def _health_body() -> dict:
+    return {"status": "ok", "uptime_seconds": round(time.time() - _STARTED), "db": {"ok": True, "latency_ms": 1},
+            "workers": {n: {"running": True} for n in ("resolver", "scraper", "ai")}}
+
+
+@app.get("/ping")
+def ping():
+    return {"ok": True}
+
+
+@app.get("/health")
+def health():
+    return _health_body()
+
+
+@app.get("/api/health")
+def api_health():
+    return _health_body()
+
+
+# --- משרות ---
+
+@app.get("/api/results")
+def get_jobs():
+    _tick_all()
+    return [_public(j, False) for j in sorted(JOBS.values(), key=lambda j: j["created_at"], reverse=True)]
+
+
+# queue לפני {job_id}: אחרת "queue" ייתפס כ-id (בשרת האמיתי job_id:int)
+@app.get("/api/jobs/queue")
+def queue_snapshot():
+    _tick_all()
+    counts: Dict[str, int] = {}
+    for j in JOBS.values():
+        counts[j["status"]] = counts.get(j["status"], 0) + 1
+    version = f"{max((j['updated_at'] for j in JOBS.values()), default='0')}:{len(JOBS)}"
+    return {"counts": counts, "version": version, "ai": {"paused_until": None, "reason": None}}
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: int):
+    job = JOBS.get(job_id)
+    if not job:
+        raise _not_found()
+    _tick(job)
+    return _public(job, True)
+
+
+@app.post("/api/jobs/url")
+def add_url_jobs(body: UrlsBody):
+    if len(body.urls) == 1 and _by_url(body.urls[0]):
+        existing = _by_url(body.urls[0])
+        date = (existing["created_at"] or "")[:10]
+        raise HTTPException(409, detail={"message": f"קישור זה נסרק בעבר בתאריך {date}", "url": body.urls[0], "date": date})
+    return _ingest(body.urls, "extension")
+
+
+@app.post("/api/jobs/raw")
+def add_raw_text(body: TextBody):
+    links = _extract(body.text)
+    result = _ingest(links["jobs"], "web")
+    result["ignored"] = links["ignored"]
+    return result
+
+
+@app.post("/api/jobs/extract-links")
+def preview_links(body: TextBody):
+    return _extract(body.text)
+
+
+@app.post("/api/jobs/text")
+def add_text_job(body: ManualJobBody):
+    url = (body.url or "").strip() or f"manual://{uuid.uuid4().hex}"
+    if body.url:
+        if not re.match(r"https?://[^/\s]+\.[^/\s]+", url):
+            raise HTTPException(422, detail="url must be an http(s) link to a job page")
+        existing = _by_url(url)
+        if existing:
+            date = (existing["created_at"] or "")[:10]
+            raise HTTPException(409, detail={"message": f"קישור זה נסרק בעבר בתאריך {date}", "url": url, "date": date})
+    job = _add(url, "COMPLETED", body.company or "לא צוין", body.title or "משרה ידנית", source="manual",
+               animate=True, description=body.text)
+    job["_anim_t0"] -= 2 * STEP_SECONDS  # ידנית מדלגת על פענוח וסריקה
+    return {"message": "Manual job added to AI queue", "url": url, "id": job["id"]}
+
+
+@app.delete("/api/jobs")
+def delete_job(url: str):
+    job = _by_url(url)
+    if not job:
+        raise _not_found()
+    del JOBS[job["id"]]
+    return {"message": "Job deleted", "deleted": 1}
+
+
+@app.post("/api/jobs/action")
+def update_action(body: ActionBody):
+    job = _by_url(body.url)
+    if not job:
+        raise _not_found()
+    if body.action not in ("applied", "ignored", "archive", "none"):
+        raise HTTPException(422, detail="invalid action")
+    job["user_action"] = body.action
+    job["is_archived"] = body.action != "none"
+    if body.action == "applied":
+        job["application_status"], job["applied_at"] = "applied", _iso(_now())
+    elif body.action == "ignored":
+        job["application_status"] = "not_relevant"
+    elif body.action == "none":
+        job["application_status"], job["applied_at"] = "pending", None
+    job["updated_at"] = _iso(_now())
+    return {"message": "Status updated successfully"}
+
+
+@app.delete("/api/history")
+def clear_history():
+    gone = [i for i, j in JOBS.items() if j["is_archived"]]
+    for i in gone:
+        del JOBS[i]
+    return {"message": "History cleared from SQL", "deleted": len(gone)}
+
+
+@app.post("/api/jobs/manual-update")
+def manual_update(body: ManualUpdateBody):
+    job = _by_url(body.url)
+    if not job:
+        raise _not_found()
+    job.update(company=body.company, job_title=body.title, full_description=body.description, error_log=None)
+    _restart(job)
+    return {"message": "Job updated and re-queued for AI"}
+
+
+@app.post("/api/jobs/retry")
+def retry_endpoint(url: str):
+    job = _by_url(url)
+    if not job:
+        raise _not_found()
+    job["retry_count"] += 1
+    job["error_log"] = None
+    job["_retried"] = True  # הניסיון החוזר מצליח, גם לקישור שמכיל "fail"
+    _restart(job)
+    return {"message": "Job queued for retry", "status": "NEW"}
+
+
+def _restart(job: dict) -> None:
+    job["_final"] = "COMPLETED"
+    job["_anim_t0"] = time.time()
+    job["status"] = "NEW"
+    job["updated_at"] = _iso(_now())
+
+
+@app.post("/api/jobs/application-status")
+def update_job_status(body: StatusBody):
+    if body.status not in ("pending", "not_relevant", "applied", "phone_screen", "interview", "rejected", "ghosted"):
+        raise HTTPException(422, detail="invalid status")
+    job = _by_url(body.url)
+    if not job:
+        raise _not_found()
+    job["application_status"] = body.status
+    if body.status == "applied" and not job["applied_at"]:
+        job["applied_at"] = _iso(_now())
+    if body.is_archived is not None:
+        job["is_archived"] = body.is_archived
+    job["updated_at"] = _iso(_now())
+    return {"message": "Application status updated"}
+
+
+@app.post("/api/jobs/{job_id}/manual-content")
+def update_job_manually(job_id: int, content: str = Body(..., embed=True)):
+    job = JOBS.get(job_id)
+    if not job:
+        raise _not_found()
+    job.update(full_description=content, error_log=None)
+    _restart(job)
+    job["_anim_t0"] -= 2 * STEP_SECONDS
+    return {"status": "success", "message": "Job moved to AI analysis"}
+
+
+# --- פרופיל ---
+
+def _profile_get(kind: str) -> dict:
+    return PROFILE[kind]
+
+
+def _profile_save(kind: str, body: ContentBody) -> dict:
+    PROFILE[kind] = {"content": body.content, "updated_at": _iso(_now())}
+    return {"message": f"{kind} saved", "updated_at": PROFILE[kind]["updated_at"]}
+
+
+@app.get("/api/profile/resume")
+def get_resume():
+    return _profile_get("resume")
+
+
+@app.post("/api/profile/resume")
+def save_resume(body: ContentBody):
+    return _profile_save("resume", body)
+
+
+@app.get("/api/profile/context")
+def get_context():
+    return _profile_get("context")
+
+
+@app.post("/api/profile/context")
+def save_context(body: ContentBody):
+    return _profile_save("context", body)
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    parser = argparse.ArgumentParser(description="JobMatch mock API")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    args = parser.parse_args()
+    uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="info")

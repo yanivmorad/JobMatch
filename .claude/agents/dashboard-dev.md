@@ -8,7 +8,7 @@ model: inherit
 עברית ו-RTL: רק `ms-`/`me-`/`ps-`/`pe-`/`start`/`end`, אף פעם `ml-`/`mr-`/`pl-`/`pr-`/`left`/`right`.
 צבעים ומרווחים רק מ-`src/styles/tokens.css`. סטטוס חדש: תווית ב-`src/constants/jobStatus.js` (נאכף בבדיקה).
 בלי `console.log` של payload. קריאה חדשה לשרת צריכה פונקציה ב-`taskService.js`: זה של api-dev, אז כתוב בדוח את החתימה שאתה צריך.
-אם אפשר, בדוק במסך: `npm run dev` מול `dashboard-mock` (`.claude/launch.json`, פורט 5180) ולא מול שרת אמיתי. בלי DB בדיקות אם לא נגעת ב-Python.
+אם אפשר, בדוק במסך מול המוק שבריפו: הפעל `mock-api` ואז `dashboard-mock` (`.claude/launch.json`, פורטים 8765 ו-5180; `scripts/mock_api.py`, נתוני דוגמה לכל הסטטוסים). לא בונים מוק ב-scratchpad ולא מריצים שרת אמיתי. קריאה חדשה ב-`taskService.js` דורשת נתיב גם במוק (`tests/test_mock_api.py` בודק): כתוב בדוח. בלי DB בדיקות אם לא נגעת ב-Python.
 העיצוב וההחלטות: `docs/design/`. לא מוסיפים צילום של מסך הפרופיל לריפו.
 
 ## לפני שמתחילים

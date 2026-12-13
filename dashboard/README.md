@@ -14,7 +14,17 @@ npm run lint      # ESLint (ה-CI מריץ עם --max-warnings=0)
 npm run build     # dist/: השרת מגיש אותה ב-/ (ראו DASHBOARD_DIR ב-README הראשי)
 ```
 
-השרת צריך לרוץ בנפרד (`run_server.bat` או `python src/server.py`). ב-Docker וב-Render לא מריצים
+### בלי שרת אמיתי: API מדומה
+
+`scripts/mock_api.py` הוא שרת FastAPI עם נתוני דוגמה פיקטיביים בזיכרון (כל הסטטוסים, כולל משרה שנכשלה
+והגשה ישנה מעל 14 יום): בלי DB, בלי מפתחות ובלי קריאות לשירותים חיצוניים. פעולות כתיבה (הדבקה, סימון,
+נסה שוב, עריכה, מחיקה, פרופיל) משנות את הזיכרון, ומשרה חדשה מתקדמת לבד עד "מנותחת". ב-`.claude/launch.json`:
+הפעל את **`mock-api`** (פורט 8765) ואז את **`dashboard-mock`** (פורט 5180, `VITE_API_URL` מצביע על המוק).
+ידנית: `.venv/Scripts/python.exe scripts/mock_api.py --port 8765`, ובמסוף נוסף
+`VITE_API_URL=http://127.0.0.1:8765 npm run dev -- --port 5180`. הטוקן שמוכנס במסך הטוקן יכול להיות כל מחרוזת.
+`tests/test_mock_api.py` נכשל כשנתיב חדש ב-`taskService.js` חסר במוק: מוסיפים אותו גם ב-`mock_api.py`.
+
+השרת האמיתי צריך לרוץ בנפרד (`run_server.bat` או `python src/server.py`). ב-Docker וב-Render לא מריצים
 את Vite: ה-Dockerfile בונה את הדשבורד, והשרת מגיש אותו מאותה כתובת כמו ה-API.
 
 ## כתובת השרת והטוקן
