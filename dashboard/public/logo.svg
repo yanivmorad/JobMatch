@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- לוגו JobMatch (T35): תיק בהיר על רקע כהה ותג וי בצבע accent. המקור של כל האייקונים ב-public/.
+       הצבעים מ-tokens.css: ink #17191C, bg #F4F3EF, accent (כהה) #8C9CFF. ה-PNG נוצרים מהקובץ הזה (docs/handoff/T35.md) -->
+  <rect id="bg" width="512" height="512" rx="112" fill="#17191C"/>
+  <g id="mark" transform="translate(-12 6)">
+    <rect x="198" y="134" width="116" height="74" rx="24" fill="none" stroke="#F4F3EF" stroke-width="32"/>
+    <rect x="112" y="192" width="288" height="200" rx="40" fill="#F4F3EF"/>
+    <rect x="112" y="262" width="288" height="16" fill="#17191C"/>
+    <circle cx="384" cy="190" r="64" fill="#8C9CFF" stroke="#17191C" stroke-width="22"/>
+    <path d="M354 192L375 213L411 174" fill="none" stroke="#17191C" stroke-width="23" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
