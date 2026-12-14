@@ -5,6 +5,7 @@ import JobPage from '../job/JobPage';
 import Button from '../ui/Button';
 import { EmptyState } from '../ui/Feedback';
 import { useIsDesktop } from '../../hooks/useMediaQuery';
+import { useExitingItems } from '../../hooks/useExitingItems';
 import { jobKey, sortForReview, verdictOf } from '../../utils/jobView';
 
 const GROUPS = [
@@ -18,7 +19,7 @@ const FilterPill = ({ active, onClick, children }) => (
     type="button"
     aria-pressed={active}
     onClick={onClick}
-    className={`h-8 touch:h-11 px-3.5 touch:px-4 rounded-full text-[13px] whitespace-nowrap transition-colors ${active ? 'bg-ink text-ink-inverse font-semibold' : 'bg-surface border border-line-strong text-ink hover:bg-hover'}`}
+    className={`h-8 touch:h-11 px-3.5 touch:px-4 rounded-full text-[13px] whitespace-nowrap transition-[background-color,scale] duration-100 active:scale-[0.96] ${active ? 'bg-ink text-ink-inverse font-semibold' : 'bg-surface border border-line-strong text-ink hover:bg-hover'}`}
   >
     {children}
   </button>
@@ -34,6 +35,9 @@ const ReviewScreen = ({ jobs, loading, now, openId, onOpenJob, onCloseJob, onAct
   const sorted = sortForReview(jobs);
   const recommended = sorted.filter((j) => verdictOf(j) === 'yes');
   const visible = filter === 'yes' ? recommended : sorted;
+
+  // B3: שורה שהוחלט עליה יוצאת באנימציה קצרה (בדסקטופ הרשימה גלויה ליד הפרט). מעבר סינון: מיד
+  const rows = useExitingItems(visible, jobKey, filter);
 
   const selectedJob = isDesktop ? (sorted.find((j) => j.id === openId) || visible[0] || null) : null;
   const selectedKey = selectedJob ? jobKey(selectedJob) : null;
@@ -88,15 +92,20 @@ const ReviewScreen = ({ jobs, loading, now, openId, onOpenJob, onCloseJob, onAct
             </EmptyState>
           )}
           {!loading && GROUPS.map((g) => {
-            const items = visible.filter((j) => g.match(verdictOf(j)));
-            if (!items.length) return null;
+            const entries = rows.filter((e) => g.match(verdictOf(e.item)));
+            const count = entries.filter((e) => !e.exiting).length;
+            if (!entries.length) return null;
             return (
-              <div key={g.id} role="group" aria-label={`${g.label}, ${items.length}`}>
+              <div key={g.id} role="group" aria-label={`${g.label}, ${count}`}>
                 <h2 className={`px-5 max-sm:px-4 pt-3.5 pb-1.5 text-xs font-semibold flex items-center gap-1.5 ${g.cls}`}>
                   {g.icon && <g.icon size={14} strokeWidth={2.6} aria-hidden />}
-                  {g.label} · <span className="num">{items.length}</span>
+                  {g.label} · <span className="num">{count}</span>
                 </h2>
-                {items.map((j) => (
+                {entries.map(({ item: j, exiting }) => (exiting ? (
+                  <div key={jobKey(j)} className="row-exit" aria-hidden inert>
+                    <JobRow job={j} now={now} onSelect={() => {}} tabIndex={-1} />
+                  </div>
+                ) : (
                   <JobRow
                     key={jobKey(j)}
                     ref={(el) => { if (el) rowRefs.current.set(jobKey(j), el); else rowRefs.current.delete(jobKey(j)); }}
@@ -105,7 +114,7 @@ const ReviewScreen = ({ jobs, loading, now, openId, onOpenJob, onCloseJob, onAct
                     selected={isDesktop && jobKey(j) === selectedKey}
                     onSelect={onOpenJob}
                   />
-                ))}
+                )))}
               </div>
             );
           })}

@@ -20,11 +20,12 @@ const SIZES = {
 };
 
 // כפתור אחד לכל הדשבורד. href הופך אותו לקישור (נפתח בטאב חדש כשהוא חיצוני).
+// T36: active:scale הוא המשוב ללחיצה בטלפון (שם אין hover: Tailwind 4 מפעיל hover רק עם עכבר)
 const Button = React.forwardRef(function Button(
   { variant = 'secondary', size = 'md', href, className = '', children, type = 'button', ...rest },
   ref,
 ) {
-  const cls = `inline-flex items-center whitespace-nowrap select-none transition-[background-color,opacity,filter] duration-100 disabled:opacity-45 disabled:pointer-events-none ${VARIANTS[variant]} ${SIZES[size]} ${className}`;
+  const cls = `inline-flex items-center whitespace-nowrap select-none transition-[background-color,opacity,filter,scale] duration-100 active:scale-[0.97] disabled:opacity-45 disabled:pointer-events-none ${VARIANTS[variant]} ${SIZES[size]} ${className}`;
   if (href) {
     const external = /^https?:/.test(href);
     return (

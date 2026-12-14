@@ -4,6 +4,7 @@ import Button from '../ui/Button';
 import { RowScore } from '../ui/Score';
 import { EmptyState } from '../ui/Feedback';
 import { useConfirm } from '../../hooks/useConfirm';
+import { useExitingItems } from '../../hooks/useExitingItems';
 import { StatusMenu } from '../job/ApplicationStatus';
 import { jobHeading, jobKey, reasonLine, shortDate } from '../../utils/jobView';
 import { closeReason, sortByClosed } from '../../utils/screenView';
@@ -41,6 +42,8 @@ const ArchiveScreen = ({ jobs, now, loading, onRestore, onUpdateStatus, onOpenJo
 
   const counts = Object.fromEntries(FILTERS.map((f) => [f.id, jobs.filter((j) => matches(j, f.id)).length]));
   const visible = sortByClosed(jobs.filter((j) => matches(j, filter)));
+  // B3: שורה שהוחזרה ללוח יוצאת באנימציה קצרה, לא נעלמת בבת אחת. מעבר סינון: מיד
+  const rows = useExitingItems(visible, jobKey, filter);
 
   const clear = async () => {
     const ok = await confirm({
@@ -68,7 +71,7 @@ const ArchiveScreen = ({ jobs, now, loading, onRestore, onUpdateStatus, onOpenJo
             type="button"
             aria-pressed={filter === f.id}
             onClick={() => setFilter(f.id)}
-            className={`h-8 touch:h-11 px-3.5 touch:px-4 shrink-0 rounded-full text-[13px] whitespace-nowrap ${filter === f.id ? 'bg-ink text-ink-inverse font-semibold' : 'bg-surface border border-line-strong hover:bg-hover'}`}
+            className={`h-8 touch:h-11 px-3.5 touch:px-4 shrink-0 rounded-full text-[13px] whitespace-nowrap transition-[scale] duration-100 active:scale-[0.96] ${filter === f.id ? 'bg-ink text-ink-inverse font-semibold' : 'bg-surface border border-line-strong hover:bg-hover'}`}
           >
             {f.label} · <span className="num">{counts[f.id]}</span>
           </button>
@@ -81,32 +84,34 @@ const ArchiveScreen = ({ jobs, now, loading, onRestore, onUpdateStatus, onOpenJo
         </div>
         <ul>
           {loading && Array.from({ length: 8 }, (_, i) => <li key={i} className="h-[60px] px-5 flex items-center gap-4 border-b border-line" aria-hidden><span className="skeleton w-8 h-6" /><span className="skeleton h-3 w-1/2" /></li>)}
-          {!loading && visible.map((j) => {
+          {!loading && rows.map(({ item: j, exiting }) => {
             const { title, sub, titleIsUrl } = jobHeading(j);
             const reason = reasonLine(j);
             const closed = closeReason(j, now);
             const detail = reason.kind === 'blocker' ? `⊘ ${reason.text}` : reason.text;
             return (
-              <li key={jobKey(j)} className="border-b border-line last:border-b-0 grid grid-cols-[56px_minmax(0,1fr)_auto] md:grid-cols-[56px_minmax(0,1fr)_150px_80px_128px] gap-x-4 items-center px-5 max-sm:px-3 max-sm:gap-x-2.5 min-h-[60px] py-2 hover:bg-hover">
-                <RowScore score={j.suitability_score} size="sm" />
-                <button type="button" onClick={() => onOpenJob(j)} className="text-start min-w-0 min-h-11 justify-center flex flex-col rounded-sm">
-                  <span className={`truncate ${titleIsUrl ? 'font-mono text-[13px] text-ink-2' : 'font-semibold'}`} dir="auto">{title}</span>
-                  {sub && <span className="truncate text-[13px] text-ink-2" dir="auto">{sub}</span>}
-                  <span className="text-[13px] text-ink-2 flex items-center gap-1.5 min-w-0" data-close-kind={closed.kind}>
-                    <CloseIcon kind={closed.kind} />
-                    <bdi className="truncate">{closed.label}</bdi>
-                    {closed.when && <span className="shrink-0 text-ink-3">·</span>}
-                    {closed.when && <bdi className="shrink-0">{closed.when}</bdi>}
+              <li key={jobKey(j)} className={`border-b border-line last:border-b-0 ${exiting ? 'row-exit' : ''}`} aria-hidden={exiting || undefined} inert={exiting || undefined}>
+                <div className="grid grid-cols-[56px_minmax(0,1fr)_auto] md:grid-cols-[56px_minmax(0,1fr)_150px_80px_128px] gap-x-4 items-center px-5 max-sm:px-3 max-sm:gap-x-2.5 min-h-[60px] py-2 hover:bg-hover">
+                  <RowScore score={j.suitability_score} size="sm" />
+                  <button type="button" onClick={() => onOpenJob(j)} className="text-start min-w-0 min-h-11 justify-center flex flex-col rounded-sm active:bg-line/60">
+                    <span className={`truncate ${titleIsUrl ? 'font-mono text-[13px] text-ink-2' : 'font-semibold'}`} dir="auto">{title}</span>
+                    {sub && <span className="truncate text-[13px] text-ink-2" dir="auto">{sub}</span>}
+                    <span className="text-[13px] text-ink-2 flex items-center gap-1.5 min-w-0" data-close-kind={closed.kind}>
+                      <CloseIcon kind={closed.kind} />
+                      <bdi className="truncate">{closed.label}</bdi>
+                      {closed.when && <span className="shrink-0 text-ink-3">·</span>}
+                      {closed.when && <bdi className="shrink-0">{closed.when}</bdi>}
+                    </span>
+                    <span className="max-md:hidden truncate text-xs text-ink-3" dir="auto">{isStale(j) ? STALE_REASON : detail}</span>
+                  </button>
+                  <span className="max-md:hidden"><StatusMenu job={j} onUpdateStatus={onUpdateStatus} /></span>
+                  <span className="max-md:hidden num text-[13px] text-ink-2">{shortDate(j.analyzed_at || j.created_at, now)}</span>
+                  <span className="flex justify-end">
+                    <Button size="sm" variant="secondary" className="max-md:min-w-11 max-md:justify-center touch:h-11" onClick={() => onRestore(j, 'none')} aria-label={`החזרה לבדיקה: ${title}`}>
+                      <RotateCcw size={16} aria-hidden /><span className="max-md:hidden">החזרה לבדיקה</span>
+                    </Button>
                   </span>
-                  <span className="max-md:hidden truncate text-xs text-ink-3" dir="auto">{isStale(j) ? STALE_REASON : detail}</span>
-                </button>
-                <span className="max-md:hidden"><StatusMenu job={j} onUpdateStatus={onUpdateStatus} /></span>
-                <span className="max-md:hidden num text-[13px] text-ink-2">{shortDate(j.analyzed_at || j.created_at, now)}</span>
-                <span className="flex justify-end">
-                  <Button size="sm" variant="secondary" className="max-md:min-w-11 max-md:justify-center touch:h-11" onClick={() => onRestore(j, 'none')} aria-label={`החזרה לבדיקה: ${title}`}>
-                    <RotateCcw size={16} aria-hidden /><span className="max-md:hidden">החזרה לבדיקה</span>
-                  </Button>
-                </span>
+                </div>
               </li>
             );
           })}

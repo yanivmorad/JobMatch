@@ -33,7 +33,7 @@ const JobRow = React.forwardRef(function JobRow({ job, selected, onSelect, now, 
       type="button"
       onClick={() => onSelect(job)}
       aria-current={selected ? 'true' : undefined}
-      className={`w-full min-h-[78px] flex gap-3.5 items-start text-start ps-5 pe-5 max-sm:px-4 py-3 border-s-[3px] transition-colors ${selected ? 'bg-surface border-accent' : 'border-transparent hover:bg-hover'} focus-visible:-outline-offset-2`}
+      className={`w-full min-h-[78px] flex gap-3.5 items-start text-start ps-5 pe-5 max-sm:px-4 py-3 border-s-[3px] transition-colors ${selected ? 'bg-surface border-accent' : 'border-transparent hover:bg-hover'} active:bg-line/60 focus-visible:-outline-offset-2`}
       {...rest}
     >
       <RowScore score={job.suitability_score} />

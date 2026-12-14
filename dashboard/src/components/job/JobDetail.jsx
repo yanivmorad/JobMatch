@@ -102,7 +102,8 @@ const Gaps = ({ job }) => {
     <section aria-labelledby="gaps-h" className="flex flex-col gap-2.5">
       <h3 id="gaps-h" className="text-[15px] font-bold flex items-center gap-2"><TrendingUp size={16} className="text-warn" aria-hidden />פערי ידע</h3>
       <ul className="flex flex-col gap-1.5 ps-5 list-disc marker:text-ink-3 text-ink leading-relaxed">
-        {items.map((g, i) => <li key={i} dir="auto">{g}</li>)}
+        {/* הכיוון על התוכן ולא על ה-li: פער באנגלית ("Go") קיבל li משמאל-לימין, והתבליט שלו ברח לקצה השמאלי של המסך */}
+        {items.map((g, i) => <li key={i}><span dir="auto">{g}</span></li>)}
       </ul>
     </section>
   );
@@ -353,7 +354,9 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
   return (
     <div className={`flex flex-col min-h-0 ${layout === 'pane' ? 'h-full' : ''}`}>
       {confirmEl}
-      <div className={`flex-1 min-h-0 flex flex-col gap-6 [&>*]:shrink-0 ${layout === 'pane' ? 'scroll-area px-9 max-xl:px-7 py-7' : 'px-5 max-sm:px-4 pb-6 pt-1'}`}>
+      {/* swap-in (T36): אחרי החלטה עוברים למשרה הבאה (JobDetail מקבל key חדש), והתוכן נכנס ברכות.
+          פס הפעולות לא זז, כדי שהאגודל יישאר במקום */}
+      <div className={`swap-in flex-1 min-h-0 flex flex-col gap-6 [&>*]:shrink-0 ${layout === 'pane' ? 'scroll-area px-9 max-xl:px-7 py-7' : 'px-5 max-sm:px-4 pb-6 pt-1'}`}>
         <Header job={job} />
 
         {gone && <JobGone />}
