@@ -113,7 +113,7 @@ export const Menu = ({ label, trigger, children, align = 'end', placement = 'dow
         aria-expanded={open}
         aria-label={label}
         onClick={() => setOpen((o) => !o)}
-        className={triggerClassName}
+        className={`active:bg-line/60 ${triggerClassName}`}
       >
         {trigger}
       </button>
@@ -136,7 +136,7 @@ export const MenuItem = ({ onSelect, close, children, hint, tone, icon: Icon, cu
     type="button"
     role="menuitem"
     onClick={() => { close?.(); onSelect?.(); }}
-    className={`w-full text-start px-3.5 py-2 touch:min-h-11 touch:py-2.5 flex items-start gap-2.5 hover:bg-hover focus:bg-hover outline-none ${current ? 'bg-accent-soft' : ''}`}
+    className={`w-full text-start px-3.5 py-2 touch:min-h-11 touch:py-2.5 flex items-start gap-2.5 hover:bg-hover focus:bg-hover active:bg-line/60 outline-none ${current ? 'bg-accent-soft' : ''}`}
   >
     {Icon && <Icon size={16} className={`mt-0.5 shrink-0 ${tone === 'danger' ? 'text-danger' : 'text-ink-2'}`} aria-hidden />}
     <span className="flex flex-col">

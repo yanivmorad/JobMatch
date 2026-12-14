@@ -66,7 +66,7 @@ const Dialog = ({ open, onClose, title, hideTitle = false, variant = 'center', c
       >
         <div className={`flex items-center gap-2 shrink-0 px-5 max-sm:px-4 ${hideTitle ? 'h-14 border-b border-line' : 'pt-5 pb-3'}`}>
           {backLabel && (
-            <button type="button" onClick={onClose} className="md:hidden h-10 touch:h-11 -ms-2 px-2 inline-flex items-center gap-1.5 rounded-md text-[15px] font-semibold text-ink hover:bg-hover">
+            <button type="button" onClick={onClose} className="md:hidden h-10 touch:h-11 -ms-2 px-2 inline-flex items-center gap-1.5 rounded-md text-[15px] font-semibold text-ink hover:bg-hover active:bg-line/60">
               <ArrowRight size={20} aria-hidden />{backLabel}
             </button>
           )}

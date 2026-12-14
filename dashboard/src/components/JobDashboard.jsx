@@ -62,10 +62,23 @@ const Dashboard = () => {
   const [syncedAt, setSyncedAt] = useState(null);
 
   // --- 1. שליפת נתונים ---
+  // T36: מונה של שינויים מקומיים (עדכון אופטימי, וסיום הקריאה לשרת שלו). רשימה שהבקשה שלה יצאה
+  // לפני שינוי כזה כבר לא עדכנית ולא דורסת אותו: אחרת שורה שהוחלט עליה "חוזרת" לרגע עד הרענון
+  // הבא (הבהוב). כל שינוי כזה מסתיים ברענון (refreshAfterChange, או fetchJobs אחרי כישלון), כך שהרשימה מתיישרת עם השרת
+  const localEdits = useRef(0);
+  const setJobsOptimistic = (update) => {
+    localEdits.current += 1;
+    setJobs(update);
+  };
+  const refreshAfterChange = () => {
+    localEdits.current += 1;
+    return fetchJobs();
+  };
   const fetchJobs = async () => {
+    const editsAtStart = localEdits.current;
     try {
       const data = await taskService.getJobs();
-      setJobs(data);
+      if (localEdits.current === editsAtStart) setJobs(data);
       const t = Date.now();
       setNow(t);
       setSyncedAt(t);
@@ -148,7 +161,7 @@ const Dashboard = () => {
   // --- 3. Actions ---
   const handleCardAction = async (job, action, manualData = null) => {
     const url = job.url;
-    setJobs((prev) => prev.map((j) => (j.url === url ? {
+    setJobsOptimistic((prev) => prev.map((j) => (j.url === url ? {
       ...j,
       user_action: action === 'manual_update' ? j.user_action : action,
       is_archived: action === 'applied' || action === 'ignored',
@@ -168,7 +181,8 @@ const Dashboard = () => {
       } else {
         await taskService.updateJobAction(url, action);
       }
-      await fetchJobs();
+      // T36: הרענון ברקע. המצב האופטימי כבר מוצג, ולא מחכים לרשימה המלאה כדי להמשיך (החלטה -> המשרה הבאה)
+      refreshAfterChange();
       if (action === 'none') toast('המשרה חזרה לרשימת הבדיקה');
       if (action === 'manual_update') toast('נשמר. המשרה נשלחה לניתוח');
       return true;
@@ -176,13 +190,13 @@ const Dashboard = () => {
       console.error('Update Failed:', describeError(err));
       // 404: המשרה כבר לא קיימת. הרענון שאחרי ההודעה מוריד אותה מהרשימה
       toast(actionErrorMessage(err, 'העדכון נכשל. בדוק שהשרת פועל ונסה שוב.'), 'danger');
-      await fetchJobs();
+      await fetchJobs(); // השרת לא השתנה: רשימה שכבר בדרך נכונה גם היא
       return false;
     }
   };
 
   const handleUpdateApplicationStatus = async (url, newStatus, isArchived = null) => {
-    setJobs((prev) => prev.map((j) => {
+    setJobsOptimistic((prev) => prev.map((j) => {
       if (j.url !== url) return j;
       const autoArchived = AUTO_ARCHIVE_STATUSES.includes(newStatus);
       const nextArchived = isArchived !== null ? isArchived : autoArchived;
@@ -191,12 +205,12 @@ const Dashboard = () => {
 
     try {
       await taskService.updateApplicationStatus(url, newStatus, isArchived);
-      await fetchJobs();
+      refreshAfterChange(); // ברקע (T36), כמו ב-handleCardAction
       return true;
     } catch (err) {
       console.error('Status Update Failed:', describeError(err));
       toast(actionErrorMessage(err, 'עדכון הסטטוס נכשל. בדוק שהשרת פועל ונסה שוב.'), 'danger');
-      await fetchJobs();
+      await fetchJobs(); // השרת לא השתנה: רשימה שכבר בדרך נכונה גם היא
       return false;
     }
   };
@@ -206,7 +220,7 @@ const Dashboard = () => {
   const handleDeleteJob = async (job) => {
     try {
       await deleteAllowingNotFound(() => taskService.deleteJob(job.url));
-      setJobs((prev) => prev.filter((j) => j.url !== job.url));
+      setJobsOptimistic((prev) => prev.filter((j) => j.url !== job.url));
       toast('המשרה נמחקה');
       return true;
     } catch (err) {

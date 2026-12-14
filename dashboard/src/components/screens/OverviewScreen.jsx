@@ -30,7 +30,7 @@ const Tile = ({ label, value, sub, onClick, tone, loading, extra }) => (
   <button
     type="button"
     onClick={onClick}
-    className={`text-start rounded-lg px-[18px] py-4 flex flex-col gap-1 transition-shadow ${tone === 'danger' ? 'bg-danger-soft hover:shadow-[0_0_0_1px_var(--danger)]' : 'bg-surface shadow-[0_0_0_1px_var(--line)] hover:shadow-[0_0_0_1px_var(--line-strong)]'}`}
+    className={`text-start rounded-lg px-[18px] py-4 flex flex-col gap-1 transition-[box-shadow,scale] duration-100 active:scale-[0.98] ${tone === 'danger' ? 'bg-danger-soft hover:shadow-[0_0_0_1px_var(--danger)]' : 'bg-surface shadow-[0_0_0_1px_var(--line)] hover:shadow-[0_0_0_1px_var(--line-strong)]'}`}
   >
     <span className={`text-xs font-semibold flex items-center gap-1.5 ${tone === 'danger' ? 'text-danger' : 'text-ink-2'}`}>
       {tone === 'danger' && <AlertCircle size={14} aria-hidden />}{label}

@@ -46,6 +46,9 @@
     /* iOS בלנדסקייפ לא מגדיל טקסט לבד */
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
+    /* T36: בלי זום בהקשה כפולה, כך שהקשות מהירות (החלטה ואז הבאה) לא מחכות לזיהוי של הקשה שנייה.
+       צביטה לזום עדיין עובדת */
+    touch-action: manipulation;
   }
   body {
     margin: 0;
@@ -135,6 +138,23 @@
   .pop-in {
     animation: pop-in 160ms ease-out;
   }
+  /* B3 (T36): שורה שירדה מהרשימה מתעמעמת, זזה מעט לכיוון הסוף ומתקפלת (hooks/useExitingItems.js).
+     עוטף grid כדי לקפל גובה לא ידוע; הילד בלי min-height, כדי שיתקפל עד 0 */
+  .row-exit {
+    display: grid;
+    grid-template-rows: 1fr;
+    overflow: hidden;
+    pointer-events: none;
+    animation: row-exit 220ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+  }
+  .row-exit > * {
+    min-height: 0 !important;
+    overflow: hidden;
+  }
+  /* מעבר בין משרות בדף המשרה (אחרי החלטה): התוכן החדש נכנס ברכות ולא "קופץ" */
+  .swap-in {
+    animation: swap-in 180ms ease-out;
+  }
   .skeleton {
     background: var(--skeleton);
     border-radius: 4px;
@@ -168,6 +188,16 @@
 @keyframes sheet-in {
   from { transform: translateY(16px); opacity: 0; }
   to { transform: none; opacity: 1; }
+}
+/* הדשבורד תמיד RTL (dir="rtl" על המעטפת), ו-X שלילי הוא לכיוון הסוף */
+@keyframes row-exit {
+  0% { opacity: 1; transform: none; grid-template-rows: 1fr; }
+  45% { opacity: 0; transform: translateX(-12px); grid-template-rows: 1fr; }
+  100% { opacity: 0; transform: translateX(-12px); grid-template-rows: 0fr; }
+}
+@keyframes swap-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
 }
 @keyframes pop-in {
   from { transform: scale(0.98); opacity: 0; }

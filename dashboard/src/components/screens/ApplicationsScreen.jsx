@@ -4,6 +4,7 @@ import Button from '../ui/Button';
 import { EmptyState } from '../ui/Feedback';
 import { RowScore } from '../ui/Score';
 import { CloseMenu } from '../job/ApplicationStatus';
+import { useExitingItems } from '../../hooks/useExitingItems';
 import { PIPELINE_STAGES, STATUS_CONFIG } from '../../constants/statusConfig';
 import { daysSince, isStaleApplication, jobHeading, jobKey } from '../../utils/jobView';
 
@@ -24,7 +25,7 @@ const AppCard = ({ job, now, onOpen, onUpdateStatus }) => {
   const next = i >= 0 ? PIPELINE_STAGES[i + 1] : null;
   return (
     <article className="bg-surface rounded-xl shadow-[0_0_0_1px_var(--line)] p-3 flex flex-col gap-1.5">
-      <button type="button" onClick={() => onOpen(job)} className="text-start flex gap-3 items-center rounded-md -m-1 p-1 touch:min-h-12 hover:bg-hover">
+      <button type="button" onClick={() => onOpen(job)} className="text-start flex gap-3 items-center rounded-md -m-1 p-1 touch:min-h-12 hover:bg-hover active:bg-line/60">
         <span className="flex-1 min-w-0">
           <span className="block truncate font-semibold" dir="auto">{title}</span>
           <span className="block truncate text-[13px] text-ink-2" dir="auto">{sub || 'חברה לא ידועה'}</span>
@@ -51,10 +52,17 @@ const AppCard = ({ job, now, onOpen, onUpdateStatus }) => {
 
 // הגשות כ-pipeline: עמודה לכל שלב. לחיצה על שלב הבא מקדמת; "סגירה" מסיימת.
 // לחיצה על כרטיס פותחת את דף המשרה המשותף (onOpenJob, T28)
-const ApplicationsScreen = ({ jobs, now, loading, onUpdateStatus, onOpenJob, onNavigate, searching }) => {
+// העמודה של כרטיס: שלב ב-pipeline, או "נסגרו"
+const columnOf = (j) => (PIPELINE_STAGES.includes(j.application_status) ? j.application_status : 'closed');
+// B3: המפתח כולל את העמודה, כך שכרטיס שקודם / נסגר יוצא מהעמודה הקודמת באנימציה קצרה
+const cardKey = (j) => `${columnOf(j)}:${jobKey(j)}`;
 
-  const columns = PIPELINE_STAGES.map((k) => ({ key: k, label: STATUS_CONFIG[k].label, items: jobs.filter((j) => j.application_status === k) }));
-  const closed = jobs.filter((j) => !PIPELINE_STAGES.includes(j.application_status));
+const ApplicationsScreen = ({ jobs, now, loading, onUpdateStatus, onOpenJob, onNavigate, searching }) => {
+  const cards = useExitingItems(jobs, cardKey);
+  const inColumn = (k) => cards.filter((c) => columnOf(c.item) === k);
+
+  const columns = PIPELINE_STAGES.map((k) => ({ key: k, label: STATUS_CONFIG[k].label, items: inColumn(k) }));
+  const closed = inColumn('closed');
   if (closed.length) columns.push({ key: 'closed', label: 'נסגרו (לא בארכיון)', items: closed });
 
   if (!loading && jobs.length === 0) {
@@ -79,7 +87,7 @@ const ApplicationsScreen = ({ jobs, now, loading, onUpdateStatus, onOpenJob, onN
           <section key={c.key} aria-labelledby={`col-${c.key}`} className="flex flex-col gap-2 min-w-0">
             <div className="flex items-center gap-2 h-7 px-1">
               <h2 id={`col-${c.key}`} className="text-sm font-bold">{c.label}</h2>
-              <span className="num text-xs font-semibold bg-surface shadow-[0_0_0_1px_var(--line)] rounded-full px-2 leading-5">{c.items.length}</span>
+              <span className="num text-xs font-semibold bg-surface shadow-[0_0_0_1px_var(--line)] rounded-full px-2 leading-5">{c.items.filter((e) => !e.exiting).length}</span>
               <span className="flex-1 h-px bg-line" />
               {ci < PIPELINE_STAGES.length - 1 && <ArrowLeft size={14} className="text-ink-3 max-md:hidden" aria-hidden />}
             </div>
@@ -87,9 +95,13 @@ const ApplicationsScreen = ({ jobs, now, loading, onUpdateStatus, onOpenJob, onN
             {!loading && c.items.length === 0 && (
               <div className="max-md:hidden rounded-xl border border-dashed border-line-strong/60 text-ink-2 text-[13px] px-4 py-6 text-center">ריק</div>
             )}
-            {c.items.map((j) => (
-              <AppCard key={jobKey(j)} job={j} now={now} onOpen={onOpenJob} onUpdateStatus={onUpdateStatus} />
-            ))}
+            {c.items.map(({ item: j, key, exiting }) => (exiting ? (
+              <div key={key} className="row-exit" aria-hidden inert>
+                <AppCard job={j} now={now} onOpen={() => {}} onUpdateStatus={() => {}} />
+              </div>
+            ) : (
+              <AppCard key={key} job={j} now={now} onOpen={onOpenJob} onUpdateStatus={onUpdateStatus} />
+            )))}
           </section>
         ))}
       </div>

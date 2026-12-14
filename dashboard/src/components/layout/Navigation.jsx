@@ -112,9 +112,9 @@ export const BottomNav = ({ activeTab, onNavigate, badges }) => (
           type="button"
           onClick={() => onNavigate(t.id)}
           aria-current={active ? 'page' : undefined}
-          className={`relative h-[60px] flex flex-col items-center justify-center gap-1 text-[11px] ${active ? 'text-ink font-semibold' : 'text-ink-2'}`}
+          className={`group relative h-[60px] flex flex-col items-center justify-center gap-1 text-[11px] ${active ? 'text-ink font-semibold' : 'text-ink-2'}`}
         >
-          <span className={`relative inline-flex items-center justify-center h-7 w-11 rounded-full transition-colors ${active ? 'bg-sunken' : ''}`}>
+          <span className={`relative inline-flex items-center justify-center h-7 w-11 rounded-full transition-colors group-active:bg-line/60 ${active ? 'bg-sunken' : ''}`}>
             <t.icon size={19} strokeWidth={active ? 2.2 : 1.8} aria-hidden />
             {badge?.tone === 'danger' && <span className="absolute top-0.5 end-1.5 size-2 rounded-full bg-danger-fill ring-2 ring-surface" aria-hidden />}
           </span>
