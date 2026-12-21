@@ -12,6 +12,7 @@ import { useConfirm } from '../../hooks/useConfirm';
 import { useJobDetails } from '../../hooks/useJobDetails';
 import { PIPELINE_STEPS, stepStates } from '../../utils/pipeline';
 import ApplicationStepper from './ApplicationStatus';
+import AgentNote from './AgentNote';
 import {
   FAILED_STATUS_LABELS, isFailed, isProcessing, needsManualContent,
 } from '../../constants/jobStatus';
@@ -379,6 +380,7 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
               <section aria-label="סטטוס ההגשה" className="flex flex-col gap-2">
                 <span className="text-xs font-semibold text-ink-2">שלב ההגשה</span>
                 <ApplicationStepper job={job} onUpdateStatus={onUpdateStatus} />
+                <AgentNote job={job} />
               </section>
             )}
             <VerdictBlock job={job} />
