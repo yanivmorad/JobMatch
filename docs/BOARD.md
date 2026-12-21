@@ -26,7 +26,7 @@
 - **פרודקשן:** Render (Docker, Free, Frankfurt) + Neon. `main` = הגרסה החיה (`5a22a8b` ואילך). `/health` ok, 4 workers. CI ב-GitHub Actions.
 - **מה עובד:** הדבקת הודעות וואטסאפ → חילוץ קישורים → סריקה → ניתוח Gemini → ציון, המלצה וחוסמים. דשבורד PWA לטלפון:
   דף משרה אחד מכל מסך, back כמו באפליקציה, פיד בלי משרות שטופלו, משרה בלי סימון 7 ימים → ארכיון, ארכיון נמחק אחרי 90 יום,
-  ביטול אחרי "הגשתי"/"לא רלוונטי", "נסה שוב" ראשי למשרה שנכשלה (T33), סימון הגשה בלי עדכון 14+ יום (T34). לוגו תיק עם וי (T35), אנימציית יציאה ומשוב לחיצה (T36). פיתוח דשבורד בלי שרת: `mock-api` + `dashboard-mock` ב-launch.json (B5). בוטים (וואטסאפ, טלגרם) מוכנים וכבויים עד שהמשתמש מגדיר אותם.
+  ביטול אחרי "הגשתי"/"לא רלוונטי", "נסה שוב" ראשי למשרה שנכשלה (T33), סימון הגשה בלי עדכון 14+ יום (T34). לוגו תיק עם וי (T35), אנימציית יציאה ומשוב לחיצה (T36). חיבור Manus לעדכון סטטוס הגשות מהמייל (T37-T39, `docs/manus-setup.md`). פיתוח דשבורד בלי שרת: `mock-api` + `dashboard-mock` ב-launch.json (B5). בוטים (וואטסאפ, טלגרם) מוכנים וכבויים עד שהמשתמש מגדיר אותם.
 - **בדיקות:** ~695 pytest (הרמטיות: בלי מפתחות, DB אמיתי ורשת), Node ל-`tests/js`, lint, build, docker build.
 - **היסטוריה:** משימות T0–T31 וממצאים F1–F26 שנסגרו: `docs/BOARD-archive.md`.
 
@@ -42,6 +42,7 @@
 | B4 | פתיחת משרה תיחשב "נגיעה" ותדחה את הירידה מהפיד (עמודה additive + נתיב) | api + dashboard | M |
 | B7 | חלקות, שארית מ-T36 (`docs/handoff/T36.md`): אנימציית יציאה כשדף המשרה נסגר, CLS 0.028 בהדבקה, טאב הפרופיל נטען מחדש בכל כניסה | dashboard | S |
 | B8 | `?v=` לאייקונים ב-manifest (שבירת cache של PWA): דורש להתיר `?` ב-`tests/test_dashboard_mobile.py` | dashboard | XS |
+| B9 | לייצא את `API_ORIGIN` מ-`taskService.js` ולהחליף את השכפול ב-`dashboard/src/utils/agentApi.js` (T38); במוק הערת סוכן גם על הגשה פעילה | api + dashboard | XS |
 | B6 | בדיקה על מכשיר אמיתי: התקנה, back ב-Android/iOS, מקלדת (המשתמש) | — | — |
 
 ## ממצאים פתוחים
@@ -73,6 +74,7 @@
 - **טוקן HireMeTech** ב-Render פג ב-2026-12-02: קישורי HireMeTech לא נפתרים עד שמחליפים (`HIRE_ME_TECH_TOKEN`, JWT ל-7 ימים). בהמתנה לבקשת המשתמש.
 - **Python 3.12 מקומי (T15):** `winget install -e --id Python.Python.3.12` + אישור UAC, ואז החלפת ה-venv (README, "Without Docker").
 - **בוטים:** וואטסאפ כבוי עד 5 משתני `WHATSAPP_*` (`docs/whatsapp-setup.md`), טלגרם עד `TELEGRAM_BOT_TOKEN` (`docs/telegram-setup.md`).
+- **Manus:** ליצור טוקן בדשבורד (פרופיל ← חיבור סוכן) ולהגדיר Custom API לפי `docs/manus-setup.md`. חיבור אמיתי לא נבדק.
 - **מגבלות Gemini** המדויקות רק ב-AI Studio אחרי התחברות.
 
 ## תשתית (עובדות קבועות)
@@ -86,6 +88,7 @@
 בארכיון: `docs/BOARD-archive.md`. רשומות חדשות מכאן:
 | תאריך | ענף | PR | הערות |
 |---|---|---|---|
+| 2026-12-21 | `api/T37-agent-tokens`, `dashboard/T38-agent-connect`, `infra/T39-manus-guide` | — | חיבור Manus: טוקני סוכן מוגבלים (`agent_tokens`, hash בלבד, ביטול), `/agent/v1` (קריאת הגשות ועדכון סטטוס עם הערה), מסך "חיבור סוכן" בפרופיל, `docs/manus-setup.md`. ביקורת: אין חוסמים, סבב אחד על 2 הערות (שמירת הערה, איפוס בעדכון ידני). מיזוגים `b0d3266`, `cc433a6`, `1659fd7` |
 | 2026-12-14 | `dashboard/T35-logo-smooth` | — | T35: לוגו "תיק עם וי" (`public/logo.svg` כמקור, maskable נפרד, apple-touch מלא). T36: החלטה בלי לחכות לרענון (`localEdits` מונע דריסה של אופטימי), B3 אנימציית יציאה, משוב לחיצה. מיזוג `a31859b`. נבדק בדפדפן מול המוק |
 | 2026-12-13 | `infra/B5-mock-api` | — | B5: `scripts/mock_api.py` (מוק בזיכרון, פורט 8765), `.claude/launch.json` במעקב (mock-api, dashboard-mock; בלי api), `tests/test_mock_api.py` אוכף נתיב במוק לכל קריאה ב-`taskService.js`. מיזוג `32255d2`. נבדק בדפדפן מול המוק |
 | 2026-12-12 | `dashboard/T33-failed-retry-stale-applications` | — | T33 (B1) + T34 (B2), מיזוג `29f9a8b`. sonnet אחד, בלי ביקורת (S, בלי נקודת סיכון) |
