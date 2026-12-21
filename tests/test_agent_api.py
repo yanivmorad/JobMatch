@@ -272,7 +272,7 @@ async def test_update_status_validation(db):
 
 
 async def test_agent_has_no_other_routes(db):
-    """אין delete, אין intake ואין גישה לפרופיל דרך /agent/v1."""
+    """אין delete, אין intake ואין גישה לפרופיל דרך /agent/v1. instructions ו-openapi.json פתוחים (T40)."""
     agent_paths = {
         (m, r.path) for r in server.app.routes if getattr(r, "path", "").startswith("/agent/")
         for m in getattr(r, "methods", ())
@@ -281,6 +281,8 @@ async def test_agent_has_no_other_routes(db):
         ("GET", "/agent/v1/applications"),
         ("GET", "/agent/v1/application-statuses"),
         ("POST", "/agent/v1/applications/{job_id}/status"),
+        ("GET", "/agent/v1/instructions"),
+        ("GET", "/agent/v1/openapi.json"),
     }
 
 
@@ -362,3 +364,110 @@ async def test_manual_dashboard_update_clears_agent_note(db):
     job = await get_job_by_url(url)
     assert job["application_status"] == "interview"
     assert job["agent_note"] is None and job["agent_updated_at"] is None
+
+
+# --- T40: דף הוראות ו-OpenAPI מצומצם, פתוחים בלי טוקן ---
+
+PUBLIC_AGENT_PATHS = {"/agent/v1/instructions", "/agent/v1/openapi.json"}
+
+
+async def test_instructions_are_public_markdown():
+    async with _client() as client:
+        r = await client.get("/agent/v1/instructions")
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "text/markdown; charset=utf-8"
+    body = r.text
+    assert "{{BASE_URL}}" not in body
+    for needle in (
+        "Authorization: Bearer",
+        "JOBMATCH_AGENT_TOKEN",
+        "http://test/agent/v1/application-statuses",
+        "http://test/agent/v1/applications",
+        "http://test/agent/v1/applications/{id}/status",
+        "http://test/agent/v1/openapi.json",
+        "applied_at",
+        "401",
+        "403",
+        "404",
+        "422",
+    ):
+        assert needle in body, needle
+    assert "jmag_" + "x" * 10 not in body  # אין טוקן אמיתי בדף (ולא דוגמה שנראית כמו אחד)
+
+
+@pytest.mark.parametrize(
+    "headers, base",
+    [
+        ({"Host": "jobmatch.example"}, "http://jobmatch.example"),
+        ({"Host": "127.0.0.1:8000"}, "http://127.0.0.1:8000"),
+        (
+            {"Host": "internal:10000", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "public.example"},
+            "https://public.example",
+        ),
+        # כמה proxies: הערך הראשון הוא של הלקוח
+        ({"Host": "internal", "X-Forwarded-Proto": "https, http"}, "https://internal"),
+        # ערכים לא תקינים לא נכנסים לדף: חוזרים לכתובת של הבקשה
+        ({"Host": "ok.example", "X-Forwarded-Host": "evil.example/<script>"}, "http://ok.example"),
+        ({"Host": "ok.example", "X-Forwarded-Proto": "javascript"}, "http://ok.example"),
+    ],
+)
+async def test_instructions_base_url_follows_host_and_forwarded_headers(headers, base):
+    async with _client() as client:
+        text = (await client.get("/agent/v1/instructions", headers=headers)).text
+        schema = (await client.get("/agent/v1/openapi.json", headers=headers)).json()
+    assert f"{base}/agent/v1/applications" in text
+    assert "<script>" not in text and "evil.example" not in text
+    assert schema["servers"] == [{"url": base}]
+
+
+async def test_agent_openapi_is_public_and_only_agent_routes():
+    async with _client() as client:
+        r = await client.get("/agent/v1/openapi.json")
+    assert r.status_code == 200
+    schema = r.json()
+    paths = set(schema["paths"])
+    assert paths == {
+        "/agent/v1/applications",
+        "/agent/v1/application-statuses",
+        "/agent/v1/applications/{job_id}/status",
+    }
+    assert "/api/" not in r.text and "/webhooks" not in r.text
+    # האימות מתואר כ-security scheme, לא כפרמטרים של header בכל נתיב
+    assert {"AgentBearer", "AgentApiKey"} <= set(schema["components"]["securitySchemes"])
+    for ops in schema["paths"].values():
+        for op in ops.values():
+            assert op.get("description") or op.get("summary")
+            names = {p["name"].lower() for p in op.get("parameters", [])}
+            assert not names & {"authorization", "x-api-key"}
+
+
+async def test_protected_agent_routes_still_need_token():
+    """רק instructions ו-openapi.json פתוחים. כל נתיב אחר ב-/agent/v1 (גם עתידי) מחזיר 401 בלי טוקן."""
+    async with _client() as client:
+        protected = [
+            (m, r.path) for r in server.app.routes
+            if getattr(r, "path", "").startswith("/agent/v1") and r.path not in PUBLIC_AGENT_PATHS
+            for m in getattr(r, "methods", ())
+        ]
+        assert len(protected) == 3
+        for method, path in protected:
+            url = path.replace("{job_id}", "1")
+            r = await client.request(method, url, json={"status": "rejected"} if method == "POST" else None)
+            assert r.status_code == 401, (method, path)
+
+
+async def test_main_openapi_stays_closed_with_api_token_but_agent_docs_open(monkeypatch):
+    import importlib
+
+    monkeypatch.setenv("API_TOKEN", MAIN_TOKEN)
+    importlib.reload(server)  # ה-app נוצר ברמת module, וההחלטה על /docs נלקחת ביצירה
+    try:
+        async with _client() as client:
+            for path in ("/openapi.json", "/docs", "/redoc"):
+                assert (await client.get(path)).status_code == 404, path
+            assert (await client.get("/agent/v1/openapi.json")).status_code == 200
+            assert (await client.get("/agent/v1/instructions")).status_code == 200
+            assert (await client.get("/agent/v1/applications")).status_code == 401
+    finally:
+        monkeypatch.undo()
+        importlib.reload(server)
