@@ -471,3 +471,34 @@ async def test_main_openapi_stays_closed_with_api_token_but_agent_docs_open(monk
     finally:
         monkeypatch.undo()
         importlib.reload(server)
+
+
+# --- T40, סבב ביקורת ---
+
+
+@pytest.mark.parametrize("path", sorted(PUBLIC_AGENT_PATHS))
+async def test_public_agent_pages_are_not_cached(path):
+    """התוכן תלוי ב-Host / X-Forwarded-*: cache משותף לא ישמור תשובה עם כתובת של תוקף."""
+    async with _client() as client:
+        r = await client.get(path)
+    assert r.headers.get("cache-control") == "no-store"
+    vary = {v.strip().lower() for v in r.headers.get("vary", "").split(",")}
+    assert {"host", "x-forwarded-host", "x-forwarded-proto"} <= vary
+
+
+@pytest.mark.parametrize(
+    "host, ok",
+    [
+        ("example.com", True),
+        ("example.com:8443", True),
+        ("[::1]:8000", True),
+        ("example.com\n", False),
+        ("[::1]\n", False),
+        ("example.com/x", False),
+        ("", False),
+    ],
+)
+def test_host_validation_rejects_trailing_newline(host, ok):
+    from routes import agent_routes
+
+    assert agent_routes._valid_host(host) is ok
