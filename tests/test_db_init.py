@@ -58,7 +58,8 @@ async def test_init_migrates_legacy_schema(empty_db, raw_conn):
     await postgres.get_pool()
 
     cols = await _columns(raw_conn)
-    assert {"application_status", "updated_at"} <= cols
+    assert {"application_status", "updated_at", "agent_note", "agent_updated_at"} <= cols
+    assert await raw_conn.fetchval("SELECT to_regclass('agent_tokens') IS NOT NULL")  # T37
 
     enum_values = {
         r["enumlabel"]

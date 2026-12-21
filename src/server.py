@@ -15,13 +15,15 @@ from fastapi.staticfiles import StaticFiles
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from db.postgres import close_pool, get_pool
+from routes.agent_routes import router as agent_router
+from routes.agent_tokens_routes import router as agent_tokens_router
 from routes.jobs_routes import router as jobs_router
 from routes.profile_routes import router as profile_router
 from routes.telegram_routes import router as telegram_router
 from routes.whatsapp_routes import router as whatsapp_router
 from services import telegram
 from scraper_service.resolvers import hiremetech_token_status
-from services.auth import configured_token, require_api_token
+from services.auth import configured_token, require_agent_token, require_api_token
 from workers.worker_manager import (
     start_background_workers,
     stop_background_workers,
@@ -107,6 +109,11 @@ _auth = [Depends(require_api_token)]
 app.include_router(jobs_router, prefix="/api", dependencies=_auth)
 # הדשבורד קורא ל- /api/profile/resume ו- /api/profile/context
 app.include_router(profile_router, prefix="/api/profile", dependencies=_auth)
+# ניהול טוקני הסוכנים: עם הטוקן הראשי, כמו שאר הדשבורד
+app.include_router(agent_tokens_router, prefix="/api", dependencies=_auth)
+# סוכן חיצוני (Manus, T37): מחוץ ל-/api, עם טוקן סוכן בלבד. נדרש תמיד, גם בלי API_TOKEN,
+# והטוקן הראשי לא מתקבל כאן. ההרשאות לכל נתיב (scopes) ב-routes/agent_routes.py
+app.include_router(agent_router, prefix="/agent/v1", dependencies=[Depends(require_agent_token)])
 # בוטים: מחוץ ל-/api, כי Meta ו-Telegram לא שולחות את API_TOKEN. האימות: חתימה (וואטסאפ)
 # או סוד בכותרת (טלגרם), ראו routes/whatsapp_routes.py ו-routes/telegram_routes.py
 app.include_router(whatsapp_router, prefix="/webhooks")
