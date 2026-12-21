@@ -285,6 +285,12 @@ The same as the WhatsApp bot, with a simpler setup: create a bot with @BotFather
 put the number it answers in `TELEGRAM_ALLOWED_CHAT_IDS` and deploy again. Step by step (Hebrew):
 [docs/telegram-setup.md](docs/telegram-setup.md).
 
+## Manus connection
+
+Manus (an AI agent connected to your Gmail) can read your submitted applications through the token-limited
+`/agent/v1` API and update their status from company replies. Setup (Hebrew):
+[docs/manus-setup.md](docs/manus-setup.md).
+
 ## Project layout
 
 ```
