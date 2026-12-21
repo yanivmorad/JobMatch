@@ -3,7 +3,7 @@ import logging
 from enum import Enum
 from typing import List, Optional
 
-from db.postgres import get_pool
+from db.postgres import APPLIED_STATUSES, get_pool
 from services.job_fields import PLACEHOLDER_VALUES, clean_field
 
 logger = logging.getLogger("Repository")
@@ -52,6 +52,11 @@ def _applied_at_sql(status_param: str, stages_param: str = "$5") -> str:
         f"CASE WHEN {status_param} = ANY({stages_param}::text[]) THEN COALESCE(applied_at, NOW()) "
         f"WHEN {status_param} = 'pending' THEN NULL ELSE applied_at END"
     )
+
+
+# שינוי סטטוס ידני מהדשבורד מאפס את ההערה של הסוכן החיצוני (T37): היא שייכת לסטטוס שהסוכן קבע,
+# ולא צריכה להופיע ליד סטטוס אחר שהמשתמש בחר.
+_CLEAR_AGENT_NOTE_SQL = "agent_note = NULL, agent_updated_at = NULL"
 
 
 def _affected(result: str) -> int:
@@ -360,7 +365,7 @@ async def manual_update_job_content(job_id: int, manual_description: str) -> boo
 _LIST_COLUMNS = (
     "id, url, source_url, status, company, job_title, source, user_action, application_status, "
     "applied_at, is_archived, error_log, retry_count, not_before, created_at, updated_at, "
-    "scraped_at, analyzed_at"
+    "scraped_at, analyzed_at, agent_note, agent_updated_at"
 )
 # מפתחות ב-analysis_result שלא נשלחים ברשימה. נשארים: ציון, סיכוי, המלצה, חוסמים ופערים (שורת הרשימה והספירות)
 _LIST_OMITTED_ANALYSIS_KEYS = ["formatted_message", "job_summary_hebrew"]
@@ -461,6 +466,7 @@ async def update_user_action(url: str, action: str) -> bool:
         UPDATE jobs
         SET user_action = $1, is_archived = $2, application_status = $3,
             applied_at = {_applied_at_sql("$3")},
+            {_CLEAR_AGENT_NOTE_SQL},
             updated_at = NOW()  -- זמן הכניסה לארכיון (T17), לא רק דרך הטריגר
         WHERE url = $4
         """,
@@ -473,14 +479,14 @@ async def update_user_action(url: str, action: str) -> bool:
     return _affected(result) > 0
 
 
-async def update_application_status(
-    url: str, status: ApplicationStatus, is_archived: Optional[bool] = None
-) -> bool:
+def _application_status_effects(
+    status: ApplicationStatus, is_archived: Optional[bool] = None
+) -> tuple:
     """
-    עדכון סטטוס מפורט (ראיון, דחייה וכו') וניהול אוטומטי של העברה לארכיון.
-    מחזיר False אם אין משרה עם ה-url הזה.
+    מה עוד משתנה עם סטטוס ההגשה: (user_action, is_archived). משותף לעדכון מהדשבורד ולעדכון של
+    סוכן חיצוני (agent_update_application_status), כדי שהארכוב האוטומטי יהיה זהה בשניהם.
+    is_archived=None -> ארכיון אוטומטי בסטטוס סגור (לא רלוונטי, דחייה, ללא מענה).
     """
-    pool = await get_pool()
     if is_archived is None:
         is_archived = status in [
             ApplicationStatus.NOT_RELEVANT,
@@ -493,12 +499,25 @@ async def update_application_status(
         user_action = "applied"
     elif status in [ApplicationStatus.NOT_RELEVANT, ApplicationStatus.REJECTED]:
         user_action = "ignored"
+    return user_action, is_archived
+
+
+async def update_application_status(
+    url: str, status: ApplicationStatus, is_archived: Optional[bool] = None
+) -> bool:
+    """
+    עדכון סטטוס מפורט (ראיון, דחייה וכו') וניהול אוטומטי של העברה לארכיון.
+    מחזיר False אם אין משרה עם ה-url הזה.
+    """
+    pool = await get_pool()
+    user_action, is_archived = _application_status_effects(status, is_archived)
 
     result = await pool.execute(
         f"""
         UPDATE jobs
         SET application_status = $1, user_action = $2, is_archived = $3,
             applied_at = {_applied_at_sql("$1")},
+            {_CLEAR_AGENT_NOTE_SQL},
             updated_at = NOW()  -- זמן הכניסה לארכיון (T17), לא רק דרך הטריגר
         WHERE url = $4
         """,
@@ -509,6 +528,64 @@ async def update_application_status(
         list(_APPLIED_STAGES),
     )
     return _affected(result) > 0
+
+
+# --- סוכן חיצוני (/agent/v1, T37): רק ההגשות, ורק השדות שהסוכן צריך ---
+
+# השדות שהסוכן רואה. בלי תיאור, ניתוח, קורות חיים או פרופיל.
+_AGENT_APPLICATION_COLUMNS = (
+    "id, job_title AS title, company, url, applied_at, application_status, agent_note, agent_updated_at"
+)
+
+
+async def list_agent_applications(status: Optional[str] = None) -> List[dict]:
+    """
+    המשרות שהמשתמש הגיש (APPLIED_STATUSES: הוגש, שיחה, ראיון, דחייה, ללא מענה), כולל ארכיון.
+    status: רק משרות בסטטוס הזה (None = כולן). החדשות קודם.
+    """
+    pool = await get_pool()
+    rows = await pool.fetch(
+        f"""
+        SELECT {_AGENT_APPLICATION_COLUMNS} FROM jobs
+        WHERE application_status = ANY($1::text[]) AND ($2::text IS NULL OR application_status = $2)
+        ORDER BY applied_at DESC NULLS LAST, id DESC
+        """,
+        list(APPLIED_STATUSES),
+        status,
+    )
+    return [dict(r) for r in rows]
+
+
+async def agent_update_application_status(
+    job_id: int, status: ApplicationStatus, note: Optional[str] = None
+) -> Optional[dict]:
+    """
+    סוכן חיצוני מעדכן סטטוס הגשה (למשל דחייה שמצא במייל). אותן השלכות כמו מהדשבורד
+    (_application_status_effects: ארכוב אוטומטי, user_action, applied_at), ובנוסף agent_note
+    (מחליף את ההערה הקודמת. note=None שומר אותה) ו-agent_updated_at.
+    רק משרה שכבר הוגשה: אחרת (או משרה שלא קיימת) מחזיר None, וה-route עונה 404.
+    מחזיר את המשרה המעודכנת בשדות של הסוכן.
+    """
+    pool = await get_pool()
+    user_action, is_archived = _application_status_effects(status)
+    row = await pool.fetchrow(
+        f"""
+        UPDATE jobs
+        SET application_status = $1, user_action = $2, is_archived = $3,
+            applied_at = {_applied_at_sql("$1")},
+            agent_note = COALESCE($6, agent_note), agent_updated_at = NOW(), updated_at = NOW()
+        WHERE id = $4 AND application_status = ANY($7::text[])
+        RETURNING {_AGENT_APPLICATION_COLUMNS}
+        """,
+        status.value,
+        user_action,
+        is_archived,
+        job_id,
+        list(_APPLIED_STAGES),
+        note,
+        list(APPLIED_STATUSES),
+    )
+    return dict(row) if row else None
 
 
 async def update_manual_job(url: str, company: str, title: str, description: str) -> bool:
@@ -824,3 +901,58 @@ async def mark_job_notified(job_id: int, channel: str, recipient: str) -> None:
         channel,
         recipient,
     )
+
+
+# --- טוקנים של סוכנים חיצוניים (agent_tokens, T37) ---
+
+# מה שמוחזר לניהול הטוקנים. בלי token_hash: גם ה-hash לא יוצא מהשרת.
+_AGENT_TOKEN_COLUMNS = "id, name, token_prefix, scopes, created_at, last_used_at, revoked_at"
+
+
+async def create_agent_token(name: str, token_hash: str, token_prefix: str) -> dict:
+    """שומר טוקן חדש (רק ה-hash והתחילית). ה-scopes מברירת המחדל של הטבלה."""
+    pool = await get_pool()
+    row = await pool.fetchrow(
+        f"""
+        INSERT INTO agent_tokens (name, token_hash, token_prefix) VALUES ($1, $2, $3)
+        RETURNING {_AGENT_TOKEN_COLUMNS}
+        """,
+        name,
+        token_hash,
+        token_prefix,
+    )
+    return dict(row)
+
+
+async def list_agent_tokens() -> List[dict]:
+    """כל הטוקנים, כולל מבוטלים (revoked_at), החדשים קודם."""
+    pool = await get_pool()
+    rows = await pool.fetch(f"SELECT {_AGENT_TOKEN_COLUMNS} FROM agent_tokens ORDER BY id DESC")
+    return [dict(r) for r in rows]
+
+
+async def revoke_agent_token(token_id: int) -> bool:
+    """ביטול רך (revoked_at). ביטול חוזר לא משנה את הזמן המקורי. False = אין טוקן עם ה-id הזה."""
+    pool = await get_pool()
+    result = await pool.execute(
+        "UPDATE agent_tokens SET revoked_at = COALESCE(revoked_at, NOW()) WHERE id = $1",
+        token_id,
+    )
+    return _affected(result) > 0
+
+
+async def use_agent_token(token_hash: str) -> Optional[dict]:
+    """
+    אימות בקשה של סוכן: טוקן פעיל (לא מבוטל) עם ה-hash הזה, ועדכון last_used_at באותה שאילתה.
+    None = אין טוקן כזה או שבוטל.
+    """
+    pool = await get_pool()
+    row = await pool.fetchrow(
+        """
+        UPDATE agent_tokens SET last_used_at = NOW()
+        WHERE token_hash = $1 AND revoked_at IS NULL
+        RETURNING id, name, scopes
+        """,
+        token_hash,
+    )
+    return dict(row) if row else None

@@ -45,6 +45,7 @@ app.add_middleware(
 _STARTED = time.time()
 JOBS: Dict[int, Dict[str, Any]] = {}
 PROFILE: Dict[str, Dict[str, Any]] = {}
+AGENT_TOKENS: Dict[int, Dict[str, Any]] = {}  # טוקני סוכן (T37). המוק לא מממש את /agent/v1, רק את הניהול
 _next_id = 1
 
 
@@ -90,6 +91,8 @@ def _add(url: str, status: str, company: str, title: str, *, days_ago: float = 0
         "error_log": error_log,
         "retry_count": 0,
         "not_before": None,
+        "agent_note": None,
+        "agent_updated_at": None,
         "created_at": _iso(created),
         "updated_at": _iso(created),
         "scraped_at": _iso(created) if status not in ("NEW", "PENDING_RESOLVE", "RESOLVING", "FAILED_RESOLVE") else None,
@@ -110,6 +113,7 @@ def _add(url: str, status: str, company: str, title: str, *, days_ago: float = 0
 def _seed() -> None:
     JOBS.clear()
     PROFILE.clear()
+    AGENT_TOKENS.clear()
     global _next_id
     _next_id = 1
     good = _analysis(88, 72, "להגיש", "משרת פיתוח Backend בחברת מוצר, התאמה גבוהה לניסיון.", [], ["ניסיון ב-Kubernetes"])
@@ -126,8 +130,11 @@ def _seed() -> None:
          application_status="applied", user_action="applied", applied_days_ago=21, archived=True)
     _add("https://example-jobs.test/jobs/1006", "COMPLETED", "זטא לבס", "מהנדס/ת תוכנה", days_ago=12, analysis=good,
          application_status="interview", user_action="applied", applied_days_ago=9, archived=True)
-    _add("https://example-jobs.test/jobs/1007", "COMPLETED", "אתא רשת", "מפתח/ת Frontend", days_ago=20, analysis=mid,
-         application_status="rejected", user_action="applied", applied_days_ago=15, archived=True)
+    rejected = _add("https://example-jobs.test/jobs/1007", "COMPLETED", "אתא רשת", "מפתח/ת Frontend", days_ago=20,
+                    analysis=mid, application_status="rejected", user_action="applied", applied_days_ago=15, archived=True)
+    # דחייה שסוכן חיצוני (Manus) מצא במייל ועדכן (T37)
+    rejected["agent_note"] = f"{(_now() - timedelta(days=2)).date().isoformat()}: מייל דחייה ממחלקת הגיוס של אתא רשת"
+    rejected["agent_updated_at"] = _iso(_now() - timedelta(days=2))
     # לא רלוונטית / ארכיון
     _add("https://example-jobs.test/jobs/1008", "COMPLETED", "תטא מערכות", "DevOps", days_ago=8, analysis=bad,
          application_status="not_relevant", user_action="ignored", archived=True)
@@ -389,6 +396,7 @@ def update_action(body: ActionBody):
         raise HTTPException(422, detail="invalid action")
     job["user_action"] = body.action
     job["is_archived"] = body.action != "none"
+    job["agent_note"] = job["agent_updated_at"] = None
     if body.action == "applied":
         job["application_status"], job["applied_at"] = "applied", _iso(_now())
     elif body.action == "ignored":
@@ -444,6 +452,7 @@ def update_job_status(body: StatusBody):
     if not job:
         raise _not_found()
     job["application_status"] = body.status
+    job["agent_note"] = job["agent_updated_at"] = None  # שינוי ידני מאפס את הערת הסוכן, כמו בשרת
     if body.status == "applied" and not job["applied_at"]:
         job["applied_at"] = _iso(_now())
     if body.is_archived is not None:
@@ -461,6 +470,45 @@ def update_job_manually(job_id: int, content: str = Body(..., embed=True)):
     _restart(job)
     job["_anim_t0"] -= 2 * STEP_SECONDS
     return {"status": "success", "message": "Job moved to AI analysis"}
+
+
+# --- טוקני סוכן (T37) ---
+
+class AgentTokenBody(BaseModel):
+    name: str
+
+
+def _token_public(token: dict) -> dict:
+    return {k: v for k, v in token.items() if k != "_token"}
+
+
+@app.get("/api/agent-tokens")
+def list_agent_tokens():
+    return [_token_public(t) for t in sorted(AGENT_TOKENS.values(), key=lambda t: -t["id"])]
+
+
+@app.post("/api/agent-tokens")
+def create_agent_token(body: AgentTokenBody):
+    name = body.name.strip()
+    if not name or len(name) > 100:
+        raise HTTPException(422, detail="name is required (1-100 characters)")
+    token_id = max(AGENT_TOKENS, default=0) + 1
+    token = f"jmag_mock{uuid.uuid4().hex}"  # פיקטיבי: לא עובד מול שום שרת
+    AGENT_TOKENS[token_id] = {
+        "id": token_id, "name": name, "token_prefix": token[:8],
+        "scopes": ["applications:read", "applications:write"],
+        "created_at": _iso(_now()), "last_used_at": None, "revoked_at": None, "_token": token,
+    }
+    return {**_token_public(AGENT_TOKENS[token_id]), "token": token}
+
+
+@app.delete("/api/agent-tokens/{token_id}")
+def revoke_agent_token(token_id: int):
+    token = AGENT_TOKENS.get(token_id)
+    if not token:
+        raise HTTPException(404, detail="Agent token not found")
+    token["revoked_at"] = token["revoked_at"] or _iso(_now())
+    return {"message": "Agent token revoked"}
 
 
 # --- פרופיל ---

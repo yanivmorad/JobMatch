@@ -1,9 +1,10 @@
 # src/models/job_models.py
+from datetime import date, datetime
 from typing import Annotated, List, Literal, Optional
 from urllib.parse import urlsplit
 
 from fastapi import Path
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from services.link_extractor import normalize_job_url
 
@@ -92,3 +93,59 @@ class ApplicationStatusUpdateRequest(BaseModel):
     url: str
     status: ApplicationStatusValue
     is_archived: Optional[bool] = None
+
+
+# --- טוקני סוכן (/api/agent-tokens, T37) ---
+
+
+class AgentTokenCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)  # שם מרווחים בלבד -> 422
+
+    name: str = Field(..., min_length=1, max_length=100, description="שם לזיהוי הטוקן, למשל Manus")
+
+
+# --- נתיבי הסוכן (/agent/v1, T37). התיאורים באנגלית: Manus מקבל אותם ממסמך ה-OpenAPI ---
+
+# הסטטוסים שסוכן חיצוני רשאי לשלוח: רק שלבי הגשה (APPLIED_STATUSES ב-db/postgres.py, בדיקה ב-
+# tests/test_agent_api.py אוכפת). pending / not_relevant היו מוציאים את המשרה מרשימת ההגשות של הסוכן.
+AgentApplicationStatusValue = Literal["applied", "phone_screen", "interview", "rejected", "ghosted"]
+
+
+class AgentStatusUpdate(BaseModel):
+    status: AgentApplicationStatusValue = Field(
+        ...,
+        description=(
+            "New application status, one of GET /agent/v1/application-statuses: "
+            "applied, phone_screen, interview, rejected, ghosted. "
+            "rejected and ghosted move the application to the archive."
+        ),
+    )
+    note: Optional[str] = Field(
+        None,
+        max_length=500,
+        description=(
+            "Short evidence for the change, e.g. the email subject and sender "
+            "('Rejection email from Acme HR'). Max 500 characters. Replaces the previous note; omit it to keep the previous note."
+        ),
+    )
+    evidence_date: Optional[date] = Field(
+        None,
+        description="Date of the email or event that shows the new status (YYYY-MM-DD). Saved at the start of the note.",
+    )
+
+
+class AgentApplication(BaseModel):
+    id: int = Field(..., description="Application id, used in POST /agent/v1/applications/{id}/status")
+    title: Optional[str] = Field(None, description="Job title")
+    company: Optional[str] = Field(None, description="Company name, to match against email senders")
+    url: str = Field(..., description="Link to the job posting")
+    applied_at: Optional[datetime] = Field(None, description="When the user applied (ISO 8601)")
+    application_status: str = Field(..., description="Current application status")
+    agent_note: Optional[str] = Field(None, description="The note from the last agent update, if any")
+    agent_updated_at: Optional[datetime] = Field(None, description="When an agent last updated the status")
+
+
+class AgentStatusOption(BaseModel):
+    value: str = Field(..., description="The value to send as 'status'")
+    label: str = Field(..., description="Hebrew label shown to the user")
+    description: str = Field(..., description="When to use this status")

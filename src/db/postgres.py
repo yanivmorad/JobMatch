@@ -185,6 +185,8 @@ async def init_db(conn):
             error_log TEXT,
             retry_count INTEGER NOT NULL DEFAULT 0,
             not_before TIMESTAMP WITH TIME ZONE,
+            agent_note TEXT,
+            agent_updated_at TIMESTAMP WITH TIME ZONE,
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             scraped_at TIMESTAMP WITH TIME ZONE,
@@ -212,6 +214,12 @@ async def init_db(conn):
     )
     await conn.execute(
         "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS not_before TIMESTAMP WITH TIME ZONE"
+    )
+    # T37: מה סוכן חיצוני (Manus) כתב בעדכון הסטטוס האחרון שלו (למשל "מייל דחייה מ-1.12"), ומתי.
+    # NULL = הסוכן לא עדכן את המשרה. מוצג בדשבורד ליד סטטוס ההגשה.
+    await conn.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS agent_note TEXT")
+    await conn.execute(
+        "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS agent_updated_at TIMESTAMP WITH TIME ZONE"
     )
 
     # הפרופיל (קורות חיים + הקשר אישי). קודם נשמר רק בקבצים ב-data/, שנמחקים בכל דיפלוי
@@ -267,6 +275,23 @@ async def init_db(conn):
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             notified_at TIMESTAMP WITH TIME ZONE,
             PRIMARY KEY (job_id, channel, recipient)
+        )
+        """
+    )
+
+    # T37: טוקנים מוגבלים לסוכנים חיצוניים (/agent/v1). הטוקן עצמו לא נשמר, רק ה-sha256 שלו.
+    # token_prefix = תחילת הטוקן, לזיהוי ברשימה. ביטול = revoked_at (לא מוחקים, כדי שיישאר תיעוד).
+    await conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS agent_tokens (
+            id SERIAL PRIMARY KEY,
+            name TEXT NOT NULL,
+            token_hash TEXT UNIQUE NOT NULL,
+            token_prefix TEXT NOT NULL,
+            scopes TEXT[] NOT NULL DEFAULT ARRAY['applications:read', 'applications:write'],
+            created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+            last_used_at TIMESTAMP WITH TIME ZONE,
+            revoked_at TIMESTAMP WITH TIME ZONE
         )
         """
     )
