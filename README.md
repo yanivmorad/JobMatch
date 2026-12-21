@@ -169,6 +169,8 @@ Every route the server has (`src/routes/*`, `src/server.py`). The common rules:
 | `GET /agent/v1/applications?status=` | **Agent token only** (Bearer / `X-API-Key`; required even without `API_TOKEN`, the main token is rejected -> 401). The jobs the user applied to (`applied`, `phone_screen`, `interview`, `rejected`, `ghosted`, archived included), newest first: `id, title, company, url, applied_at, application_status, agent_note, agent_updated_at`. No description, analysis or profile. `status` filters (other values -> 422). |
 | `GET /agent/v1/application-statuses` | Agent token only. The values an agent may send, `[{value, label, description}]` (Hebrew label, English description). |
 | `POST /agent/v1/applications/{id}/status` `{status, note?, evidence_date?}` | Agent token only. Update an application from an email: `status` one of the values above (anything else, including `pending` / `not_relevant` -> 422), `note` up to 500 chars, `evidence_date` `YYYY-MM-DD` (saved at the start of the note). Same side effects as `/api/jobs/application-status` (`rejected` / `ghosted` are archived), plus `agent_note` (kept when neither `note` nor `evidence_date` is sent) and `agent_updated_at`. A manual status change from the dashboard (`/jobs/application-status`, `/jobs/action`) clears both. Returns the updated application. 404 when the job doesn't exist or wasn't applied to. |
+| `GET /agent/v1/instructions` | **Open, no token** (no data or secrets). Markdown instructions for the agent (`text/markdown`), from `src/agent_instructions.md`: auth, every endpoint with full URL and examples, workflow, matching rules, errors, boundaries, report format. Full URLs are built from the request (`X-Forwarded-Proto` / `X-Forwarded-Host` behind Render's proxy, else `Host`; invalid values fall back to the request URL). |
+| `GET /agent/v1/openapi.json` | **Open, no token.** OpenAPI of the three `/agent/v1` endpoints only (no `/api`, no `/webhooks`), `servers` = the same dynamic base URL, auth as `securitySchemes` (Bearer / `X-API-Key`). The main `/openapi.json` and `/docs` stay off when `API_TOKEN` is set. |
 | `GET/POST /api/profile/resume`, `/api/profile/context` | The profile (stored in the DB). `GET` returns `{content, updated_at}`, `POST {content}` returns `{message, updated_at}`. `updated_at` is ISO 8601 (UTC), set on every save, `null` when nothing was saved yet. |
 | `GET /health` | No token: `status`, `uptime_seconds`, `db.ok` (+ `latency_ms`) and `running` per worker. No error text. 503 when degraded. |
 | `GET /api/health` | The full detail (token required): DB error, per-worker counters and last error, AI quota state per model, HireMeTech token expiry. Same 200/503 as `/health`. |
@@ -288,7 +290,8 @@ put the number it answers in `TELEGRAM_ALLOWED_CHAT_IDS` and deploy again. Step 
 ## Manus connection
 
 Manus (an AI agent connected to your Gmail) can read your submitted applications through the token-limited
-`/agent/v1` API and update their status from company replies. Setup (Hebrew):
+`/agent/v1` API and update their status from company replies. Manus gets one link,
+`https://<service>/agent/v1/instructions`, plus the agent token. Setup (Hebrew, 3 steps):
 [docs/manus-setup.md](docs/manus-setup.md).
 
 ## Project layout

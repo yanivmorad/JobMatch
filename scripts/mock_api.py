@@ -17,10 +17,12 @@ import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
-from fastapi import Body, FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -45,7 +47,7 @@ app.add_middleware(
 _STARTED = time.time()
 JOBS: Dict[int, Dict[str, Any]] = {}
 PROFILE: Dict[str, Dict[str, Any]] = {}
-AGENT_TOKENS: Dict[int, Dict[str, Any]] = {}  # טוקני סוכן (T37). המוק לא מממש את /agent/v1, רק את הניהול
+AGENT_TOKENS: Dict[int, Dict[str, Any]] = {}  # טוקני סוכן (T37). המוק לא מממש את נתיבי /agent/v1, רק את הניהול ואת ההוראות
 _next_id = 1
 
 
@@ -509,6 +511,35 @@ def revoke_agent_token(token_id: int):
         raise HTTPException(404, detail="Agent token not found")
     token["revoked_at"] = token["revoked_at"] or _iso(_now())
     return {"message": "Agent token revoked"}
+
+
+# דף ההוראות ל-Manus ו-OpenAPI של /agent/v1 (T40). פתוחים כמו בשרת. ההוראות: אותו קובץ (קריאה כטקסט,
+# בלי import מ-src). הסכמה כאן מינימלית: המוק לא מממש את נתיבי /agent/v1 עצמם.
+_AGENT_INSTRUCTIONS = Path(__file__).resolve().parent.parent / "src" / "agent_instructions.md"
+
+
+def _mock_base(request: Request) -> str:
+    return str(request.base_url).rstrip("/")
+
+
+@app.get("/agent/v1/instructions")
+def agent_instructions(request: Request):
+    text = _AGENT_INSTRUCTIONS.read_text(encoding="utf-8").replace("{{BASE_URL}}", _mock_base(request))
+    return Response(content=text, media_type="text/markdown; charset=utf-8")
+
+
+@app.get("/agent/v1/openapi.json")
+def agent_openapi(request: Request):
+    return {
+        "openapi": "3.1.0",
+        "info": {"title": "JobMatch agent API (mock)", "version": "mock"},
+        "servers": [{"url": _mock_base(request)}],
+        "paths": {
+            "/agent/v1/application-statuses": {"get": {"summary": "Allowed status values"}},
+            "/agent/v1/applications": {"get": {"summary": "Submitted applications, newest first"}},
+            "/agent/v1/applications/{job_id}/status": {"post": {"summary": "Update one application"}},
+        },
+    }
 
 
 # --- פרופיל ---
