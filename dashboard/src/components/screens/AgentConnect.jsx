@@ -30,24 +30,40 @@ const copyText = async (text) => {
   }
 };
 
-const CopyField = ({ label, value }) => {
+// שדה להעתקה. multiline: טקסט ארוך (הערה/משימה) בתיבה רב-שורתית; shown: טקסט תצוגה שונה מהערך המועתק
+const CopyField = ({ label, value, shown, multiline = false }) => {
   const [state, setState] = useState('idle');
   const onCopy = async () => {
     setState((await copyText(value)) ? 'done' : 'failed');
     setTimeout(() => setState('idle'), 2500);
   };
+  const fieldClass = 'flex-1 min-w-0 rounded-md border border-line-strong bg-surface px-3 font-mono text-[13px] focus:outline-2 focus:outline-accent focus:outline-offset-1';
   return (
     <div className="flex flex-col gap-1">
       <span className="text-xs font-semibold text-ink-2">{label}</span>
-      <div className="flex items-center gap-2">
-        <input
-          readOnly
-          dir="ltr"
-          value={value}
-          aria-label={label}
-          onFocus={(e) => e.target.select()}
-          className="flex-1 min-w-0 h-10 touch:h-11 rounded-md border border-line-strong bg-surface px-3 font-mono text-[13px] focus:outline-2 focus:outline-accent focus:outline-offset-1"
-        />
+      <div className={`flex gap-2 ${multiline ? 'items-start' : 'items-center'}`}>
+        {shown ? (
+          <span className="flex-1 min-w-0 text-[13px] text-ink-2">{shown}</span>
+        ) : multiline ? (
+          <textarea
+            readOnly
+            dir="ltr"
+            rows={4}
+            value={value}
+            aria-label={label}
+            onFocus={(e) => e.target.select()}
+            className={`${fieldClass} py-2 leading-relaxed resize-none`}
+          />
+        ) : (
+          <input
+            readOnly
+            dir="ltr"
+            value={value}
+            aria-label={label}
+            onFocus={(e) => e.target.select()}
+            className={`${fieldClass} h-10 touch:h-11`}
+          />
+        )}
         <Button variant="secondary" onClick={onCopy} className="shrink-0">
           {state === 'done' ? <><Check size={15} aria-hidden />הועתק</> : <><Copy size={15} aria-hidden />העתקה</>}
         </Button>
@@ -56,6 +72,8 @@ const CopyField = ({ label, value }) => {
     </div>
   );
 };
+
+const SAMPLE_TASK = 'Check my Gmail from the last 14 days for replies to the job applications listed in JobMatch and update their status according to the instructions. Then send me a short summary.';
 
 const TokenRow = ({ token, now, onRevoke }) => {
   const revoked = Boolean(token.revoked_at);
@@ -89,6 +107,8 @@ const AgentConnect = () => {
   const [error, setError] = useState(null);
   const [confirm, confirmElement] = useConfirm();
   const now = Date.now();
+  const instructionsUrl = `${agentApiBase()}/instructions`;
+  const manusNote = `Read ${instructionsUrl} before using this API. Send the secret as: Authorization: Bearer <JOBMATCH_AGENT_TOKEN>.`;
 
   const load = useCallback(() => taskService.listAgentTokens()
     .then((list) => { setTokens(list); setLoadError(false); })
@@ -138,7 +158,6 @@ const AgentConnect = () => {
         <p className="text-[13px] text-ink-2 leading-relaxed">
           Manus הוא סוכן AI שמחובר לג׳ימייל שלך. עם טוקן הוא יכול לקרוא את רשימת ההגשות שלך ולעדכן סטטוס לפי תשובות במייל (שיחה, ראיון, דחייה).
           הטוקן לא נותן לו שום דבר אחר: לא קורות חיים, לא פרופיל, לא ניתוחים ולא הוספה או מחיקה של משרות.
-          המדריך: <bdi dir="ltr" className="font-mono whitespace-nowrap">docs/manus-setup.md</bdi> בריפו.
         </p>
       </div>
 
@@ -167,12 +186,27 @@ const AgentConnect = () => {
             הטוקן "{created.name}" נוצר. זו הפעם היחידה שהוא מוצג: העתק אותו עכשיו, הוא לא יוצג שוב.
           </p>
           <CopyField label="הטוקן" value={created.token} />
-          <CopyField label="כתובת ה-API" value={agentApiBase()} />
+          <div className="flex flex-col gap-3 border-t border-line pt-3">
+            <h3 className="text-[13px] font-bold">מה להגדיר ב-Manus</h3>
+            <CopyField label="Name" value="JobMatch" />
+            <CopyField label="Secret name" value="JOBMATCH_AGENT_TOKEN" />
+            <CopyField label="Secret value" value={created.token} shown="הטוקן שמוצג למעלה (הכפתור מעתיק אותו)" />
+            <CopyField label="Note" value={manusNote} multiline />
+          </div>
+          <div className="flex flex-col gap-1.5 border-t border-line pt-3">
+            <h3 className="text-[13px] font-bold">משימה לדוגמה ל-Manus</h3>
+            <CopyField label="Task" value={SAMPLE_TASK} multiline />
+          </div>
           <div><Button size="sm" variant="ghost" onClick={() => setCreated(null)}>סיימתי, להסתיר</Button></div>
         </div>
       )}
 
-      {!created && <CopyField label="כתובת ה-API (להעתקה ל-Manus)" value={agentApiBase()} />}
+      {!created && (
+        <div className="flex flex-col gap-2">
+          <CopyField label="קישור ההוראות ל-Manus" value={instructionsUrl} />
+          <p className="text-xs text-ink-3">הטוקן מוצג רק ביצירה. אם איבדת אותו, צור טוקן חדש ובטל את הישן.</p>
+        </div>
+      )}
 
       <div>
         <h3 className="text-xs font-semibold text-ink-2 mb-1">טוקנים</h3>
