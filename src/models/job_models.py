@@ -125,7 +125,7 @@ class AgentStatusUpdate(BaseModel):
         max_length=500,
         description=(
             "Short evidence for the change, e.g. the email subject and sender "
-            "('Rejection email from Acme HR'). Max 500 characters. Replaces the previous note."
+            "('Rejection email from Acme HR'). Max 500 characters. Replaces the previous note; omit it to keep the previous note."
         ),
     )
     evidence_date: Optional[date] = Field(

@@ -396,6 +396,7 @@ def update_action(body: ActionBody):
         raise HTTPException(422, detail="invalid action")
     job["user_action"] = body.action
     job["is_archived"] = body.action != "none"
+    job["agent_note"] = job["agent_updated_at"] = None
     if body.action == "applied":
         job["application_status"], job["applied_at"] = "applied", _iso(_now())
     elif body.action == "ignored":
@@ -451,6 +452,7 @@ def update_job_status(body: StatusBody):
     if not job:
         raise _not_found()
     job["application_status"] = body.status
+    job["agent_note"] = job["agent_updated_at"] = None  # שינוי ידני מאפס את הערת הסוכן, כמו בשרת
     if body.status == "applied" and not job["applied_at"]:
         job["applied_at"] = _iso(_now())
     if body.is_archived is not None:

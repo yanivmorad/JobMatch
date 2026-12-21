@@ -54,6 +54,11 @@ def _applied_at_sql(status_param: str, stages_param: str = "$5") -> str:
     )
 
 
+# שינוי סטטוס ידני מהדשבורד מאפס את ההערה של הסוכן החיצוני (T37): היא שייכת לסטטוס שהסוכן קבע,
+# ולא צריכה להופיע ליד סטטוס אחר שהמשתמש בחר.
+_CLEAR_AGENT_NOTE_SQL = "agent_note = NULL, agent_updated_at = NULL"
+
+
 def _affected(result: str) -> int:
     """מספר השורות מתשובת execute של asyncpg (למשל 'UPDATE 1', 'DELETE 0')."""
     return int(result.split()[-1])
@@ -461,6 +466,7 @@ async def update_user_action(url: str, action: str) -> bool:
         UPDATE jobs
         SET user_action = $1, is_archived = $2, application_status = $3,
             applied_at = {_applied_at_sql("$3")},
+            {_CLEAR_AGENT_NOTE_SQL},
             updated_at = NOW()  -- זמן הכניסה לארכיון (T17), לא רק דרך הטריגר
         WHERE url = $4
         """,
@@ -511,6 +517,7 @@ async def update_application_status(
         UPDATE jobs
         SET application_status = $1, user_action = $2, is_archived = $3,
             applied_at = {_applied_at_sql("$1")},
+            {_CLEAR_AGENT_NOTE_SQL},
             updated_at = NOW()  -- זמן הכניסה לארכיון (T17), לא רק דרך הטריגר
         WHERE url = $4
         """,
@@ -555,7 +562,7 @@ async def agent_update_application_status(
     """
     סוכן חיצוני מעדכן סטטוס הגשה (למשל דחייה שמצא במייל). אותן השלכות כמו מהדשבורד
     (_application_status_effects: ארכוב אוטומטי, user_action, applied_at), ובנוסף agent_note
-    (מחליף את ההערה הקודמת, גם ב-NULL) ו-agent_updated_at.
+    (מחליף את ההערה הקודמת. note=None שומר אותה) ו-agent_updated_at.
     רק משרה שכבר הוגשה: אחרת (או משרה שלא קיימת) מחזיר None, וה-route עונה 404.
     מחזיר את המשרה המעודכנת בשדות של הסוכן.
     """
@@ -566,7 +573,7 @@ async def agent_update_application_status(
         UPDATE jobs
         SET application_status = $1, user_action = $2, is_archived = $3,
             applied_at = {_applied_at_sql("$1")},
-            agent_note = $6, agent_updated_at = NOW(), updated_at = NOW()
+            agent_note = COALESCE($6, agent_note), agent_updated_at = NOW(), updated_at = NOW()
         WHERE id = $4 AND application_status = ANY($7::text[])
         RETURNING {_AGENT_APPLICATION_COLUMNS}
         """,
