@@ -182,6 +182,28 @@ export const taskService = {
   },
 
 
+  // --- Agent Tokens (סוכן חיצוני, למשל Manus, שמעדכן סטטוס הגשה דרך /agent/v1) ---
+  // משרה שסוכן עדכן מגיעה מ-getJobs עם agent_note (ההערה שלו) ו-agent_updated_at.
+
+  // [{ id, name, token_prefix, scopes, created_at, last_used_at, revoked_at }], בלי הטוקן עצמו
+  listAgentTokens: async () => {
+    const response = await apiClient.get('/agent-tokens');
+    return response.data;
+  },
+
+  // -> { id, name, token, token_prefix, scopes, created_at }. token מוחזר רק כאן, פעם אחת: להציג ולהעתיק
+  createAgentToken: async (name) => {
+    const response = await apiClient.post('/agent-tokens', { name });
+    return response.data;
+  },
+
+  // ביטול (הסוכן מקבל 401 מעכשיו). טוקן שלא קיים -> 404
+  revokeAgentToken: async (tokenId) => {
+    const response = await apiClient.delete(`/agent-tokens/${tokenId}`);
+    return response.data;
+  },
+
+
   // --- Profile Methods ---
 
   getResume: async () => {

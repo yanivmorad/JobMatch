@@ -94,3 +94,18 @@ def test_failed_job_retry_and_profile(client):
     assert client.post("/api/profile/resume", json={"content": "חדש"}).json()["updated_at"]
     assert client.get("/api/profile/resume").json()["content"] == "חדש"
     assert client.get("/health").json()["status"] == "ok"
+
+
+def test_agent_tokens_and_agent_note(client):
+    """T37: ניהול טוקני סוכן במוק, ומשרה אחת בנתוני הדוגמה עם הערה מהסוכן."""
+    created = client.post("/api/agent-tokens", json={"name": "Manus"}).json()
+    assert created["token"].startswith("jmag_") and created["token_prefix"] == created["token"][:8]
+    listed = client.get("/api/agent-tokens").json()
+    assert [t["id"] for t in listed] == [created["id"]] and "token" not in listed[0]
+    assert client.delete(f"/api/agent-tokens/{created['id']}").status_code == 200
+    assert client.get("/api/agent-tokens").json()[0]["revoked_at"]
+    assert client.delete("/api/agent-tokens/999").status_code == 404
+
+    jobs = client.get("/api/results").json()
+    assert all("agent_note" in j and "agent_updated_at" in j for j in jobs)
+    assert any(j["agent_note"] and j["agent_updated_at"] for j in jobs)
