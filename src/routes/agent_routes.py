@@ -97,8 +97,12 @@ async def update_application_status(job_id: JobId, req: AgentStatusUpdate):
 
 INSTRUCTIONS_FILE = Path(__file__).resolve().parent.parent / "agent_instructions.md"
 _BASE_URL_PLACEHOLDER = "{{BASE_URL}}"
-# host[:port] בלבד: הערך נכנס לדף ולסכמה, ולכן לא מקבלים / , רווחים או תגיות מכותרת שהלקוח שולט בה
-_HOST_RE = re.compile(r"^[A-Za-z0-9.-]+(:\d{1,5})?$|^\[[0-9A-Fa-f:.]+\](:\d{1,5})?$")
+# host[:port] בלבד: הערך נכנס לדף ולסכמה, ולכן לא מקבלים / , רווחים או תגיות מכותרת שהלקוח שולט בה.
+# נבדק ב-fullmatch: עם $ ערך שמסתיים ב-\n היה עובר
+_HOST_RE = re.compile(r"[A-Za-z0-9.-]+(:\d{1,5})?|\[[0-9A-Fa-f:.]+\](:\d{1,5})?")
+# התוכן תלוי בכותרות האלה. no-store: שכבת cache לא תשמור תשובה עם כתובת של תוקף (X-Forwarded-Host
+# מזויף), כי Manus שולח את הטוקן לכתובת שבדף
+_NO_CACHE_HEADERS = {"Cache-Control": "no-store", "Vary": "Host, X-Forwarded-Host, X-Forwarded-Proto"}
 # כותרות האימות מתוארות ב-securitySchemes, לא כפרמטר בכל נתיב
 _AUTH_HEADERS = {"authorization", "x-api-key"}
 
@@ -106,6 +110,10 @@ _AUTH_HEADERS = {"authorization", "x-api-key"}
 @lru_cache(maxsize=1)
 def _instructions_template() -> str:
     return INSTRUCTIONS_FILE.read_text(encoding="utf-8")
+
+
+def _valid_host(host: str) -> bool:
+    return bool(_HOST_RE.fullmatch(host))
 
 
 def _first(value: Optional[str]) -> str:
@@ -123,9 +131,9 @@ def public_base_url(request: Request) -> str:
     if proto not in ("http", "https"):
         proto = request.url.scheme
     host = _first(request.headers.get("x-forwarded-host"))
-    if not _HOST_RE.match(host):
+    if not _valid_host(host):
         host = _first(request.headers.get("host"))
-        if not _HOST_RE.match(host):
+        if not _valid_host(host):
             host = request.url.netloc
     return f"{proto}://{host}"
 
@@ -134,23 +142,23 @@ def public_base_url(request: Request) -> str:
 async def get_instructions(request: Request):
     """דף ההוראות ל-Manus (src/agent_instructions.md), עם כתובת הבסיס של הבקשה."""
     text = _instructions_template().replace(_BASE_URL_PLACEHOLDER, public_base_url(request))
-    return Response(content=text, media_type="text/markdown; charset=utf-8")
+    return Response(content=text, media_type="text/markdown; charset=utf-8", headers=_NO_CACHE_HEADERS)
 
 
-@public_router.get("/openapi.json", include_in_schema=False)
-async def get_agent_openapi(request: Request):
+@lru_cache(maxsize=8)
+def _agent_openapi_schema(app, base_url: str) -> dict:
     """
     OpenAPI של נתיבי /agent/v1 בלבד. ה-/openapi.json הראשי נשאר כבוי כש-API_TOKEN מוגדר (_docs_settings
     ב-server.py), ולכן בונים כאן סכמה רק מה-routes של ה-app שתחת /agent/v1 (עם ה-prefix), בלי /api.
+    נשמר לפי (app, כתובת בסיס): הנתיבים קבועים אחרי העלייה, ו-maxsize קטן מגביל כתובות שונות.
     """
-    app = request.app
     routes = [r for r in app.routes if getattr(r, "path", "").startswith(AGENT_PREFIX + "/")]
     schema = get_openapi(
         title="JobMatch agent API",
         version=app.version,
         description=f"Read {AGENT_PREFIX}/instructions before using this API.",
         routes=routes,
-        servers=[{"url": public_base_url(request)}],
+        servers=[{"url": base_url}],
     )
     for ops in schema.get("paths", {}).values():
         for op in ops.values():
@@ -164,4 +172,10 @@ async def get_agent_openapi(request: Request):
         "AgentApiKey": {"type": "apiKey", "in": "header", "name": "X-API-Key"},
     }
     schema["security"] = [{"AgentBearer": []}, {"AgentApiKey": []}]
-    return JSONResponse(schema)
+    return schema
+
+
+@public_router.get("/openapi.json", include_in_schema=False)
+async def get_agent_openapi(request: Request):
+    """הסכמה של /agent/v1 בלבד (_agent_openapi_schema), עם כתובת הבסיס של הבקשה."""
+    return JSONResponse(_agent_openapi_schema(request.app, public_base_url(request)), headers=_NO_CACHE_HEADERS)
