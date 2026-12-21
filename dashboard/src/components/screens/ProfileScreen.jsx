@@ -4,6 +4,7 @@ import Button from '../ui/Button';
 import { taskService } from '../../services/taskService';
 import { formatUpdatedAt, saveDirtyFields } from './profileSave';
 import { describeError } from '../../utils/errorLog';
+import AgentConnect from './AgentConnect';
 
 // "עודכן לאחרונה": updated_at מה-API. null = לא נשמר עדיין. ערך שלא מתפרש = לא מציגים כלום
 // (לא "לא נשמר עדיין", כי הוא כן נשמר).
@@ -166,6 +167,8 @@ const ProfileScreen = () => {
           />
         </div>
       )}
+
+      <AgentConnect />
     </div>
   );
 };
