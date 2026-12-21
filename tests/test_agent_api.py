@@ -293,3 +293,72 @@ def test_agent_routes_are_documented():
                 assert op.get("description") or op.get("summary"), path
     body = schema["components"]["schemas"]["AgentStatusUpdate"]["properties"]
     assert all(field.get("description") for field in body.values())
+
+
+# --- סבב ביקורת ---
+
+
+async def test_token_without_scope_gets_403(db):
+    job_id = await _applied_job("https://jobs.example/scope")
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        pool = await postgres.get_pool()
+        await pool.execute("UPDATE agent_tokens SET scopes = ARRAY['applications:read']")
+        assert (await client.get("/agent/v1/applications", headers=_bearer(token))).status_code == 200
+        r = await client.post(
+            f"/agent/v1/applications/{job_id}/status", json={"status": "rejected"}, headers=_bearer(token)
+        )
+        assert r.status_code == 403
+        await pool.execute("UPDATE agent_tokens SET scopes = ARRAY[]::text[]")
+        assert (await client.get("/agent/v1/applications", headers=_bearer(token))).status_code == 403
+    assert (await get_job_by_url("https://jobs.example/scope"))["application_status"] == "applied"
+
+
+async def test_main_bearer_with_agent_api_key_is_rejected(db, monkeypatch):
+    """Bearer גובר על X-API-Key: הטוקן הראשי ב-Bearer לא "מוכשר" ע"י טוקן סוכן תקין לצידו."""
+    monkeypatch.setenv("API_TOKEN", MAIN_TOKEN)
+    async with _client() as client:
+        token = (await _create_token(client, headers=_bearer(MAIN_TOKEN)))["token"]
+        r = await client.get(
+            "/agent/v1/applications", headers={**_bearer(MAIN_TOKEN), "X-API-Key": token}
+        )
+    assert r.status_code == 401
+
+
+async def test_empty_bearer_is_rejected(db):
+    async with _client() as client:
+        await _create_token(client)
+        for value in ("Bearer ", "Bearer", "bearer    "):
+            r = await client.get("/agent/v1/applications", headers={"Authorization": value})
+            assert r.status_code == 401, value
+
+
+async def test_update_without_note_keeps_previous_note(db):
+    job_id = await _applied_job("https://jobs.example/keep")
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        url = f"/agent/v1/applications/{job_id}/status"
+        await client.post(url, json={"status": "phone_screen", "note": "HR asked for a call"}, headers=_bearer(token))
+        r = await client.post(url, json={"status": "interview"}, headers=_bearer(token))
+        assert r.json()["agent_note"] == "HR asked for a call"
+        r = await client.post(url, json={"status": "interview", "evidence_date": "2026-12-03"}, headers=_bearer(token))
+    assert r.json()["agent_note"] == "2026-12-03"
+
+
+async def test_manual_dashboard_update_clears_agent_note(db):
+    """ההערה של הסוכן שייכת לסטטוס שהוא קבע. שינוי ידני מהדשבורד מאפס אותה."""
+    url = "https://jobs.example/manual"
+    job_id = await _applied_job(url)
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        await client.post(
+            f"/agent/v1/applications/{job_id}/status",
+            json={"status": "rejected", "note": "Rejection email"},
+            headers=_bearer(token),
+        )
+        assert (await get_job_by_url(url))["agent_note"] == "Rejection email"
+        r = await client.post("/api/jobs/application-status", json={"url": url, "status": "interview"})
+    assert r.status_code == 200
+    job = await get_job_by_url(url)
+    assert job["application_status"] == "interview"
+    assert job["agent_note"] is None and job["agent_updated_at"] is None
