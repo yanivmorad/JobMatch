@@ -74,7 +74,7 @@
 - **טוקן HireMeTech** ב-Render פג ב-2026-12-02: קישורי HireMeTech לא נפתרים עד שמחליפים (`HIRE_ME_TECH_TOKEN`, JWT ל-7 ימים). בהמתנה לבקשת המשתמש.
 - **Python 3.12 מקומי (T15):** `winget install -e --id Python.Python.3.12` + אישור UAC, ואז החלפת ה-venv (README, "Without Docker").
 - **בוטים:** וואטסאפ כבוי עד 5 משתני `WHATSAPP_*` (`docs/whatsapp-setup.md`), טלגרם עד `TELEGRAM_BOT_TOKEN` (`docs/telegram-setup.md`).
-- **Manus:** ליצור טוקן בדשבורד (פרופיל ← חיבור סוכן) ולהגדיר Custom API לפי `docs/manus-setup.md`. חיבור אמיתי לא נבדק.
+- **Manus:** ליצור טוקן בדשבורד (פרופיל ← חיבור סוכן), להעתיק את השדות המוכנים ל-Custom API ב-Manus. ההוראות ל-Manus: `/agent/v1/instructions`. חיבור אמיתי לא נבדק. רעיון שנדחה כרגע: `POST /agent/v1/jobs` (Manus שולח משרות מהתראות במייל; צורך Gemini).
 - **מגבלות Gemini** המדויקות רק ב-AI Studio אחרי התחברות.
 
 ## תשתית (עובדות קבועות)
@@ -88,6 +88,7 @@
 בארכיון: `docs/BOARD-archive.md`. רשומות חדשות מכאן:
 | תאריך | ענף | PR | הערות |
 |---|---|---|---|
+| 2026-12-21 | `api/T40-agent-instructions`, `dashboard/T41-manus-message` | — | T40: `GET /agent/v1/instructions` (markdown פתוח מ-`src/agent_instructions.md`, כתובת לפי Host) ו-`/agent/v1/openapi.json` (רק נתיבי הסוכן), `no-store` + `Vary` (ביקורת: cache poisoning). T41: שדות מוכנים להעתקה ל-Manus במסך חיבור סוכן. T42: `docs/manus-setup.md` מקוצר. מיזוגים `443ad61`, `2f2df97` |
 | 2026-12-21 | `api/T37-agent-tokens`, `dashboard/T38-agent-connect`, `infra/T39-manus-guide` | — | חיבור Manus: טוקני סוכן מוגבלים (`agent_tokens`, hash בלבד, ביטול), `/agent/v1` (קריאת הגשות ועדכון סטטוס עם הערה), מסך "חיבור סוכן" בפרופיל, `docs/manus-setup.md`. ביקורת: אין חוסמים, סבב אחד על 2 הערות (שמירת הערה, איפוס בעדכון ידני). מיזוגים `b0d3266`, `cc433a6`, `1659fd7` |
 | 2026-12-14 | `dashboard/T35-logo-smooth` | — | T35: לוגו "תיק עם וי" (`public/logo.svg` כמקור, maskable נפרד, apple-touch מלא). T36: החלטה בלי לחכות לרענון (`localEdits` מונע דריסה של אופטימי), B3 אנימציית יציאה, משוב לחיצה. מיזוג `a31859b`. נבדק בדפדפן מול המוק |
 | 2026-12-13 | `infra/B5-mock-api` | — | B5: `scripts/mock_api.py` (מוק בזיכרון, פורט 8765), `.claude/launch.json` במעקב (mock-api, dashboard-mock; בלי api), `tests/test_mock_api.py` אוכף נתיב במוק לכל קריאה ב-`taskService.js`. מיזוג `32255d2`. נבדק בדפדפן מול המוק |
