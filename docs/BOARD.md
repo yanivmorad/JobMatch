@@ -43,6 +43,7 @@
 | B7 | חלקות, שארית מ-T36 (`docs/handoff/T36.md`): אנימציית יציאה כשדף המשרה נסגר, CLS 0.028 בהדבקה, טאב הפרופיל נטען מחדש בכל כניסה | dashboard | S |
 | B8 | `?v=` לאייקונים ב-manifest (שבירת cache של PWA): דורש להתיר `?` ב-`tests/test_dashboard_mobile.py` | dashboard | XS |
 | B9 | לייצא את `API_ORIGIN` מ-`taskService.js` ולהחליף את השכפול ב-`dashboard/src/utils/agentApi.js` (T38); במוק הערת סוכן גם על הגשה פעילה | api + dashboard | XS |
+| B10 | ממשק Manus, שלב 2: (א) `GET /agent/v1/jobs` שמחזיר ל-Manus ציון וסטטוס של המשרות ששלח (משוב שמצמצם רעש); (ב) קריטריוני חיפוש בדשבורד ש-Manus קורא משם; (ג) Webhook מ-JobMatch ל-Manus על ציון גבוה (תלוי בתשובות Manus, סוד חדש ב-Render). ממתין לתשובות המשתמש מ-Manus (`data/manus-playbook.html`) | api + dashboard | M |
 | B6 | בדיקה על מכשיר אמיתי: התקנה, back ב-Android/iOS, מקלדת (המשתמש) | — | — |
 
 ## ממצאים פתוחים
@@ -50,7 +51,7 @@
 |---|---|---|---|
 | F23 | ב-resolver של HireMeTech (Playwright) ה-timeouts הפנימיים (~108 שנ') ארוכים מ-`RESOLVE_TIMEOUT_SECONDS` (60): Chromium יתום רץ במקביל למשרה הבאה, ו-`requests.Session` משותף. רלוונטי רק כש-Playwright פעיל. שינוי התנהגות: ממתין להחלטה | `src/scraper_service/resolvers.py` | — |
 | F24 | מכסת 50/יממה של `POST /agent/v1/jobs` מוגנת ב-`asyncio.Lock` בזיכרון: תקין בתהליך uvicorn אחד, נפרץ אם יהיו כמה workers/מופעים. אין בדיקה לבקשות מקבילות | `src/routes/agent_routes.py` | — |
-| F25 | ב-`POST /agent/v1/jobs` ההכנסה וכתיבת `agent_note` הן שני שלבים: שגיאת DB באמצע משאירה משרות בלי הערה. וגם: "הגשתי"/"לא רלוונטי" מוחקים את `agent_note` (`_CLEAR_AGENT_NOTE_SQL`), כולל ההסבר של הסוכן למה המשרה רלוונטית. ממתין להחלטת המשתמש | `src/routes/agent_routes.py`, `src/db/jobs_repository.py` | — |
+| F25 | ב-`POST /agent/v1/jobs` ההכנסה וכתיבת `agent_note` הן שני שלבים: שגיאת DB באמצע משאירה משרות בלי הערה. (החלק השני, מחיקת ההסבר בפעולה ידנית, נפתר ב-T44: `agent_reason`) | `src/routes/agent_routes.py`, `src/db/jobs_repository.py` | — |
 
 ## החלטות
 - 2026-12-08 משרה בפיד שלא סומנה 7 ימים עוברת לארכיון אוטומטית (`stale`). פתיחה בלבד לא נחשבת "נגיעה". "לא רלוונטי"/"הגשתי" לא מופיעות ברשימות של משרות חדשות.
@@ -90,6 +91,7 @@
 בארכיון: `docs/BOARD-archive.md`. רשומות חדשות מכאן:
 | תאריך | ענף | PR | הערות |
 |---|---|---|---|
+| 2026-12-23 | `api/T44-agent-reason` | — | עמודה additive `jobs.agent_reason`: ההסבר של הסוכן למה שלח משרה, לא מתאפס בפעולה ידנית (בניגוד ל-`agent_note`). חוזר ב-/api/results, /api/jobs/{id}, /agent/v1/applications. דשבורד: בלוק "למה הסוכן שלח", סימון "מהסוכן". בלי ביקורת (שינוי additive קטן, נבדק ע"י המתאם). מדריך עבודה עם Manus: `data/manus-playbook.html` (ב-gitignore). מיזוג `8a605e0` |
 | 2026-12-22 | `api/T43-agent-jobs` | — | `POST /agent/v1/jobs`: Manus שולח קישורים/הודעות (found_by user/agent, note), דרך `ingest_text(source="agent")`, scope חדש `jobs:write` (SET DEFAULT בלבד, טוקנים קיימים לא שונו), 422 מעל 20 קישורים, 429 מעל 50 ליממה. תג "הערת סוכן", משימת חיפוש יזום במסך החיבור. ביקורת: אין חוסמים, 2 חשובות → F24/F25. verifier 756/0/0. מיזוג `116c7e5` |
 | 2026-12-21 | `api/T40-agent-instructions`, `dashboard/T41-manus-message` | — | T40: `GET /agent/v1/instructions` (markdown פתוח מ-`src/agent_instructions.md`, כתובת לפי Host) ו-`/agent/v1/openapi.json` (רק נתיבי הסוכן), `no-store` + `Vary` (ביקורת: cache poisoning). T41: שדות מוכנים להעתקה ל-Manus במסך חיבור סוכן. T42: `docs/manus-setup.md` מקוצר. מיזוגים `443ad61`, `2f2df97` |
 | 2026-12-21 | `api/T37-agent-tokens`, `dashboard/T38-agent-connect`, `infra/T39-manus-guide` | — | חיבור Manus: טוקני סוכן מוגבלים (`agent_tokens`, hash בלבד, ביטול), `/agent/v1` (קריאת הגשות ועדכון סטטוס עם הערה), מסך "חיבור סוכן" בפרופיל, `docs/manus-setup.md`. ביקורת: אין חוסמים, סבב אחד על 2 הערות (שמירת הערה, איפוס בעדכון ידני). מיזוגים `b0d3266`, `cc433a6`, `1659fd7` |
