@@ -39,7 +39,8 @@ const JobRow = React.forwardRef(function JobRow({ job, selected, onSelect, now, 
       <RowScore score={job.suitability_score} />
       <span className="flex-1 min-w-0 flex flex-col gap-1">
         <span className={`truncate font-semibold ${titleIsUrl ? 'font-mono font-normal text-[13px] text-ink-2' : ''}`} dir="auto">{title}</span>
-        <MetaLine className="-mt-0.5 truncate text-[13px] text-ink-2" items={[sub || 'חברה לא ידועה', when]} />
+        {/* "מהסוכן": משרה שהסוכן שלח (agent_reason, T44). ההסבר המלא בדף המשרה */}
+        <MetaLine className="-mt-0.5 truncate text-[13px] text-ink-2" items={[sub || 'חברה לא ידועה', when, job.agent_reason && 'מהסוכן']} />
         <RowReason job={job} />
       </span>
     </button>
