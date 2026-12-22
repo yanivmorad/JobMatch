@@ -2,7 +2,7 @@
 """
 נתיבים לסוכן חיצוני (T37), למשל Manus שמחובר לג'ימייל של המשתמש: קורא את ההגשות, מוצא במייל
 תשובות של חברות ומעדכן את סטטוס ההגשה. נרשם ב-server.py תחת /agent/v1.
-אין כאן מחיקה, intake, פרופיל או תיאור משרה. הדוקסטרינגים באנגלית: הם התיאור ש-Manus מקבל ב-OpenAPI.
+אין כאן מחיקה, פרופיל או תיאור משרה. intake יש רק דרך POST /jobs (T43), עם scope נפרד ומכסה. הדוקסטרינגים באנגלית: הם התיאור ש-Manus מקבל ב-OpenAPI.
 
 שני routers (T40):
 - `router`: הנתיבים עצמם. require_agent_token ברמת ה-router, כאן ולא ב-server.py, כך שכל נתיב שיתווסף
@@ -10,6 +10,7 @@
 - `public_router`: דף ההוראות ל-Manus וסכמת OpenAPI של /agent/v1 בלבד. פתוחים בלי טוקן, כי Manus קורא
   אותם לפני שהוגדר לו secret. אין בהם נתונים או סודות, רק תיאור הנתיבים.
 """
+import asyncio
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -22,16 +23,23 @@ from fastapi.responses import JSONResponse, Response
 from db.jobs_repository import (
     ApplicationStatus,
     agent_update_application_status,
+    count_recent_jobs_by_source,
+    find_existing_job,
     list_agent_applications,
+    set_agent_note,
 )
 from models.job_models import (
     AgentApplication,
     AgentApplicationStatusValue,
+    AgentJobsResult,
+    AgentJobsSubmit,
     AgentStatusOption,
     AgentStatusUpdate,
     JobId,
 )
 from services.auth import require_agent_scope, require_agent_token
+from services.intake import ingest_text
+from services.link_extractor import extract_job_links
 
 AGENT_PREFIX = "/agent/v1"
 
@@ -40,6 +48,19 @@ public_router = APIRouter(tags=["agent"])
 
 _read = [Depends(require_agent_scope("applications:read"))]
 _write = [Depends(require_agent_scope("applications:write"))]
+_jobs_write = [Depends(require_agent_scope("jobs:write"))]
+
+# POST /jobs (T43). מגבלות קבועות בקוד ולא משתנה סביבה: הן מגינות על המכסה של Gemini/Jina מסוכן שנתקע
+# בלולאה. מתועדות גם ב-agent_instructions.md וב-README.
+AGENT_SOURCE = "agent"  # jobs.source של משרה שסוכן שלח
+MAX_JOB_LINKS_PER_REQUEST = 20
+MAX_AGENT_JOBS_PER_DAY = 50  # חלון מתגלגל של 24 שעות, לפי jobs.created_at
+DAILY_WINDOW_HOURS = 24
+# הסימון בתחילת agent_note כשהסוכן מצא את המשרה בעצמו (found_by=agent). אותו ניסוח בהוראות ל-Manus
+AGENT_FOUND_MARK = "נמצאה ע״י הסוכן"
+# בדיקת המכסה וההכנסה הן שני שלבים: הנעילה מונעת ששתי בקשות במקביל יעברו יחד את 50. השירות רץ בתהליך
+# אחד (uvicorn worker יחיד), ולכן נעילה בזיכרון מספיקה.
+_submit_lock = asyncio.Lock()
 
 # התוויות זהות ל-STATUS_CONFIG בדשבורד (dashboard/src/constants/statusConfig.js). הסדר = סדר
 # AgentApplicationStatusValue (בדיקה ב-tests/test_agent_api.py).
@@ -91,6 +112,62 @@ async def update_application_status(job_id: JobId, req: AgentStatusUpdate):
     if updated is None:
         raise HTTPException(status_code=404, detail="Application not found")
     return updated
+
+
+def _agent_note(found_by: str, note: Optional[str]) -> Optional[str]:
+    """ההערה שנשמרת על משרה שנוספה: note, ו-AGENT_FOUND_MARK לפניו כשהסוכן מצא את המשרה."""
+    note = (note or "").strip()
+    if found_by == "agent":
+        return f"{AGENT_FOUND_MARK}: {note}" if note else AGENT_FOUND_MARK
+    return note or None
+
+
+@router.post("/jobs", response_model=AgentJobsResult, dependencies=_jobs_write)
+async def submit_jobs(req: AgentJobsSubmit):
+    """
+    Send job links to JobMatch: one link, several links, or a whole message. JobMatch extracts the job links,
+    skips links that are not job postings and jobs that already exist, then scans and scores the new jobs
+    against the user's resume on its own.
+    Use found_by='user' for links the user sent you, and found_by='agent' for jobs you found yourself.
+    Limits: max 20 job links per request (422 otherwise) and max 50 new jobs from agents per rolling
+    24 hours (429 otherwise). When a request breaks a limit, nothing from it is added.
+    """
+    links = extract_job_links(req.text)
+    if len(links.jobs) > MAX_JOB_LINKS_PER_REQUEST:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Too many job links: {len(links.jobs)} (max {MAX_JOB_LINKS_PER_REQUEST} per request). "
+                "Nothing was added. Send them in smaller requests."
+            ),
+        )
+
+    async with _submit_lock:
+        # רק קישורים שעוד לא קיימים נספרים במכסה: כפולה לא מוסיפה משרה
+        new_links = [url for url in links.jobs if await find_existing_job(url) is None]
+        used = await count_recent_jobs_by_source(AGENT_SOURCE, DAILY_WINDOW_HOURS)
+        if new_links and used + len(new_links) > MAX_AGENT_JOBS_PER_DAY:
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    f"Daily limit reached: max {MAX_AGENT_JOBS_PER_DAY} new jobs from agents per "
+                    f"{DAILY_WINDOW_HOURS} hours. Already added {used}, this request has {len(new_links)} new. "
+                    f"Nothing was added. You can add {max(MAX_AGENT_JOBS_PER_DAY - used, 0)} more now."
+                ),
+            )
+        # אותו מסלול כמו ההדבקה בדשבורד: חילוץ, סינון, כפילויות ו-notify לצינור
+        result = await ingest_text(req.text, source=AGENT_SOURCE)
+        added = result["added_jobs"]
+        note = _agent_note(req.found_by, req.note)
+        if note and added:
+            await set_agent_note([j["id"] for j in added], note)
+
+    return {
+        "added": added,
+        "existing": [{"id": d.get("id"), "url": d["url"]} for d in result["skipped_urls"]],
+        "ignored": result["ignored"],
+        "remaining_today": max(MAX_AGENT_JOBS_PER_DAY - used - len(added), 0),
+    }
 
 
 # --- נתיבים פתוחים (T40): הוראות ל-Manus ו-OpenAPI מצומצם ---

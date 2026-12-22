@@ -116,6 +116,10 @@ async def close_pool():
 # סטטוסים שמשמעותם "הגשתי" (גם אם התקדם לראיון / נדחה / לא חזרו)
 APPLIED_STATUSES = ("applied", "phone_screen", "interview", "rejected", "ghosted")
 
+# ה-scopes שטוקן סוכן חדש מקבל (agent_tokens.scopes DEFAULT). jobs:write = שליחת משרות (T43)
+AGENT_TOKEN_DEFAULT_SCOPES = ("applications:read", "applications:write", "jobs:write")
+AGENT_TOKEN_DEFAULT_SCOPES_SQL = "ARRAY[" + ", ".join(f"'{s}'" for s in AGENT_TOKEN_DEFAULT_SCOPES) + "]"
+
 
 async def _migrate_applied_at(conn):
     """
@@ -282,18 +286,23 @@ async def init_db(conn):
     # T37: טוקנים מוגבלים לסוכנים חיצוניים (/agent/v1). הטוקן עצמו לא נשמר, רק ה-sha256 שלו.
     # token_prefix = תחילת הטוקן, לזיהוי ברשימה. ביטול = revoked_at (לא מוחקים, כדי שיישאר תיעוד).
     await conn.execute(
-        """
+        f"""
         CREATE TABLE IF NOT EXISTS agent_tokens (
             id SERIAL PRIMARY KEY,
             name TEXT NOT NULL,
             token_hash TEXT UNIQUE NOT NULL,
             token_prefix TEXT NOT NULL,
-            scopes TEXT[] NOT NULL DEFAULT ARRAY['applications:read', 'applications:write'],
+            scopes TEXT[] NOT NULL DEFAULT {AGENT_TOKEN_DEFAULT_SCOPES_SQL},
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             last_used_at TIMESTAMP WITH TIME ZONE,
             revoked_at TIMESTAMP WITH TIME ZONE
         )
         """
+    )
+    # T43: jobs:write (POST /agent/v1/jobs) נכנס לברירת המחדל גם בטבלה שכבר קיימת. רק טוקן חדש מקבל
+    # אותו: טוקנים קיימים לא משתנים (החלטת המשתמש: יוצרים טוקן חדש). SET DEFAULT אידמפוטנטי.
+    await conn.execute(
+        f"ALTER TABLE agent_tokens ALTER COLUMN scopes SET DEFAULT {AGENT_TOKEN_DEFAULT_SCOPES_SQL}"
     )
 
     # 4. טריגר updated_at

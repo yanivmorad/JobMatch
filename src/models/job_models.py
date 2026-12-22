@@ -149,3 +149,56 @@ class AgentStatusOption(BaseModel):
     value: str = Field(..., description="The value to send as 'status'")
     label: str = Field(..., description="Hebrew label shown to the user")
     description: str = Field(..., description="When to use this status")
+
+
+# --- POST /agent/v1/jobs (T43): הסוכן שולח קישורים או הודעה, אותו מסלול כמו ההדבקה בדשבורד ---
+
+AGENT_JOBS_TEXT_MAX = 20_000
+AGENT_JOBS_NOTE_MAX = 500
+
+
+class AgentJobsSubmit(BaseModel):
+    text: str = Field(
+        ...,
+        min_length=1,
+        max_length=AGENT_JOBS_TEXT_MAX,
+        description=(
+            "One job link, several links, or a whole message that contains job links (max 20,000 characters). "
+            "The server extracts the job links, filters out links that are not job postings and skips jobs "
+            "that already exist. Max 20 job links per request."
+        ),
+    )
+    found_by: Literal["user", "agent"] = Field(
+        "user",
+        description=(
+            "'user': the user sent you this link or message. "
+            "'agent': you found the job yourself, by the criteria the user gave you."
+        ),
+    )
+    note: Optional[str] = Field(
+        None,
+        max_length=AGENT_JOBS_NOTE_MAX,
+        description=(
+            "Optional short note in Hebrew (max 500 characters), e.g. why the job matches the user's criteria. "
+            "Saved only on jobs that were added by this request, not on jobs that already existed."
+        ),
+    )
+
+
+class AgentJobRef(BaseModel):
+    id: Optional[int] = Field(None, description="Job id in JobMatch")
+    url: str = Field(..., description="The job link, normalized (tracking parameters removed)")
+
+
+class AgentIgnoredLink(BaseModel):
+    url: str = Field(..., description="A link from the text that was not added")
+    reason: str = Field(..., description="Why it was filtered out (e.g. not a job posting), in Hebrew")
+
+
+class AgentJobsResult(BaseModel):
+    added: List[AgentJobRef] = Field(..., description="Jobs added now. JobMatch scans and scores them on its own.")
+    existing: List[AgentJobRef] = Field(..., description="Job links that already exist in JobMatch. Nothing changed for them.")
+    ignored: List[AgentIgnoredLink] = Field(..., description="Links that are not job postings, with the reason")
+    remaining_today: int = Field(
+        ..., description="How many more new jobs agents may add in the current rolling 24 hours"
+    )
