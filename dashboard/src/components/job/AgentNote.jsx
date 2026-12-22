@@ -2,7 +2,8 @@ import React from 'react';
 import { Bot } from 'lucide-react';
 import { relativeTime } from '../../utils/jobView';
 
-// עדכון שסוכן חיצוני (Manus) עשה להגשה: תג "עודכן ע״י סוכן" + זמן יחסי + ההערה.
+// הערה של סוכן חיצוני (Manus): עדכון סטטוס להגשה, או משרה שהסוכן שלח (T43, "נמצאה ע״י הסוכן: ...").
+// תג "הערת סוכן" + זמן יחסי + ההערה.
 // ההערה היא טקסט (React מבריח HTML). compact: שורה אחת מקוצרת (שורת הגשה); אחרת מלאה (דף המשרה).
 const AgentNote = ({ job, now, compact = false }) => {
   if (!job?.agent_note) return null;
@@ -10,7 +11,7 @@ const AgentNote = ({ job, now, compact = false }) => {
   return (
     <div className={`flex flex-col gap-1 rounded-md bg-accent-soft px-2.5 py-1.5 ${compact ? '' : 'py-2.5 px-3'}`} data-testid="agent-note">
       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent">
-        <Bot size={13} aria-hidden />עודכן ע״י סוכן{when && <span className="font-normal text-ink-2">· {when}</span>}
+        <Bot size={13} aria-hidden />הערת סוכן{when && <span className="font-normal text-ink-2">· {when}</span>}
       </span>
       <span dir="auto" className={`text-[13px] text-ink-2 leading-[1.45] ${compact ? 'line-clamp-2' : 'whitespace-pre-wrap break-words'}`}>
         {job.agent_note}

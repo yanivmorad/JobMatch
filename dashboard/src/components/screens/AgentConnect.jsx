@@ -75,8 +75,21 @@ const CopyField = ({ label, value, shown, multiline = false }) => {
 
 const SAMPLE_TASK = 'Check my Gmail from the last 14 days for replies to the job applications listed in JobMatch and update their status according to the instructions. Then send me a short summary.';
 
+// משימה לדוגמה לחיפוש יזום (T43): הקריטריונים שהמשתמש כותב בשדה נכנסים לסוף המשימה שמועתקת
+const CRITERIA_PLACEHOLDER = '[Write your criteria here: role, seniority, location, keywords, what to avoid]';
+const searchTask = (criteria) => [
+  'Search job sites and company career pages for new jobs that clearly match my criteria below, and send them to JobMatch with found_by "agent" according to the instructions:',
+  'direct links to job postings only, a short note in Hebrew on why each job matches, never send the same link twice, max 20 links per request and 50 per day.',
+  'Then send me a short summary of what you sent.',
+  '',
+  'My criteria:',
+  criteria.trim() || CRITERIA_PLACEHOLDER,
+].join('\n');
+
 const TokenRow = ({ token, now, onRevoke }) => {
   const revoked = Boolean(token.revoked_at);
+  // טוקן שנוצר לפני T43 לא קיבל jobs:write, וטוקנים קיימים לא משודרגים: כדי לשלוח משרות יוצרים טוקן חדש
+  const canSendJobs = (token.scopes || []).includes('jobs:write');
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1 py-3 border-t border-line first:border-t-0">
       <div className="flex-1 min-w-48 flex flex-col gap-0.5">
@@ -91,6 +104,9 @@ const TokenRow = ({ token, now, onRevoke }) => {
           {' · '}נוצר {relativeTime(token.created_at, now) || '—'}
           {' · '}{token.last_used_at ? `שימוש אחרון ${relativeTime(token.last_used_at, now)}` : 'לא נעשה שימוש'}
         </span>
+        {!revoked && !canSendJobs && (
+          <span className="text-xs text-warn">טוקן ישן: לא יכול לשלוח משרות. כדי לשלוח משרות, צור טוקן חדש.</span>
+        )}
       </div>
       {!revoked && <Button size="sm" variant="ghost" className="!text-danger" onClick={() => onRevoke(token)}>ביטול</Button>}
     </li>
@@ -105,6 +121,7 @@ const AgentConnect = () => {
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState(null); // נשמר בזיכרון בלבד: מוצג פעם אחת
   const [error, setError] = useState(null);
+  const [criteria, setCriteria] = useState('');
   const [confirm, confirmElement] = useConfirm();
   const now = Date.now();
   const instructionsUrl = `${agentApiBase()}/instructions`;
@@ -136,7 +153,7 @@ const AgentConnect = () => {
   const onRevoke = async (token) => {
     const ok = await confirm({
       title: `ביטול הטוקן "${token.name}"`,
-      body: 'הסוכן שמשתמש בטוקן הזה יקבל שגיאת הרשאה מיד ולא יוכל לקרוא או לעדכן הגשות. אי אפשר לבטל את הביטול, אבל אפשר ליצור טוקן חדש.',
+      body: 'הסוכן שמשתמש בטוקן הזה יקבל שגיאת הרשאה מיד ולא יוכל לקרוא או לעדכן הגשות או לשלוח משרות. אי אפשר לבטל את הביטול, אבל אפשר ליצור טוקן חדש.',
       confirmLabel: 'ביטול הטוקן',
       danger: true,
     });
@@ -156,8 +173,9 @@ const AgentConnect = () => {
       <div className="flex flex-col gap-1">
         <h2 id="agent-h" className="text-[15px] font-bold inline-flex items-center gap-2"><Bot size={17} aria-hidden />חיבור סוכן</h2>
         <p className="text-[13px] text-ink-2 leading-relaxed">
-          Manus הוא סוכן AI שמחובר לג׳ימייל שלך. עם טוקן הוא יכול לקרוא את רשימת ההגשות שלך ולעדכן סטטוס לפי תשובות במייל (שיחה, ראיון, דחייה).
-          הטוקן לא נותן לו שום דבר אחר: לא קורות חיים, לא פרופיל, לא ניתוחים ולא הוספה או מחיקה של משרות.
+          Manus הוא סוכן AI שמחובר לג׳ימייל שלך. עם טוקן הוא יכול לקרוא את רשימת ההגשות שלך ולעדכן סטטוס לפי תשובות במייל (שיחה, ראיון, דחייה),
+          ולשלוח משרות ל-JobMatch: קישורים שאתה שולח לו, ומשרות שהוא מוצא בעצמו לפי הקריטריונים שתגדיר לו (עד 50 ביממה).
+          הטוקן לא נותן לו שום דבר אחר: לא קורות חיים, לא פרופיל, לא ניתוחים ולא מחיקה של משרות.
         </p>
       </div>
 
@@ -196,6 +214,23 @@ const AgentConnect = () => {
           <div className="flex flex-col gap-1.5 border-t border-line pt-3">
             <h3 className="text-[13px] font-bold">משימה לדוגמה ל-Manus</h3>
             <CopyField label="Task" value={SAMPLE_TASK} multiline />
+          </div>
+          <div className="flex flex-col gap-2 border-t border-line pt-3">
+            <h3 className="text-[13px] font-bold">משימה לדוגמה: חיפוש משרות ביוזמת הסוכן</h3>
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-semibold text-ink-2">הקריטריונים שלך (נכנסים לסוף המשימה)</span>
+              <textarea
+                value={criteria}
+                onChange={(e) => setCriteria(e.target.value)}
+                rows={3}
+                maxLength={1000}
+                dir="auto"
+                placeholder="למשל: מפתח/ת Backend, Python, 2-4 שנות ניסיון, מרכז או היברידי, בלי משרות ניהול"
+                className="rounded-md border border-line-strong bg-surface px-3 py-2 text-[15px] leading-relaxed resize-none focus:outline-2 focus:outline-accent focus:outline-offset-1"
+              />
+            </label>
+            <CopyField label="Task" value={searchTask(criteria)} multiline />
+            <p className="text-xs text-ink-3">קישור שתשלח ל-Manus בצ׳אט הוא יעביר ל-JobMatch לפי ההוראות, בלי משימה נפרדת.</p>
           </div>
           <div><Button size="sm" variant="ghost" onClick={() => setCreated(null)}>סיימתי, להסתיר</Button></div>
         </div>
