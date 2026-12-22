@@ -151,3 +151,40 @@ async def test_init_adds_profile_updated_at_to_legacy_table(empty_db, raw_conn):
 
     await profile_service.set_profile("resume", "קורות חיים חדשים")
     assert await raw_conn.fetchval("SELECT updated_at FROM profile WHERE key = 'resume'") is not None
+
+
+async def test_agent_tokens_default_scopes_include_jobs_write_existing_unchanged(empty_db, raw_conn):
+    """
+    T43: טבלת agent_tokens קיימת (מ-T37) עם ברירת המחדל הישנה וטוקן אחד. init_db מעדכן את ברירת
+    המחדל (טוקן חדש מקבל jobs:write), והטוקן הקיים לא משתנה (המשתמש יוצר טוקן חדש).
+    """
+    await raw_conn.execute(
+        """
+        CREATE TABLE agent_tokens (
+            id SERIAL PRIMARY KEY,
+            name TEXT NOT NULL,
+            token_hash TEXT UNIQUE NOT NULL,
+            token_prefix TEXT NOT NULL,
+            scopes TEXT[] NOT NULL DEFAULT ARRAY['applications:read', 'applications:write'],
+            created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+            last_used_at TIMESTAMP WITH TIME ZONE,
+            revoked_at TIMESTAMP WITH TIME ZONE
+        );
+        INSERT INTO agent_tokens (name, token_hash, token_prefix) VALUES ('old', 'h-old', 'jmag_old');
+        """
+    )
+
+    pool = await postgres.get_pool()
+    async with pool.acquire() as conn:
+        await postgres.init_db(conn)  # ריצה שנייה: idempotent
+
+    await raw_conn.execute("INSERT INTO agent_tokens (name, token_hash, token_prefix) VALUES ('new', 'h-new', 'jmag_new')")
+    scopes = {r["name"]: list(r["scopes"]) for r in await raw_conn.fetch("SELECT name, scopes FROM agent_tokens")}
+    assert scopes["old"] == ["applications:read", "applications:write"]
+    assert scopes["new"] == ["applications:read", "applications:write", "jobs:write"]
+
+
+async def test_agent_tokens_default_scopes_on_empty_db(empty_db, raw_conn):
+    await postgres.get_pool()
+    await raw_conn.execute("INSERT INTO agent_tokens (name, token_hash, token_prefix) VALUES ('n', 'h', 'p')")
+    assert "jobs:write" in await raw_conn.fetchval("SELECT scopes FROM agent_tokens")
