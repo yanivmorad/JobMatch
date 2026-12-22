@@ -95,6 +95,7 @@ def _add(url: str, status: str, company: str, title: str, *, days_ago: float = 0
         "not_before": None,
         "agent_note": None,
         "agent_updated_at": None,
+        "agent_reason": None,
         "created_at": _iso(created),
         "updated_at": _iso(created),
         "scraped_at": _iso(created) if status not in ("NEW", "PENDING_RESOLVE", "RESOLVING", "FAILED_RESOLVE") else None,
@@ -137,11 +138,13 @@ def _seed() -> None:
     # דחייה שסוכן חיצוני (Manus) מצא במייל ועדכן (T37)
     rejected["agent_note"] = f"{(_now() - timedelta(days=2)).date().isoformat()}: מייל דחייה ממחלקת הגיוס של אתא רשת"
     rejected["agent_updated_at"] = _iso(_now() - timedelta(days=2))
-    # משרה שהסוכן מצא בעצמו ושלח (T43): עוד לא הוגשה, עם הערת סוכן
+    # משרה שהסוכן מצא בעצמו ושלח (T43): עוד לא הוגשה, עם ההסבר שלו (agent_reason, T44)
     found = _add("https://example-jobs.test/jobs/1009", "COMPLETED", "יוד ענן", "מהנדס/ת Platform", days_ago=0.2,
                  analysis=good, source="agent")
-    found["agent_note"] = "נמצאה ע״י הסוכן: Kubernetes ו-Python, היברידי במרכז"
-    found["agent_updated_at"] = _iso(_now() - timedelta(hours=5))
+    found["agent_reason"] = "נמצאה ע״י הסוכן: Kubernetes ו-Python, היברידי במרכז"
+    # הגשה שהסוכן שלח וגם עדכן אחר כך: גם הסבר וגם הערת סטטוס (T44)
+    rejected["source"] = "agent"
+    rejected["agent_reason"] = "נמצאה ע״י הסוכן: Frontend עם React, עד 3 שנות ניסיון"
     # לא רלוונטית / ארכיון
     _add("https://example-jobs.test/jobs/1008", "COMPLETED", "תטא מערכות", "DevOps", days_ago=8, analysis=bad,
          application_status="not_relevant", user_action="ignored", archived=True)
@@ -403,7 +406,7 @@ def update_action(body: ActionBody):
         raise HTTPException(422, detail="invalid action")
     job["user_action"] = body.action
     job["is_archived"] = body.action != "none"
-    job["agent_note"] = job["agent_updated_at"] = None
+    job["agent_note"] = job["agent_updated_at"] = None  # agent_reason נשאר (T44)
     if body.action == "applied":
         job["application_status"], job["applied_at"] = "applied", _iso(_now())
     elif body.action == "ignored":
@@ -459,7 +462,7 @@ def update_job_status(body: StatusBody):
     if not job:
         raise _not_found()
     job["application_status"] = body.status
-    job["agent_note"] = job["agent_updated_at"] = None  # שינוי ידני מאפס את הערת הסוכן, כמו בשרת
+    job["agent_note"] = job["agent_updated_at"] = None  # שינוי ידני מאפס את הערת הסוכן, כמו בשרת. agent_reason נשאר
     if body.status == "applied" and not job["applied_at"]:
         job["applied_at"] = _iso(_now())
     if body.is_archived is not None:
@@ -574,13 +577,12 @@ def agent_submit_jobs(body: AgentJobsBody, request: Request):
     if new and used + len(new) > _MOCK_AGENT_MAX_PER_DAY:
         raise HTTPException(429, detail=f"Daily limit reached: max {_MOCK_AGENT_MAX_PER_DAY} new jobs per 24 hours")
     result = _ingest(links["jobs"], "agent")
-    note = (body.note or "").strip()
+    reason = (body.note or "").strip()
     if body.found_by == "agent":
-        note = f"נמצאה ע״י הסוכן: {note}" if note else "נמצאה ע״י הסוכן"
+        reason = f"נמצאה ע״י הסוכן: {reason}" if reason else "נמצאה ע״י הסוכן"
     for ref in result["added_jobs"]:
-        if note:
-            JOBS[ref["id"]]["agent_note"] = note
-            JOBS[ref["id"]]["agent_updated_at"] = _iso(_now())
+        if reason:
+            JOBS[ref["id"]]["agent_reason"] = reason  # T44: הסבר קבוע, לא agent_note
     return {
         "added": result["added_jobs"],
         "existing": [{"id": d["id"], "url": d["url"]} for d in result["skipped_urls"]],

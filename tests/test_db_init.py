@@ -24,7 +24,7 @@ async def test_init_on_empty_database(empty_db, raw_conn):
     await postgres.get_pool()
 
     cols = await _columns(raw_conn)
-    assert {"id", "url", "status", "application_status", "updated_at"} <= cols
+    assert {"id", "url", "status", "application_status", "updated_at", "agent_reason"} <= cols
 
 
 async def test_init_is_idempotent(empty_db):
@@ -58,7 +58,7 @@ async def test_init_migrates_legacy_schema(empty_db, raw_conn):
     await postgres.get_pool()
 
     cols = await _columns(raw_conn)
-    assert {"application_status", "updated_at", "agent_note", "agent_updated_at"} <= cols
+    assert {"application_status", "updated_at", "agent_note", "agent_updated_at", "agent_reason"} <= cols
     assert await raw_conn.fetchval("SELECT to_regclass('agent_tokens') IS NOT NULL")  # T37
 
     enum_values = {

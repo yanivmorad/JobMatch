@@ -5,6 +5,7 @@ import { EmptyState } from '../ui/Feedback';
 import { RowScore } from '../ui/Score';
 import { CloseMenu } from '../job/ApplicationStatus';
 import AgentNote from '../job/AgentNote';
+import { AgentSentMark } from '../job/AgentReason';
 import { useExitingItems } from '../../hooks/useExitingItems';
 import { PIPELINE_STAGES, STATUS_CONFIG } from '../../constants/statusConfig';
 import { daysSince, isStaleApplication, jobHeading, jobKey } from '../../utils/jobView';
@@ -36,6 +37,7 @@ const AppCard = ({ job, now, onOpen, onUpdateStatus }) => {
       {isStaleApplication(job, now) && (
         <span className="self-start text-xs font-semibold text-warn bg-warn-soft rounded-full px-2 leading-5">אין עדכון 14+ יום</span>
       )}
+      <AgentSentMark job={job} />
       <AgentNote job={job} now={now} compact />
       <div className="flex items-center gap-1.5 touch:gap-2">
         <span className="flex-1 min-w-0 text-[13px] text-ink-2 truncate">

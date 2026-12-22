@@ -2,7 +2,8 @@ import React from 'react';
 import { Bot } from 'lucide-react';
 import { relativeTime } from '../../utils/jobView';
 
-// הערה של סוכן חיצוני (Manus): עדכון סטטוס להגשה, או משרה שהסוכן שלח (T43, "נמצאה ע״י הסוכן: ...").
+// הערה של סוכן חיצוני (Manus) בעדכון סטטוס להגשה (agent_note). מתאפסת בשינוי ידני. למה הסוכן שלח
+// את המשרה (agent_reason, T44) מוצג בנפרד ב-AgentReason.
 // תג "הערת סוכן" + זמן יחסי + ההערה.
 // ההערה היא טקסט (React מבריח HTML). compact: שורה אחת מקוצרת (שורת הגשה); אחרת מלאה (דף המשרה).
 const AgentNote = ({ job, now, compact = false }) => {

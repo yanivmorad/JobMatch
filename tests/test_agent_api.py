@@ -175,7 +175,7 @@ async def test_applications_lists_only_applied_jobs_without_sensitive_fields(db)
     apps = r.json()
     assert {a["id"] for a in apps} == {applied_id, interview_id}
     expected = {"id", "title", "company", "url", "applied_at", "application_status",
-                "agent_note", "agent_updated_at"}
+                "agent_note", "agent_updated_at", "agent_reason"}
     for app in apps:
         assert set(app.keys()) == expected
         assert app["applied_at"]
@@ -522,7 +522,9 @@ async def _submit(client, token, **body):
 
 async def _agent_jobs():
     pool = await postgres.get_pool()
-    rows = await pool.fetch("SELECT id, url, source, agent_note, agent_updated_at FROM jobs ORDER BY id")
+    rows = await pool.fetch(
+        "SELECT id, url, source, agent_note, agent_updated_at, agent_reason FROM jobs ORDER BY id"
+    )
     return [dict(r) for r in rows]
 
 
@@ -576,11 +578,13 @@ async def test_submit_jobs_adds_with_source_agent_and_note(db):
     rows = await _agent_jobs()
     assert {r["source"] for r in rows} == {"agent"}
     for row in rows:
-        assert row["agent_note"].startswith("נמצאה ע״י הסוכן")
-        assert "Python ו-FastAPI, מתאים לקריטריונים" in row["agent_note"]
-        assert row["agent_updated_at"]
+        # T44: ההסבר נשמר ב-agent_reason (קבוע). agent_note שמור להערות של עדכון סטטוס בלבד
+        assert row["agent_reason"].startswith("נמצאה ע״י הסוכן")
+        assert "Python ו-FastAPI, מתאים לקריטריונים" in row["agent_reason"]
+        assert row["agent_note"] is None and row["agent_updated_at"] is None
     listed = {j["id"]: j for j in dashboard_jobs}
-    assert listed[body["added"][0]["id"]]["agent_note"] == rows[0]["agent_note"]
+    assert listed[body["added"][0]["id"]]["agent_reason"] == rows[0]["agent_reason"]
+    assert listed[body["added"][0]["id"]]["agent_note"] is None
 
 
 async def test_submit_jobs_found_by_user_saves_only_the_note(db):
@@ -590,7 +594,9 @@ async def test_submit_jobs_found_by_user_saves_only_the_note(db):
         r2 = await _submit(client, token, text="https://jobs.example.com/good/2")  # found_by=user, בלי note
     assert r1.status_code == r2.status_code == 200
     rows = {r["url"]: r for r in await _agent_jobs()}
-    assert rows["https://jobs.example.com/good/1"]["agent_note"] == "המשתמש ביקש לבדוק"
+    assert rows["https://jobs.example.com/good/1"]["agent_reason"] == "המשתמש ביקש לבדוק"
+    assert rows["https://jobs.example.com/good/1"]["agent_note"] is None
+    assert rows["https://jobs.example.com/good/2"]["agent_reason"] is None
     assert rows["https://jobs.example.com/good/2"]["agent_note"] is None
     assert rows["https://jobs.example.com/good/2"]["agent_updated_at"] is None
 
@@ -608,6 +614,57 @@ async def test_submit_duplicate_does_not_touch_existing_job(db):
     assert body["remaining_today"] == 50  # כפולה לא נספרת במכסה
     job = await get_job_by_url("https://jobs.example.com/good/1")
     assert job["source"] == "web" and job["agent_note"] is None and job["agent_updated_at"] is None
+    assert job["agent_reason"] is None
+
+
+# --- T44: ההסבר של הסוכן (agent_reason) שורד כל פעולה ידנית ---
+
+async def _agent_submitted_job(client, token, url, note="Python, היברידי"):
+    r = await _submit(client, token, text=url, found_by="agent", note=note)
+    assert r.status_code == 200, r.text
+    return r.json()["added"][0]["id"]
+
+
+@pytest.mark.parametrize("action", ["applied", "ignored", "archive", "none"])
+async def test_agent_reason_survives_user_action(db, action):
+    """הגשתי / לא רלוונטי / ארכיון / ביטול: agent_reason נשאר, וחוזר ב-/api/results וב-/api/jobs/{id}."""
+    url = "https://jobs.example.com/good/1"
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        job_id = await _agent_submitted_job(client, token, url)
+        r = await client.post("/api/jobs/action", json={"url": url, "action": action})
+        assert r.status_code == 200, r.text
+        listed = {j["id"]: j for j in (await client.get("/api/results")).json()}
+        detail = (await client.get(f"/api/jobs/{job_id}")).json()
+    expected = "נמצאה ע״י הסוכן: Python, היברידי"
+    assert (await get_job_by_url(url))["agent_reason"] == expected
+    assert listed[job_id]["agent_reason"] == expected
+    assert detail["agent_reason"] == expected
+
+
+async def test_manual_status_change_clears_agent_note_but_keeps_agent_reason(db):
+    """שינוי סטטוס הגשה ידני מאפס את agent_note (כמו ב-T37), ולא נוגע ב-agent_reason."""
+    url = "https://jobs.example.com/good/1"
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        job_id = await _agent_submitted_job(client, token, url)
+        await client.post("/api/jobs/action", json={"url": url, "action": "applied"})
+        r = await client.post(
+            f"/agent/v1/applications/{job_id}/status",
+            json={"status": "phone_screen", "note": "HR asked for a call"},
+            headers=_bearer(token),
+        )
+        assert r.status_code == 200, r.text
+        # הסוכן רואה למה שלח את המשרה גם ברשימת ההגשות ובתשובת העדכון
+        assert r.json()["agent_reason"] == "נמצאה ע״י הסוכן: Python, היברידי"
+        assert r.json()["agent_note"] == "HR asked for a call"
+        apps = (await client.get("/agent/v1/applications", headers=_bearer(token))).json()
+        assert apps[0]["agent_reason"] == "נמצאה ע״י הסוכן: Python, היברידי"
+        r = await client.post("/api/jobs/application-status", json={"url": url, "status": "interview"})
+    assert r.status_code == 200
+    job = await get_job_by_url(url)
+    assert job["agent_note"] is None and job["agent_updated_at"] is None
+    assert job["agent_reason"] == "נמצאה ע״י הסוכן: Python, היברידי"
 
 
 async def test_submit_more_than_20_links_is_422_and_adds_nothing(db):

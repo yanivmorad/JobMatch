@@ -191,6 +191,7 @@ async def init_db(conn):
             not_before TIMESTAMP WITH TIME ZONE,
             agent_note TEXT,
             agent_updated_at TIMESTAMP WITH TIME ZONE,
+            agent_reason TEXT,
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             scraped_at TIMESTAMP WITH TIME ZONE,
@@ -225,6 +226,8 @@ async def init_db(conn):
     await conn.execute(
         "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS agent_updated_at TIMESTAMP WITH TIME ZONE"
     )
+    # T44: למה הסוכן שלח את המשרה (POST /agent/v1/jobs). בניגוד ל-agent_note, פעולה ידנית לא מאפסת אותו.
+    await conn.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS agent_reason TEXT")
 
     # הפרופיל (קורות חיים + הקשר אישי). קודם נשמר רק בקבצים ב-data/, שנמחקים בכל דיפלוי
     # ב-Render (דיסק זמני) - עריכה בלשונית הפרופיל הייתה נעלמת.

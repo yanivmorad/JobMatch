@@ -13,6 +13,7 @@ import { useJobDetails } from '../../hooks/useJobDetails';
 import { PIPELINE_STEPS, stepStates } from '../../utils/pipeline';
 import ApplicationStepper from './ApplicationStatus';
 import AgentNote from './AgentNote';
+import AgentReason from './AgentReason';
 import {
   FAILED_STATUS_LABELS, isFailed, isProcessing, needsManualContent,
 } from '../../constants/jobStatus';
@@ -361,8 +362,10 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
       <div className={`swap-in flex-1 min-h-0 flex flex-col gap-6 [&>*]:shrink-0 ${layout === 'pane' ? 'scroll-area px-9 max-xl:px-7 py-7' : 'px-5 max-sm:px-4 pb-6 pt-1'}`}>
         <Header job={job} />
 
-        {/* הערת סוכן למשרה שלא נמצאת במעקב הגשה (T43: משרה שהסוכן שלח, למשל "למה רלוונטית"). במעקב היא
-            מוצגת ליד שלב ההגשה למטה */}
+        {/* למה הסוכן שלח את המשרה (T44): קבוע, גם אחרי "הגשתי" / "לא רלוונטי" */}
+        {!gone && <AgentReason job={job} />}
+
+        {/* הערת סוכן (עדכון סטטוס) למשרה שלא נמצאת במעקב הגשה. במעקב היא מוצגת ליד שלב ההגשה למטה */}
         {!gone && !showStepper && <AgentNote job={job} />}
 
         {gone && <JobGone />}

@@ -107,8 +107,9 @@ def test_agent_tokens_and_agent_note(client):
     assert client.delete("/api/agent-tokens/999").status_code == 404
 
     jobs = client.get("/api/results").json()
-    assert all("agent_note" in j and "agent_updated_at" in j for j in jobs)
+    assert all("agent_note" in j and "agent_updated_at" in j and "agent_reason" in j for j in jobs)
     assert any(j["agent_note"] and j["agent_updated_at"] for j in jobs)
+    assert any(j["agent_reason"] for j in jobs)  # T44: משרה שהסוכן שלח, עם ההסבר שלו
 
 
 def test_agent_submit_jobs(client):
@@ -124,8 +125,14 @@ def test_agent_submit_jobs(client):
     assert [i["url"] for i in body["ignored"]] == ["https://news.example/x"]
     assert body["remaining_today"] == 48  # משרה אחת מהסוכן בנתוני הדוגמה + אחת עכשיו
     added = mock_api.JOBS[body["added"][0]["id"]]
-    assert added["source"] == "agent" and added["agent_note"] == "נמצאה ע״י הסוכן: מתאים"
-    assert mock_api.JOBS[body["existing"][0]["id"]]["agent_note"] is None
+    assert added["source"] == "agent" and added["agent_reason"] == "נמצאה ע״י הסוכן: מתאים"
+    assert added["agent_note"] is None  # T44: ההסבר לא נכנס להערת עדכון הסטטוס
+    assert mock_api.JOBS[body["existing"][0]["id"]]["agent_reason"] is None
+    # פעולה ידנית לא מוחקת את ההסבר (T44)
+    url = body["added"][0]["url"]
+    assert client.post("/api/jobs/action", json={"url": url, "action": "applied"}).status_code == 200
+    assert client.post("/api/jobs/application-status", json={"url": url, "status": "interview"}).status_code == 200
+    assert mock_api.JOBS[body["added"][0]["id"]]["agent_reason"] == "נמצאה ע״י הסוכן: מתאים"
 
     many = " ".join(f"https://jobs.example-new.test/{i}" for i in range(21))
     assert client.post("/agent/v1/jobs", json={"text": many}, headers=headers).status_code == 422
