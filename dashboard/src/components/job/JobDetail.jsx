@@ -339,6 +339,7 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
 
   const verdict = verdictOf(job);
   const deciding = completed && pending;
+  const showStepper = completed && context !== 'review' && !pending;
   // T33: משרה שנכשלה וניתנת לניסיון חוזר - "נסה שוב" הוא הפעולה הראשית בפס. כשצריך הדבקת טקסט, ההדבקה ראשית ואין כאן כפתור
   const retryable = failed && !gone && !needsManualContent(job.status) && !manual;
   const secondaryStacked = deciding || retryable;
@@ -360,6 +361,10 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
       <div className={`swap-in flex-1 min-h-0 flex flex-col gap-6 [&>*]:shrink-0 ${layout === 'pane' ? 'scroll-area px-9 max-xl:px-7 py-7' : 'px-5 max-sm:px-4 pb-6 pt-1'}`}>
         <Header job={job} />
 
+        {/* הערת סוכן למשרה שלא נמצאת במעקב הגשה (T43: משרה שהסוכן שלח, למשל "למה רלוונטית"). במעקב היא
+            מוצגת ליד שלב ההגשה למטה */}
+        {!gone && !showStepper && <AgentNote job={job} />}
+
         {gone && <JobGone />}
         {!gone && processing && <ProcessingState job={job} />}
         {!gone && failed && (
@@ -376,7 +381,7 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
 
         {!gone && completed && (
           <>
-            {context !== 'review' && !pending && (
+            {showStepper && (
               <section aria-label="סטטוס ההגשה" className="flex flex-col gap-2">
                 <span className="text-xs font-semibold text-ink-2">שלב ההגשה</span>
                 <ApplicationStepper job={job} onUpdateStatus={onUpdateStatus} />

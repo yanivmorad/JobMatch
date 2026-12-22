@@ -272,7 +272,7 @@ async def test_update_status_validation(db):
 
 
 async def test_agent_has_no_other_routes(db):
-    """אין delete, אין intake ואין גישה לפרופיל דרך /agent/v1. instructions ו-openapi.json פתוחים (T40)."""
+    """אין delete ואין גישה לפרופיל דרך /agent/v1. instructions ו-openapi.json פתוחים (T40). intake: רק POST /jobs (T43)."""
     agent_paths = {
         (m, r.path) for r in server.app.routes if getattr(r, "path", "").startswith("/agent/")
         for m in getattr(r, "methods", ())
@@ -281,6 +281,7 @@ async def test_agent_has_no_other_routes(db):
         ("GET", "/agent/v1/applications"),
         ("GET", "/agent/v1/application-statuses"),
         ("POST", "/agent/v1/applications/{job_id}/status"),
+        ("POST", "/agent/v1/jobs"),
         ("GET", "/agent/v1/instructions"),
         ("GET", "/agent/v1/openapi.json"),
     }
@@ -293,8 +294,9 @@ def test_agent_routes_are_documented():
         if path.startswith("/agent/v1"):
             for op in ops.values():
                 assert op.get("description") or op.get("summary"), path
-    body = schema["components"]["schemas"]["AgentStatusUpdate"]["properties"]
-    assert all(field.get("description") for field in body.values())
+    for model in ("AgentStatusUpdate", "AgentJobsSubmit"):
+        body = schema["components"]["schemas"][model]["properties"]
+        assert all(field.get("description") for field in body.values()), model
 
 
 # --- סבב ביקורת ---
@@ -385,11 +387,14 @@ async def test_instructions_are_public_markdown():
         "http://test/agent/v1/applications",
         "http://test/agent/v1/applications/{id}/status",
         "http://test/agent/v1/openapi.json",
+        "http://test/agent/v1/jobs",
+        "found_by",
         "applied_at",
         "401",
         "403",
         "404",
         "422",
+        "429",
     ):
         assert needle in body, needle
     assert "jmag_" + "x" * 10 not in body  # אין טוקן אמיתי בדף (ולא דוגמה שנראית כמו אחד)
@@ -430,6 +435,7 @@ async def test_agent_openapi_is_public_and_only_agent_routes():
         "/agent/v1/applications",
         "/agent/v1/application-statuses",
         "/agent/v1/applications/{job_id}/status",
+        "/agent/v1/jobs",
     }
     assert "/api/" not in r.text and "/webhooks" not in r.text
     # האימות מתואר כ-security scheme, לא כפרמטרים של header בכל נתיב
@@ -449,10 +455,11 @@ async def test_protected_agent_routes_still_need_token():
             if getattr(r, "path", "").startswith("/agent/v1") and r.path not in PUBLIC_AGENT_PATHS
             for m in getattr(r, "methods", ())
         ]
-        assert len(protected) == 3
+        assert len(protected) == 4
         for method, path in protected:
             url = path.replace("{job_id}", "1")
-            r = await client.request(method, url, json={"status": "rejected"} if method == "POST" else None)
+            body = {"status": "rejected", "text": "https://jobs.example.com/x"} if method == "POST" else None
+            r = await client.request(method, url, json=body)
             assert r.status_code == 401, (method, path)
 
 
@@ -502,3 +509,153 @@ def test_host_validation_rejects_trailing_newline(host, ok):
     from routes import agent_routes
 
     assert agent_routes._valid_host(host) is ok
+
+
+# --- T43: POST /agent/v1/jobs (הסוכן שולח משרות) ---
+
+OLD_DEFAULT_SCOPES = "ARRAY['applications:read', 'applications:write']"
+
+
+async def _submit(client, token, **body):
+    return await client.post("/agent/v1/jobs", json=body, headers=_bearer(token))
+
+
+async def _agent_jobs():
+    pool = await postgres.get_pool()
+    rows = await pool.fetch("SELECT id, url, source, agent_note, agent_updated_at FROM jobs ORDER BY id")
+    return [dict(r) for r in rows]
+
+
+async def test_submit_jobs_requires_token(db):
+    async with _client() as client:
+        r = await client.post("/agent/v1/jobs", json={"text": "https://jobs.example.com/good/1"})
+    assert r.status_code == 401
+    assert await _agent_jobs() == []
+
+
+async def test_new_token_has_jobs_write_scope(db):
+    async with _client() as client:
+        created = await _create_token(client)
+    assert "jobs:write" in created["scopes"]
+
+
+async def test_submit_jobs_403_for_token_with_old_scopes(db):
+    """טוקן שנוצר לפני T43 (בלי jobs:write) לא שולח משרות. טוקנים קיימים לא משודרגים."""
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        pool = await postgres.get_pool()
+        await pool.execute(f"UPDATE agent_tokens SET scopes = {OLD_DEFAULT_SCOPES}")
+        r = await _submit(client, token, text="https://jobs.example.com/good/1")
+        # הטוקן עדיין קורא הגשות
+        assert (await client.get("/agent/v1/applications", headers=_bearer(token))).status_code == 200
+    assert r.status_code == 403
+    assert "jobs:write" in r.json()["detail"]
+    assert await _agent_jobs() == []
+
+
+async def test_submit_jobs_adds_with_source_agent_and_note(db):
+    text = (
+        "משרה 1: https://jobs.example.com/good/1?utm_source=x\n"
+        "משרה 2: https://jobs.example.com/good/2\n"
+        "אפליקציה: https://apps.apple.com/il/app/x/id1"
+    )
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        r = await _submit(client, token, text=text, found_by="agent", note="Python ו-FastAPI, מתאים לקריטריונים")
+        dashboard_jobs = (await client.get("/api/results")).json()
+
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [j["url"] for j in body["added"]] == ["https://jobs.example.com/good/1", "https://jobs.example.com/good/2"]
+    assert all(isinstance(j["id"], int) for j in body["added"])
+    assert body["existing"] == []
+    assert [i["url"] for i in body["ignored"]] == ["https://apps.apple.com/il/app/x/id1"]
+    assert all(i["reason"] for i in body["ignored"])
+    assert body["remaining_today"] == 48
+
+    rows = await _agent_jobs()
+    assert {r["source"] for r in rows} == {"agent"}
+    for row in rows:
+        assert row["agent_note"].startswith("נמצאה ע״י הסוכן")
+        assert "Python ו-FastAPI, מתאים לקריטריונים" in row["agent_note"]
+        assert row["agent_updated_at"]
+    listed = {j["id"]: j for j in dashboard_jobs}
+    assert listed[body["added"][0]["id"]]["agent_note"] == rows[0]["agent_note"]
+
+
+async def test_submit_jobs_found_by_user_saves_only_the_note(db):
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        r1 = await _submit(client, token, text="https://jobs.example.com/good/1", note="המשתמש ביקש לבדוק")
+        r2 = await _submit(client, token, text="https://jobs.example.com/good/2")  # found_by=user, בלי note
+    assert r1.status_code == r2.status_code == 200
+    rows = {r["url"]: r for r in await _agent_jobs()}
+    assert rows["https://jobs.example.com/good/1"]["agent_note"] == "המשתמש ביקש לבדוק"
+    assert rows["https://jobs.example.com/good/2"]["agent_note"] is None
+    assert rows["https://jobs.example.com/good/2"]["agent_updated_at"] is None
+
+
+async def test_submit_duplicate_does_not_touch_existing_job(db):
+    await add_new_job("https://jobs.example.com/good/1", source="web")
+    existing_id = (await get_job_by_url("https://jobs.example.com/good/1"))["id"]
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        r = await _submit(client, token, text="https://jobs.example.com/good/1", found_by="agent", note="רלוונטי")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["added"] == []
+    assert body["existing"] == [{"id": existing_id, "url": "https://jobs.example.com/good/1"}]
+    assert body["remaining_today"] == 50  # כפולה לא נספרת במכסה
+    job = await get_job_by_url("https://jobs.example.com/good/1")
+    assert job["source"] == "web" and job["agent_note"] is None and job["agent_updated_at"] is None
+
+
+async def test_submit_more_than_20_links_is_422_and_adds_nothing(db):
+    text = "\n".join(f"https://jobs.example.com/good/{i}" for i in range(21))
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        r = await _submit(client, token, text=text)
+        ok = await _submit(client, token, text="\n".join(f"https://jobs.example.com/good/{i}" for i in range(20)))
+    assert r.status_code == 422
+    assert "20" in r.json()["detail"]
+    assert ok.status_code == 200 and len(ok.json()["added"]) == 20
+
+
+async def test_submit_over_daily_limit_is_429_and_adds_nothing(db):
+    pool = await postgres.get_pool()
+    for i in range(49):
+        await add_new_job(f"https://jobs.example.com/old/{i}", source="agent")
+    # משרה ישנה (מעל 24 שעות) ומשרה ממקור אחר לא נספרות
+    await add_new_job("https://jobs.example.com/yesterday", source="agent")
+    await pool.execute("UPDATE jobs SET created_at = NOW() - INTERVAL '25 hours' WHERE url LIKE '%/yesterday'")
+    await add_new_job("https://jobs.example.com/web", source="web")
+
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        r = await _submit(client, token, text="https://jobs.example.com/new/1 https://jobs.example.com/new/2")
+        assert r.status_code == 429
+        assert "50" in r.json()["detail"]
+        assert await get_job_by_url("https://jobs.example.com/new/1") is None
+        assert await get_job_by_url("https://jobs.example.com/new/2") is None
+
+        ok = await _submit(client, token, text="https://jobs.example.com/new/1")
+        assert ok.status_code == 200 and ok.json()["remaining_today"] == 0
+        # כפולה בלבד עוברת גם כשהמכסה נגמרה: היא לא מוסיפה משרה
+        dup = await _submit(client, token, text="https://jobs.example.com/new/1")
+        assert dup.status_code == 200 and dup.json()["remaining_today"] == 0
+        assert (await _submit(client, token, text="https://jobs.example.com/new/3")).status_code == 429
+
+
+async def test_submit_jobs_validation(db):
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        for payload in (
+            {},
+            {"text": ""},
+            {"text": "x" * 20_001},
+            {"text": "https://jobs.example.com/good/1", "found_by": "bot"},
+            {"text": "https://jobs.example.com/good/1", "note": "x" * 501},
+        ):
+            r = await _submit(client, token, **payload)
+            assert r.status_code == 422, payload
+    assert await _agent_jobs() == []

@@ -18,13 +18,13 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlsplit
 
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 DEFAULT_PORT = 8765
 STEP_SECONDS = 1.0  # כמה זמן משרה חדשה נשארת בכל שלב בצינור
@@ -47,7 +47,7 @@ app.add_middleware(
 _STARTED = time.time()
 JOBS: Dict[int, Dict[str, Any]] = {}
 PROFILE: Dict[str, Dict[str, Any]] = {}
-AGENT_TOKENS: Dict[int, Dict[str, Any]] = {}  # טוקני סוכן (T37). המוק לא מממש את נתיבי /agent/v1, רק את הניהול ואת ההוראות
+AGENT_TOKENS: Dict[int, Dict[str, Any]] = {}  # טוקני סוכן (T37). מנתיבי /agent/v1 המוק מממש את ההוראות, הסכמה ו-POST /jobs (T43)
 _next_id = 1
 
 
@@ -137,6 +137,11 @@ def _seed() -> None:
     # דחייה שסוכן חיצוני (Manus) מצא במייל ועדכן (T37)
     rejected["agent_note"] = f"{(_now() - timedelta(days=2)).date().isoformat()}: מייל דחייה ממחלקת הגיוס של אתא רשת"
     rejected["agent_updated_at"] = _iso(_now() - timedelta(days=2))
+    # משרה שהסוכן מצא בעצמו ושלח (T43): עוד לא הוגשה, עם הערת סוכן
+    found = _add("https://example-jobs.test/jobs/1009", "COMPLETED", "יוד ענן", "מהנדס/ת Platform", days_ago=0.2,
+                 analysis=good, source="agent")
+    found["agent_note"] = "נמצאה ע״י הסוכן: Kubernetes ו-Python, היברידי במרכז"
+    found["agent_updated_at"] = _iso(_now() - timedelta(hours=5))
     # לא רלוונטית / ארכיון
     _add("https://example-jobs.test/jobs/1008", "COMPLETED", "תטא מערכות", "DevOps", days_ago=8, analysis=bad,
          application_status="not_relevant", user_action="ignored", archived=True)
@@ -498,7 +503,7 @@ def create_agent_token(body: AgentTokenBody):
     token = f"jmag_mock{uuid.uuid4().hex}"  # פיקטיבי: לא עובד מול שום שרת
     AGENT_TOKENS[token_id] = {
         "id": token_id, "name": name, "token_prefix": token[:8],
-        "scopes": ["applications:read", "applications:write"],
+        "scopes": ["applications:read", "applications:write", "jobs:write"],
         "created_at": _iso(_now()), "last_used_at": None, "revoked_at": None, "_token": token,
     }
     return {**_token_public(AGENT_TOKENS[token_id]), "token": token}
@@ -514,7 +519,7 @@ def revoke_agent_token(token_id: int):
 
 
 # דף ההוראות ל-Manus ו-OpenAPI של /agent/v1 (T40). פתוחים כמו בשרת. ההוראות: אותו קובץ (קריאה כטקסט,
-# בלי import מ-src). הסכמה כאן מינימלית: המוק לא מממש את נתיבי /agent/v1 עצמם.
+# בלי import מ-src). הסכמה כאן מינימלית. מהנתיבים המוגנים המוק מממש רק את POST /agent/v1/jobs (למטה).
 _AGENT_INSTRUCTIONS = Path(__file__).resolve().parent.parent / "src" / "agent_instructions.md"
 
 
@@ -538,7 +543,49 @@ def agent_openapi(request: Request):
             "/agent/v1/application-statuses": {"get": {"summary": "Allowed status values"}},
             "/agent/v1/applications": {"get": {"summary": "Submitted applications, newest first"}},
             "/agent/v1/applications/{job_id}/status": {"post": {"summary": "Update one application"}},
+            "/agent/v1/jobs": {"post": {"summary": "Send job links (max 20 per request, 50 per 24 hours)"}},
         },
+    }
+
+
+# POST /agent/v1/jobs (T43): כמו בשרת, בגרסה פשוטה. כל טוקן שנראה כמו טוקן סוכן מתקבל (בלי בדיקת scope).
+_MOCK_AGENT_MAX_LINKS = 20
+_MOCK_AGENT_MAX_PER_DAY = 50
+
+
+class AgentJobsBody(BaseModel):
+    text: str = Field(..., min_length=1, max_length=20_000)
+    found_by: Literal["user", "agent"] = "user"
+    note: Optional[str] = Field(None, max_length=500)
+
+
+@app.post("/agent/v1/jobs")
+def agent_submit_jobs(body: AgentJobsBody, request: Request):
+    auth = request.headers.get("authorization", "")
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else request.headers.get("x-api-key", "")
+    if not token:
+        raise HTTPException(401, detail="Missing agent token")
+    links = _extract(body.text)
+    if len(links["jobs"]) > _MOCK_AGENT_MAX_LINKS:
+        raise HTTPException(422, detail=f"Too many job links: {len(links['jobs'])} (max {_MOCK_AGENT_MAX_LINKS} per request)")
+    since = _now() - timedelta(hours=24)
+    used = sum(1 for j in JOBS.values() if j["source"] == "agent" and datetime.fromisoformat(j["created_at"]) > since)
+    new = [u for u in links["jobs"] if not _by_url(u)]
+    if new and used + len(new) > _MOCK_AGENT_MAX_PER_DAY:
+        raise HTTPException(429, detail=f"Daily limit reached: max {_MOCK_AGENT_MAX_PER_DAY} new jobs per 24 hours")
+    result = _ingest(links["jobs"], "agent")
+    note = (body.note or "").strip()
+    if body.found_by == "agent":
+        note = f"נמצאה ע״י הסוכן: {note}" if note else "נמצאה ע״י הסוכן"
+    for ref in result["added_jobs"]:
+        if note:
+            JOBS[ref["id"]]["agent_note"] = note
+            JOBS[ref["id"]]["agent_updated_at"] = _iso(_now())
+    return {
+        "added": result["added_jobs"],
+        "existing": [{"id": d["id"], "url": d["url"]} for d in result["skipped_urls"]],
+        "ignored": links["ignored"],
+        "remaining_today": max(_MOCK_AGENT_MAX_PER_DAY - used - len(result["added_jobs"]), 0),
     }
 
 

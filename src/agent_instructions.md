@@ -1,7 +1,11 @@
 # JobMatch agent API: instructions
 
-JobMatch tracks the user's job applications. With this API you read the applications the user submitted
-and update their status when the user's email contains a reply from the company.
+JobMatch tracks the user's job applications. With this API you:
+
+- read the applications the user submitted and update their status when the user's email contains a reply
+  from the company (endpoints 1-3), and
+- send job links to JobMatch: links the user sends you, and jobs you find yourself by the user's criteria
+  (endpoint 4). JobMatch scans each new job and scores it against the user's resume on its own.
 
 - Base URL: `{{BASE_URL}}/agent/v1`
 - OpenAPI schema (machine-readable, same endpoints): `{{BASE_URL}}/agent/v1/openapi.json`
@@ -98,7 +102,66 @@ Response 200: the updated application, for example:
 
 `rejected` and `ghosted` move the application to the archive. `phone_screen` and `interview` bring it back.
 
-## Workflow (do it in this order)
+### 4. POST `{{BASE_URL}}/agent/v1/jobs`
+
+Send job links to JobMatch: one link, several links, or a whole message (for example a forwarded WhatsApp
+message). JobMatch extracts the job links, filters out links that are not job postings, skips jobs that
+already exist, and scans and scores the new ones.
+
+```
+curl -X POST -H "Authorization: Bearer $JOBMATCH_AGENT_TOKEN" -H "Content-Type: application/json" \
+  -d '{"text": "https://acme.example/careers/jobs/123", "found_by": "agent", "note": "Python backend in Tel Aviv, 3 years required"}' \
+  {{BASE_URL}}/agent/v1/jobs
+```
+
+- `text` (required): the link(s) or the message, up to 20,000 characters.
+- `found_by` (optional, default `user`): `user` when the user sent you the link, `agent` when you found it yourself.
+- `note` (optional): up to 500 characters, in Hebrew. For `found_by=agent`: why the job matches the criteria.
+  JobMatch shows it to the user as an agent note, starting with "נמצאה ע״י הסוכן" when `found_by=agent`.
+  It is saved only on jobs added by this request.
+
+Response 200:
+
+```json
+{
+  "added": [{"id": 57, "url": "https://acme.example/careers/jobs/123"}],
+  "existing": [{"id": 31, "url": "https://globex.example/jobs/9"}],
+  "ignored": [{"url": "https://www.linkedin.com/feed/", "reason": "..."}],
+  "remaining_today": 47
+}
+```
+
+- `added`: new jobs. `existing`: already in JobMatch, nothing changed. `ignored`: not job postings, with the reason.
+- `remaining_today`: how many more new jobs you may add in the current 24 hours.
+
+Limits (both are checked before anything is saved; a request that breaks one adds nothing):
+
+- Max **20** job links per request. More -> 422. Split into smaller requests.
+- Max **50** new jobs from agents per rolling 24 hours. More -> 429. Links that already exist do not count.
+
+## Workflow A: the user sends you a link or a job message
+
+1. POST the link or the whole message to `jobs` with `found_by: "user"`. Do not edit or shorten the message:
+   JobMatch reads the job title next to each link.
+2. Add a `note` only if the user asked you to say something about the job.
+3. Tell the user what was added, what already existed and what was ignored.
+
+## Workflow B: search for jobs on your own, by the user's criteria
+
+The user gives you the criteria in the task (role, seniority, location, keywords, what to avoid).
+
+1. Search job sites and company career pages for jobs that **clearly** match all the criteria.
+   When in doubt, do not send the job.
+2. Send a **direct link to the job posting**, not a search results page, a company's list of jobs or a feed.
+3. Send each link only once: keep a list of the links you already sent in earlier runs, and skip them.
+   A link in `existing` is already in JobMatch: do not send it again.
+4. POST the links with `found_by: "agent"`, at most 20 per request. Use one request per job when the notes differ,
+   or several jobs with a shared note.
+5. Write `note` in Hebrew, one short line: why the job matches (for example "Python ו-AWS, תל אביב, 2-4 שנות ניסיון").
+6. Respect the limits: stop when `remaining_today` is 0 or you get 429, and continue in the next run.
+7. Tell the user in the summary which jobs you sent and why.
+
+## Workflow C: application status updates (do it in this order)
 
 1. GET `application-statuses` and read the descriptions.
 2. GET `applications`.
@@ -132,20 +195,22 @@ Response 200: the updated application, for example:
 | Code | Meaning | What to do |
 |---|---|---|
 | 401 | Missing, wrong or revoked token, or the user gave the dashboard's main token | Stop. Ask the user to create a new agent token in JobMatch (Profile -> Agent connection) and update the secret |
-| 403 | The token lacks the permission (read or write) | Stop and tell the user |
+| 403 | The token lacks the permission (read, write, or `jobs:write` for sending jobs) | Stop. A token created before sending jobs was added cannot send jobs: ask the user to create a new agent token and update the secret |
 | 404 | The application does not exist or the user did not apply to it | Re-read `applications` and use an `id` from there |
-| 422 | Invalid body: a status not in the list, a note over 500 characters, or a date not in `YYYY-MM-DD` | Fix the request. Do not retry the same body |
+| 422 | Invalid body: a status not in the list, a note over 500 characters, a date not in `YYYY-MM-DD`, `text` over 20,000 characters, or more than 20 job links in one request | Fix the request (split the links into smaller requests). Do not retry the same body |
+| 429 | The daily limit of 50 new jobs from agents (rolling 24 hours) was reached. Nothing from this request was added | Stop sending jobs. Try again in the next run |
 
 ## Boundaries
 
 - Do not send emails and do not reply to companies.
 - Do not delete anything: not emails, and not data in JobMatch.
-- Do not act outside this API (no other websites, no other JobMatch pages) without asking the user first.
+- Do not act outside this API (no other JobMatch pages) without asking the user first. Browsing job sites is allowed
+  only to find jobs for Workflow B. Do not apply to jobs and do not sign up to sites on the user's behalf.
 - This API has no other endpoints. Do not guess other URLs.
 
 ## Summary report to the user
 
-End every run with a short summary, for example:
+End every run with a short summary. For status updates, for example:
 
 ```
 JobMatch update - checked 14 applications, emails since each application date.
@@ -159,4 +224,17 @@ Not sure, not updated (1):
 - "Developer" email from jobs@example-recruiting.com - could be Acme or Globex.
 
 No change (10): no reply yet, or only an automatic acknowledgement.
+```
+
+For jobs you sent, for example:
+
+```
+JobMatch jobs - sent 3 jobs by your criteria (47 left for today).
+
+Added (2):
+- Acme - Backend Developer: Python ו-AWS, תל אביב
+- Initech - Platform Engineer: Kubernetes, היברידי
+
+Already in JobMatch (1):
+- Globex - Data Engineer
 ```

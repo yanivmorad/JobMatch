@@ -588,6 +588,35 @@ async def agent_update_application_status(
     return dict(row) if row else None
 
 
+async def count_recent_jobs_by_source(source: str, hours: int = 24) -> int:
+    """
+    כמה משרות נוצרו מהמקור הזה ב-hours השעות האחרונות (חלון מתגלגל לפי created_at).
+    משמש את המכסה היומית של משרות מסוכן (POST /agent/v1/jobs, T43). משרה שנמחקה לא נספרת.
+    """
+    pool = await get_pool()
+    return await pool.fetchval(
+        "SELECT COUNT(*) FROM jobs WHERE source = $1 AND created_at > NOW() - make_interval(hours => $2)",
+        source,
+        hours,
+    )
+
+
+async def set_agent_note(job_ids: List[int], note: str) -> int:
+    """
+    הערת סוכן על משרות שהסוכן שלח עכשיו (T43): agent_note + agent_updated_at. הקורא מעביר רק משרות
+    שנוספו בבקשה הזו, כך שמשרה קיימת (כפולה) לא מקבלת הערה. מחזיר כמה שורות עודכנו.
+    """
+    if not job_ids:
+        return 0
+    pool = await get_pool()
+    result = await pool.execute(
+        "UPDATE jobs SET agent_note = $2, agent_updated_at = NOW() WHERE id = ANY($1::int[])",
+        list(job_ids),
+        note,
+    )
+    return _affected(result)
+
+
 async def update_manual_job(url: str, company: str, title: str, description: str) -> bool:
     """
     מאפשר למשתמש לערוך פרטי משרה ב-UI ולשלוח אותה לניתוח AI מחדש.

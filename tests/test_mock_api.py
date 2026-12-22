@@ -109,3 +109,24 @@ def test_agent_tokens_and_agent_note(client):
     jobs = client.get("/api/results").json()
     assert all("agent_note" in j and "agent_updated_at" in j for j in jobs)
     assert any(j["agent_note"] and j["agent_updated_at"] for j in jobs)
+
+
+def test_agent_submit_jobs(client):
+    """T43: POST /agent/v1/jobs במוק: source=agent, הערת סוכן רק על משרות שנוספו, 401 / 422 בלי להוסיף."""
+    headers = {"Authorization": "Bearer jmag_mock"}
+    text = "https://jobs.example-new.test/a https://example-jobs.test/jobs/1001 https://news.example/x"
+    assert client.post("/agent/v1/jobs", json={"text": text}).status_code == 401
+    r = client.post("/agent/v1/jobs", json={"text": text, "found_by": "agent", "note": "מתאים"}, headers=headers)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [j["url"] for j in body["added"]] == ["https://jobs.example-new.test/a"]
+    assert [j["url"] for j in body["existing"]] == ["https://example-jobs.test/jobs/1001"]
+    assert [i["url"] for i in body["ignored"]] == ["https://news.example/x"]
+    assert body["remaining_today"] == 48  # משרה אחת מהסוכן בנתוני הדוגמה + אחת עכשיו
+    added = mock_api.JOBS[body["added"][0]["id"]]
+    assert added["source"] == "agent" and added["agent_note"] == "נמצאה ע״י הסוכן: מתאים"
+    assert mock_api.JOBS[body["existing"][0]["id"]]["agent_note"] is None
+
+    many = " ".join(f"https://jobs.example-new.test/{i}" for i in range(21))
+    assert client.post("/agent/v1/jobs", json={"text": many}, headers=headers).status_code == 422
+    assert "/agent/v1/jobs" in client.get("/agent/v1/openapi.json").json()["paths"]
