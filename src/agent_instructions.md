@@ -66,7 +66,8 @@ curl -H "Authorization: Bearer $JOBMATCH_AGENT_TOKEN" "{{BASE_URL}}/agent/v1/app
     "applied_at": "2026-11-20T10:15:00+00:00",
     "application_status": "applied",
     "agent_note": null,
-    "agent_updated_at": null
+    "agent_updated_at": null,
+    "agent_reason": "נמצאה ע״י הסוכן: Python backend in Tel Aviv"
   }
 ]
 ```
@@ -96,7 +97,8 @@ Response 200: the updated application, for example:
   "applied_at": "2026-11-20T10:15:00+00:00",
   "application_status": "rejected",
   "agent_note": "2026-12-01: Rejection email from Acme HR",
-  "agent_updated_at": "2026-12-02T08:00:00+00:00"
+  "agent_updated_at": "2026-12-02T08:00:00+00:00",
+  "agent_reason": null
 }
 ```
 
@@ -117,8 +119,9 @@ curl -X POST -H "Authorization: Bearer $JOBMATCH_AGENT_TOKEN" -H "Content-Type: 
 - `text` (required): the link(s) or the message, up to 20,000 characters.
 - `found_by` (optional, default `user`): `user` when the user sent you the link, `agent` when you found it yourself.
 - `note` (optional): up to 500 characters, in Hebrew. For `found_by=agent`: why the job matches the criteria.
-  JobMatch shows it to the user as an agent note, starting with "נמצאה ע״י הסוכן" when `found_by=agent`.
-  It is saved only on jobs added by this request.
+  It is saved only on jobs added by this request, starting with "נמצאה ע״י הסוכן" when `found_by=agent`.
+  The note is kept permanently as the reason the user sees on the job ("why the agent sent this job"),
+  also after the user applies or dismisses it. It comes back as `agent_reason` in `applications`.
 
 Response 200:
 

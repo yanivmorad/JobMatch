@@ -143,6 +143,13 @@ class AgentApplication(BaseModel):
     application_status: str = Field(..., description="Current application status")
     agent_note: Optional[str] = Field(None, description="The note from the last agent update, if any")
     agent_updated_at: Optional[datetime] = Field(None, description="When an agent last updated the status")
+    agent_reason: Optional[str] = Field(
+        None,
+        description=(
+            "Why an agent sent this job (the 'note' given to POST /agent/v1/jobs, prefixed with "
+            "'נמצאה ע״י הסוכן' when found_by='agent'). Kept permanently, also after manual changes; null if none."
+        ),
+    )
 
 
 class AgentStatusOption(BaseModel):
@@ -180,7 +187,8 @@ class AgentJobsSubmit(BaseModel):
         max_length=AGENT_JOBS_NOTE_MAX,
         description=(
             "Optional short note in Hebrew (max 500 characters), e.g. why the job matches the user's criteria. "
-            "Saved only on jobs that were added by this request, not on jobs that already existed."
+            "Saved only on jobs that were added by this request, not on jobs that already existed. "
+            "Kept permanently as the reason the user sees next to the job (agent_reason), also after they act on it."
         ),
     )
 

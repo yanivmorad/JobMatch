@@ -55,7 +55,7 @@ def _applied_at_sql(status_param: str, stages_param: str = "$5") -> str:
 
 
 # שינוי סטטוס ידני מהדשבורד מאפס את ההערה של הסוכן החיצוני (T37): היא שייכת לסטטוס שהסוכן קבע,
-# ולא צריכה להופיע ליד סטטוס אחר שהמשתמש בחר.
+# ולא צריכה להופיע ליד סטטוס אחר שהמשתמש בחר. agent_reason (למה הסוכן שלח את המשרה, T44) לא מתאפס.
 _CLEAR_AGENT_NOTE_SQL = "agent_note = NULL, agent_updated_at = NULL"
 
 
@@ -365,7 +365,7 @@ async def manual_update_job_content(job_id: int, manual_description: str) -> boo
 _LIST_COLUMNS = (
     "id, url, source_url, status, company, job_title, source, user_action, application_status, "
     "applied_at, is_archived, error_log, retry_count, not_before, created_at, updated_at, "
-    "scraped_at, analyzed_at, agent_note, agent_updated_at"
+    "scraped_at, analyzed_at, agent_note, agent_updated_at, agent_reason"
 )
 # מפתחות ב-analysis_result שלא נשלחים ברשימה. נשארים: ציון, סיכוי, המלצה, חוסמים ופערים (שורת הרשימה והספירות)
 _LIST_OMITTED_ANALYSIS_KEYS = ["formatted_message", "job_summary_hebrew"]
@@ -532,9 +532,10 @@ async def update_application_status(
 
 # --- סוכן חיצוני (/agent/v1, T37): רק ההגשות, ורק השדות שהסוכן צריך ---
 
-# השדות שהסוכן רואה. בלי תיאור, ניתוח, קורות חיים או פרופיל.
+# השדות שהסוכן רואה. בלי תיאור, ניתוח, קורות חיים או פרופיל. agent_reason: למה הסוכן שלח את המשרה (T44).
 _AGENT_APPLICATION_COLUMNS = (
-    "id, job_title AS title, company, url, applied_at, application_status, agent_note, agent_updated_at"
+    "id, job_title AS title, company, url, applied_at, application_status, agent_note, agent_updated_at, "
+    "agent_reason"
 )
 
 
@@ -601,18 +602,19 @@ async def count_recent_jobs_by_source(source: str, hours: int = 24) -> int:
     )
 
 
-async def set_agent_note(job_ids: List[int], note: str) -> int:
+async def set_agent_reason(job_ids: List[int], reason: str) -> int:
     """
-    הערת סוכן על משרות שהסוכן שלח עכשיו (T43): agent_note + agent_updated_at. הקורא מעביר רק משרות
-    שנוספו בבקשה הזו, כך שמשרה קיימת (כפולה) לא מקבלת הערה. מחזיר כמה שורות עודכנו.
+    ההסבר של הסוכן למה שלח את המשרות (T43, T44): agent_reason. הקורא מעביר רק משרות שנוספו בבקשה
+    הזו, כך שמשרה קיימת (כפולה) לא מקבלת הסבר. בניגוד ל-agent_note, אף פעולה ידנית לא מאפסת אותו.
+    מחזיר כמה שורות עודכנו.
     """
     if not job_ids:
         return 0
     pool = await get_pool()
     result = await pool.execute(
-        "UPDATE jobs SET agent_note = $2, agent_updated_at = NOW() WHERE id = ANY($1::int[])",
+        "UPDATE jobs SET agent_reason = $2 WHERE id = ANY($1::int[])",
         list(job_ids),
-        note,
+        reason,
     )
     return _affected(result)
 

@@ -26,7 +26,7 @@ from db.jobs_repository import (
     count_recent_jobs_by_source,
     find_existing_job,
     list_agent_applications,
-    set_agent_note,
+    set_agent_reason,
 )
 from models.job_models import (
     AgentApplication,
@@ -56,7 +56,7 @@ AGENT_SOURCE = "agent"  # jobs.source של משרה שסוכן שלח
 MAX_JOB_LINKS_PER_REQUEST = 20
 MAX_AGENT_JOBS_PER_DAY = 50  # חלון מתגלגל של 24 שעות, לפי jobs.created_at
 DAILY_WINDOW_HOURS = 24
-# הסימון בתחילת agent_note כשהסוכן מצא את המשרה בעצמו (found_by=agent). אותו ניסוח בהוראות ל-Manus
+# הסימון בתחילת agent_reason כשהסוכן מצא את המשרה בעצמו (found_by=agent). אותו ניסוח בהוראות ל-Manus
 AGENT_FOUND_MARK = "נמצאה ע״י הסוכן"
 # בדיקת המכסה וההכנסה הן שני שלבים: הנעילה מונעת ששתי בקשות במקביל יעברו יחד את 50. השירות רץ בתהליך
 # אחד (uvicorn worker יחיד), ולכן נעילה בזיכרון מספיקה.
@@ -114,8 +114,8 @@ async def update_application_status(job_id: JobId, req: AgentStatusUpdate):
     return updated
 
 
-def _agent_note(found_by: str, note: Optional[str]) -> Optional[str]:
-    """ההערה שנשמרת על משרה שנוספה: note, ו-AGENT_FOUND_MARK לפניו כשהסוכן מצא את המשרה."""
+def _agent_reason(found_by: str, note: Optional[str]) -> Optional[str]:
+    """ההסבר שנשמר על משרה שנוספה (agent_reason): note, ו-AGENT_FOUND_MARK לפניו כשהסוכן מצא את המשרה."""
     note = (note or "").strip()
     if found_by == "agent":
         return f"{AGENT_FOUND_MARK}: {note}" if note else AGENT_FOUND_MARK
@@ -158,9 +158,9 @@ async def submit_jobs(req: AgentJobsSubmit):
         # אותו מסלול כמו ההדבקה בדשבורד: חילוץ, סינון, כפילויות ו-notify לצינור
         result = await ingest_text(req.text, source=AGENT_SOURCE)
         added = result["added_jobs"]
-        note = _agent_note(req.found_by, req.note)
-        if note and added:
-            await set_agent_note([j["id"] for j in added], note)
+        reason = _agent_reason(req.found_by, req.note)
+        if reason and added:
+            await set_agent_reason([j["id"] for j in added], reason)
 
     return {
         "added": added,
