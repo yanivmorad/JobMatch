@@ -26,7 +26,7 @@
 - **פרודקשן:** Render (Docker, Free, Frankfurt) + Neon. `main` = הגרסה החיה (`5a22a8b` ואילך). `/health` ok, 4 workers. CI ב-GitHub Actions.
 - **מה עובד:** הדבקת הודעות וואטסאפ → חילוץ קישורים → סריקה → ניתוח Gemini → ציון, המלצה וחוסמים. דשבורד PWA לטלפון:
   דף משרה אחד מכל מסך, back כמו באפליקציה, פיד בלי משרות שטופלו, משרה בלי סימון 7 ימים → ארכיון, ארכיון נמחק אחרי 90 יום,
-  ביטול אחרי "הגשתי"/"לא רלוונטי", "נסה שוב" ראשי למשרה שנכשלה (T33), סימון הגשה בלי עדכון 14+ יום (T34). לוגו תיק עם וי (T35), אנימציית יציאה ומשוב לחיצה (T36). חיבור Manus לעדכון סטטוס הגשות מהמייל (T37-T39, `docs/manus-setup.md`). פיתוח דשבורד בלי שרת: `mock-api` + `dashboard-mock` ב-launch.json (B5). בוטים (וואטסאפ, טלגרם) מוכנים וכבויים עד שהמשתמש מגדיר אותם.
+  ביטול אחרי "הגשתי"/"לא רלוונטי", "נסה שוב" ראשי למשרה שנכשלה (T33), סימון הגשה בלי עדכון 14+ יום (T34). לוגו תיק עם וי (T35), אנימציית יציאה ומשוב לחיצה (T36). חיבור Manus לעדכון סטטוס הגשות מהמייל (T37-T39, `docs/manus-setup.md`), ושליחת משרות מ-Manus: קישורים מהמשתמש או חיפוש יזום לפי קריטריונים (T43, `POST /agent/v1/jobs`, scope `jobs:write`, 20 לבקשה / 50 ליממה). פיתוח דשבורד בלי שרת: `mock-api` + `dashboard-mock` ב-launch.json (B5). בוטים (וואטסאפ, טלגרם) מוכנים וכבויים עד שהמשתמש מגדיר אותם.
 - **בדיקות:** ~695 pytest (הרמטיות: בלי מפתחות, DB אמיתי ורשת), Node ל-`tests/js`, lint, build, docker build.
 - **היסטוריה:** משימות T0–T31 וממצאים F1–F26 שנסגרו: `docs/BOARD-archive.md`.
 
@@ -49,6 +49,8 @@
 | # | ממצא | איפה | משימה |
 |---|---|---|---|
 | F23 | ב-resolver של HireMeTech (Playwright) ה-timeouts הפנימיים (~108 שנ') ארוכים מ-`RESOLVE_TIMEOUT_SECONDS` (60): Chromium יתום רץ במקביל למשרה הבאה, ו-`requests.Session` משותף. רלוונטי רק כש-Playwright פעיל. שינוי התנהגות: ממתין להחלטה | `src/scraper_service/resolvers.py` | — |
+| F24 | מכסת 50/יממה של `POST /agent/v1/jobs` מוגנת ב-`asyncio.Lock` בזיכרון: תקין בתהליך uvicorn אחד, נפרץ אם יהיו כמה workers/מופעים. אין בדיקה לבקשות מקבילות | `src/routes/agent_routes.py` | — |
+| F25 | ב-`POST /agent/v1/jobs` ההכנסה וכתיבת `agent_note` הן שני שלבים: שגיאת DB באמצע משאירה משרות בלי הערה. וגם: "הגשתי"/"לא רלוונטי" מוחקים את `agent_note` (`_CLEAR_AGENT_NOTE_SQL`), כולל ההסבר של הסוכן למה המשרה רלוונטית. ממתין להחלטת המשתמש | `src/routes/agent_routes.py`, `src/db/jobs_repository.py` | — |
 
 ## החלטות
 - 2026-12-08 משרה בפיד שלא סומנה 7 ימים עוברת לארכיון אוטומטית (`stale`). פתיחה בלבד לא נחשבת "נגיעה". "לא רלוונטי"/"הגשתי" לא מופיעות ברשימות של משרות חדשות.
@@ -74,7 +76,7 @@
 - **טוקן HireMeTech** ב-Render פג ב-2026-12-02: קישורי HireMeTech לא נפתרים עד שמחליפים (`HIRE_ME_TECH_TOKEN`, JWT ל-7 ימים). בהמתנה לבקשת המשתמש.
 - **Python 3.12 מקומי (T15):** `winget install -e --id Python.Python.3.12` + אישור UAC, ואז החלפת ה-venv (README, "Without Docker").
 - **בוטים:** וואטסאפ כבוי עד 5 משתני `WHATSAPP_*` (`docs/whatsapp-setup.md`), טלגרם עד `TELEGRAM_BOT_TOKEN` (`docs/telegram-setup.md`).
-- **Manus:** ליצור טוקן בדשבורד (פרופיל ← חיבור סוכן), להעתיק את השדות המוכנים ל-Custom API ב-Manus. ההוראות ל-Manus: `/agent/v1/instructions`. חיבור אמיתי לא נבדק. רעיון שנדחה כרגע: `POST /agent/v1/jobs` (Manus שולח משרות מהתראות במייל; צורך Gemini).
+- **Manus:** ליצור טוקן בדשבורד (פרופיל ← חיבור סוכן), להעתיק את השדות המוכנים ל-Custom API ב-Manus. ההוראות ל-Manus: `/agent/v1/instructions`. חיבור אמיתי לא נבדק. מאז T43 צריך טוקן חדש (טוקן מלפני כן בלי `jobs:write` מסומן "טוקן ישן").
 - **מגבלות Gemini** המדויקות רק ב-AI Studio אחרי התחברות.
 
 ## תשתית (עובדות קבועות)
@@ -88,6 +90,7 @@
 בארכיון: `docs/BOARD-archive.md`. רשומות חדשות מכאן:
 | תאריך | ענף | PR | הערות |
 |---|---|---|---|
+| 2026-12-22 | `api/T43-agent-jobs` | — | `POST /agent/v1/jobs`: Manus שולח קישורים/הודעות (found_by user/agent, note), דרך `ingest_text(source="agent")`, scope חדש `jobs:write` (SET DEFAULT בלבד, טוקנים קיימים לא שונו), 422 מעל 20 קישורים, 429 מעל 50 ליממה. תג "הערת סוכן", משימת חיפוש יזום במסך החיבור. ביקורת: אין חוסמים, 2 חשובות → F24/F25. verifier 756/0/0. מיזוג `116c7e5` |
 | 2026-12-21 | `api/T40-agent-instructions`, `dashboard/T41-manus-message` | — | T40: `GET /agent/v1/instructions` (markdown פתוח מ-`src/agent_instructions.md`, כתובת לפי Host) ו-`/agent/v1/openapi.json` (רק נתיבי הסוכן), `no-store` + `Vary` (ביקורת: cache poisoning). T41: שדות מוכנים להעתקה ל-Manus במסך חיבור סוכן. T42: `docs/manus-setup.md` מקוצר. מיזוגים `443ad61`, `2f2df97` |
 | 2026-12-21 | `api/T37-agent-tokens`, `dashboard/T38-agent-connect`, `infra/T39-manus-guide` | — | חיבור Manus: טוקני סוכן מוגבלים (`agent_tokens`, hash בלבד, ביטול), `/agent/v1` (קריאת הגשות ועדכון סטטוס עם הערה), מסך "חיבור סוכן" בפרופיל, `docs/manus-setup.md`. ביקורת: אין חוסמים, סבב אחד על 2 הערות (שמירת הערה, איפוס בעדכון ידני). מיזוגים `b0d3266`, `cc433a6`, `1659fd7` |
 | 2026-12-14 | `dashboard/T35-logo-smooth` | — | T35: לוגו "תיק עם וי" (`public/logo.svg` כמקור, maskable נפרד, apple-touch מלא). T36: החלטה בלי לחכות לרענון (`localEdits` מונע דריסה של אופטימי), B3 אנימציית יציאה, משוב לחיצה. מיזוג `a31859b`. נבדק בדפדפן מול המוק |
