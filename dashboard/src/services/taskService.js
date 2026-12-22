@@ -183,7 +183,7 @@ export const taskService = {
 
 
   // --- Agent Tokens (סוכן חיצוני, למשל Manus, שמעדכן סטטוס הגשה דרך /agent/v1) ---
-  // משרה שסוכן עדכן מגיעה מ-getJobs עם agent_note (ההערה שלו) ו-agent_updated_at.
+  // משרה שסוכן עדכן מגיעה מ-getJobs עם agent_note (ההערה שלו) ו-agent_updated_at, ומשרה שסוכן שלח עם agent_reason (למה שלח, לא מתאפס).
 
   // [{ id, name, token_prefix, scopes, created_at, last_used_at, revoked_at }], בלי הטוקן עצמו
   listAgentTokens: async () => {
