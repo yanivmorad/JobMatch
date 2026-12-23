@@ -137,3 +137,32 @@ def test_agent_submit_jobs(client):
     many = " ".join(f"https://jobs.example-new.test/{i}" for i in range(21))
     assert client.post("/agent/v1/jobs", json={"text": many}, headers=headers).status_code == 422
     assert "/agent/v1/jobs" in client.get("/agent/v1/openapi.json").json()["paths"]
+
+
+def test_agent_list_jobs(client):
+    """T45: GET /agent/v1/jobs במוק: אותם שדות כמו בשרת, בלי תיאור וניתוח מלא, עם הסינונים."""
+    headers = {"Authorization": "Bearer jmag_mock"}
+    assert client.get("/agent/v1/jobs").status_code == 401
+    r = client.get("/agent/v1/jobs", headers=headers)
+    assert r.status_code == 200, r.text
+    jobs = r.json()
+    assert len(jobs) == len(mock_api.JOBS)
+    assert set(jobs[0]) == {
+        "id", "title", "company", "url", "status", "score", "recommendation", "summary", "applied",
+        "application_status", "user_action", "sent_by_agent", "agent_reason", "created_at", "analyzed_at",
+    }
+    assert "full_description" not in r.text and "gap_analysis" not in r.text and "error_log" not in r.text
+    assert [j["created_at"] for j in jobs] == sorted((j["created_at"] for j in jobs), reverse=True)
+
+    worth = client.get(
+        "/agent/v1/jobs", params={"sent_by_agent": "true", "min_score": 80, "not_applied": "true"}, headers=headers
+    ).json()
+    assert [j["url"] for j in worth] == ["https://example-jobs.test/jobs/1009"]
+    assert worth[0]["score"] == 88 and worth[0]["recommendation"] == "להגיש" and worth[0]["agent_reason"]
+
+    one = client.get("/agent/v1/jobs", params={"ids": f"{worth[0]['id']}"}, headers=headers).json()
+    assert [j["id"] for j in one] == [worth[0]["id"]]
+    assert client.get("/agent/v1/jobs", params={"ids": "1,x"}, headers=headers).status_code == 422
+    assert client.get("/agent/v1/jobs", params={"limit": 201}, headers=headers).status_code == 422
+    assert len(client.get("/agent/v1/jobs", params={"limit": 2}, headers=headers).json()) == 2
+    assert "get" in client.get("/agent/v1/openapi.json").json()["paths"]["/agent/v1/jobs"]

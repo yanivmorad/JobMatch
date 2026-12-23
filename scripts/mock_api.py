@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlsplit
 
-from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -47,7 +47,7 @@ app.add_middleware(
 _STARTED = time.time()
 JOBS: Dict[int, Dict[str, Any]] = {}
 PROFILE: Dict[str, Dict[str, Any]] = {}
-AGENT_TOKENS: Dict[int, Dict[str, Any]] = {}  # טוקני סוכן (T37). מנתיבי /agent/v1 המוק מממש את ההוראות, הסכמה ו-POST /jobs (T43)
+AGENT_TOKENS: Dict[int, Dict[str, Any]] = {}  # טוקני סוכן (T37). מנתיבי /agent/v1 המוק מממש את ההוראות, הסכמה ו-/jobs (T43, T45)
 _next_id = 1
 
 
@@ -546,7 +546,10 @@ def agent_openapi(request: Request):
             "/agent/v1/application-statuses": {"get": {"summary": "Allowed status values"}},
             "/agent/v1/applications": {"get": {"summary": "Submitted applications, newest first"}},
             "/agent/v1/applications/{job_id}/status": {"post": {"summary": "Update one application"}},
-            "/agent/v1/jobs": {"post": {"summary": "Send job links (max 20 per request, 50 per 24 hours)"}},
+            "/agent/v1/jobs": {
+                "post": {"summary": "Send job links (max 20 per request, 50 per 24 hours)"},
+                "get": {"summary": "Status, score and short recommendation of jobs, newest first"},
+            },
         },
     }
 
@@ -562,12 +565,16 @@ class AgentJobsBody(BaseModel):
     note: Optional[str] = Field(None, max_length=500)
 
 
-@app.post("/agent/v1/jobs")
-def agent_submit_jobs(body: AgentJobsBody, request: Request):
+def _require_mock_agent_token(request: Request) -> None:
     auth = request.headers.get("authorization", "")
     token = auth[7:].strip() if auth.lower().startswith("bearer ") else request.headers.get("x-api-key", "")
     if not token:
         raise HTTPException(401, detail="Missing agent token")
+
+
+@app.post("/agent/v1/jobs")
+def agent_submit_jobs(body: AgentJobsBody, request: Request):
+    _require_mock_agent_token(request)
     links = _extract(body.text)
     if len(links["jobs"]) > _MOCK_AGENT_MAX_LINKS:
         raise HTTPException(422, detail=f"Too many job links: {len(links['jobs'])} (max {_MOCK_AGENT_MAX_LINKS} per request)")
@@ -589,6 +596,70 @@ def agent_submit_jobs(body: AgentJobsBody, request: Request):
         "ignored": links["ignored"],
         "remaining_today": max(_MOCK_AGENT_MAX_PER_DAY - used - len(result["added_jobs"]), 0),
     }
+
+
+# GET /agent/v1/jobs (T45): אותם שדות וסינונים כמו בשרת (list_agent_jobs), בגרסה פשוטה
+_MOCK_APPLIED = ("applied", "phone_screen", "interview", "rejected", "ghosted")
+_MOCK_AGENT_TEXT_MAX = 300
+
+
+def _short(text: Optional[str]) -> Optional[str]:
+    if text is None or len(text) <= _MOCK_AGENT_TEXT_MAX:
+        return text
+    return text[: _MOCK_AGENT_TEXT_MAX - 1] + "…"
+
+
+def _agent_job(job: dict) -> dict:
+    analysis = job.get("_analysis") or {}
+    return {
+        "id": job["id"],
+        "title": job["job_title"],
+        "company": job["company"],
+        "url": job["url"],
+        "status": job["status"],
+        "score": analysis.get("suitability_score") if job["status"] == "COMPLETED" else None,
+        "recommendation": _short(analysis.get("recommendation")) if job["status"] == "COMPLETED" else None,
+        "summary": _short(analysis.get("job_summary_hebrew")) if job["status"] == "COMPLETED" else None,
+        "applied": job["application_status"] in _MOCK_APPLIED,
+        "application_status": job["application_status"],
+        "user_action": job["user_action"],
+        "sent_by_agent": job["source"] == "agent",
+        "agent_reason": job["agent_reason"],
+        "created_at": job["created_at"],
+        "analyzed_at": job["analyzed_at"],
+    }
+
+
+@app.get("/agent/v1/jobs")
+def agent_list_jobs(request: Request, ids: Optional[str] = None, sent_by_agent: Optional[bool] = None,
+                    since: Optional[datetime] = None, min_score: Optional[int] = Query(None, ge=0, le=100),
+                    not_applied: bool = False, limit: int = Query(50, ge=1, le=200)):
+    _require_mock_agent_token(request)
+    wanted = None
+    if ids is not None:
+        parts = [p.strip() for p in ids.split(",")]
+        if not all(p.isascii() and p.isdigit() for p in parts) or len(parts) > 50:
+            raise HTTPException(422, detail="ids must be a comma-separated list of up to 50 job ids")
+        wanted = {int(p) for p in parts}
+    if since is not None and since.tzinfo is None:
+        since = since.replace(tzinfo=timezone.utc)
+    _tick_all()
+    out = []
+    for job in sorted(JOBS.values(), key=lambda j: (j["created_at"], j["id"]), reverse=True):
+        item = _agent_job(job)
+        if wanted is not None and item["id"] not in wanted:
+            continue
+        if sent_by_agent is not None and item["sent_by_agent"] != sent_by_agent:
+            continue
+        if since is not None and datetime.fromisoformat(item["created_at"]) < since:
+            continue
+        if min_score is not None and (item["score"] is None or item["score"] < min_score):
+            continue
+        if not_applied and (item["applied"] or item["application_status"] == "not_relevant"
+                            or item["user_action"] == "ignored"):
+            continue
+        out.append(item)
+    return out[:limit]
 
 
 # --- פרופיל ---
