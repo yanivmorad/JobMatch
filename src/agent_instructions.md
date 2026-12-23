@@ -6,7 +6,8 @@ JobMatch tracks the user's job applications. With this API you:
   from the company (endpoints 1-3), and
 - send job links to JobMatch: links the user sends you, and jobs you find yourself by the user's criteria
   (endpoint 4). JobMatch scans each new job and scores it against the user's resume on its own, and
-- check what happened with jobs: processing status, match score and a short recommendation (endpoint 5).
+- check what happened with jobs: processing status, match score and a short recommendation (endpoint 5), and
+- mark a job as applied, only after the user told you that they submitted the application (endpoint 6).
 
 - Base URL: `{{BASE_URL}}/agent/v1`
 - OpenAPI schema (machine-readable, same endpoints): `{{BASE_URL}}/agent/v1/openapi.json`
@@ -195,6 +196,43 @@ Response 200:
   `application_status: "not_relevant"` or `user_action: "ignored"` means the user decided not to apply.
 - The job description and the full analysis are not available through this API.
 
+### 6. POST `{{BASE_URL}}/agent/v1/jobs/{id}/applied`
+
+Mark a job as applied. `{id}` is the job `id` from endpoint 4 or 5. Uses the same token permission as endpoint 3.
+
+**Call it only after the user explicitly said that they submitted the application for this specific job.**
+See "Marking a job as applied" below.
+
+```
+curl -X POST -H "Authorization: Bearer $JOBMATCH_AGENT_TOKEN" -H "Content-Type: application/json" \
+  -d '{"note": "Sent by email to jobs@acme.example"}' \
+  {{BASE_URL}}/agent/v1/jobs/57/applied
+```
+
+- The body is optional: a request without a body is valid.
+- `note` (optional): up to 500 characters, one short line that the user sees on the application.
+
+Response 200: the application, in the same format as endpoint 3:
+
+```json
+{
+  "id": 57,
+  "title": "Backend Developer",
+  "company": "Acme",
+  "url": "https://acme.example/careers/jobs/123",
+  "applied_at": "2026-12-23T08:00:00+00:00",
+  "application_status": "applied",
+  "agent_note": "Sent by email to jobs@acme.example",
+  "agent_updated_at": "2026-12-23T08:00:00+00:00",
+  "agent_reason": "נמצאה ע״י הסוכן: Python ו-AWS, תל אביב"
+}
+```
+
+- From now on the job appears in `applications`, and its status is updated with endpoint 3.
+- If the job is already an application (any status, for example `interview` or `rejected`), the response is 200 with
+  its current state and **nothing changes**, including the note. Check `application_status` in the response.
+- 409: the user marked this job as not relevant. Nothing changed.
+
 ## Workflow A: the user sends you a link or a job message
 
 1. POST the link or the whole message to `jobs` with `found_by: "user"`. Do not edit or shorten the message:
@@ -229,7 +267,8 @@ The user may ask you "what happened with the jobs I sent?" or "what score did th
 4. Report in Hebrew, one line per job: title, company, score, recommendation, and one short line why
    (from `summary`). A job with a high score (75 or more) that the user did not apply to (`applied: false` and not
    `not_relevant`): mark it "שווה להגיש".
-5. Applying is done outside JobMatch. Do not apply on the user's behalf unless the user explicitly asks you to.
+5. Applying is done outside JobMatch, by the user. Do not submit an application on the user's behalf (see Boundaries).
+   After the user tells you that they applied, use "Marking a job as applied" below.
 
 Example:
 
@@ -239,6 +278,17 @@ JobMatch - 3 jobs you sent:
 - Initech - Platform Engineer: 54, לא להגיש. דורש 6 שנות Kubernetes
 - Globex - Data Engineer: still in progress (sent 2 minutes ago)
 ```
+
+## Marking a job as applied
+
+1. Call endpoint 6 only after the user explicitly said that they submitted the application for this specific job
+   (for example "I sent the application to Acme").
+2. Do **not** call it after you prepared a draft or filled in a form, because of an email you found, or because you
+   assume that the user applied. A draft or a filled form is not a submitted application.
+3. If you are not sure that the application was sent, or which job the user means, ask the user first.
+4. On 409, do not retry and do not look for another way: tell the user that the job is marked as not relevant in
+   JobMatch, and that they can change it in the dashboard.
+5. This API cannot undo the mark. If it was a mistake, tell the user to correct it in the JobMatch dashboard.
 
 ## Workflow C: application status updates (do it in this order)
 
@@ -275,7 +325,9 @@ JobMatch - 3 jobs you sent:
 |---|---|---|
 | 401 | Missing, wrong or revoked token, or the user gave the dashboard's main token | Stop. Ask the user to create a new agent token in JobMatch (Profile -> Agent connection) and update the secret |
 | 403 | The token lacks the permission (read, write, or `jobs:write` for sending jobs and for reading `jobs`) | Stop. A token created before sending jobs was added cannot send or read jobs: ask the user to create a new agent token and update the secret |
-| 404 | The application does not exist or the user did not apply to it | Re-read `applications` and use an `id` from there |
+| 404 on POST `applications/{id}/status` | The application does not exist or the user did not apply to it | Re-read `applications` and use an `id` from there. Do not mark the job as applied to get around this |
+| 404 on POST `jobs/{id}/applied` | The job does not exist | Re-read `jobs` and use an `id` from there |
+| 409 on POST `jobs/{id}/applied` | The user marked this job as not relevant. Nothing changed | Do not retry. Tell the user: only they can change it, in the JobMatch dashboard |
 | 422 on GET `jobs` | Invalid filter: `ids` not a comma-separated list of numbers or more than 50 ids, `since` not a date, `min_score` outside 0-100, or `limit` outside 1-200 | Fix the query. An id that does not exist is not an error: it is just missing from the response |
 | 422 | Invalid body: a status not in the list, a note over 500 characters, a date not in `YYYY-MM-DD`, `text` over 20,000 characters, or more than 20 job links in one request | Fix the request (split the links into smaller requests). Do not retry the same body |
 | 429 | The daily limit of 50 new jobs from agents (rolling 24 hours) was reached. Nothing from this request was added | Stop sending jobs. Try again in the next run |
@@ -283,10 +335,14 @@ JobMatch - 3 jobs you sent:
 ## Boundaries
 
 - Do not send emails and do not reply to companies.
+- Do not submit applications on the user's behalf. Only when the user explicitly asks for it, you may prepare an email
+  draft or fill in an application form, **without sending or submitting it**: stop before the last step, and the user
+  reviews and sends it. Preparing it does not mean that the user applied: do not mark the job as applied.
 - Do not delete anything: not emails, and not data in JobMatch.
 - Do not act outside this API (no other JobMatch pages) without asking the user first. Browsing job sites is allowed
-  only to find jobs for Workflow B. Do not apply to jobs and do not sign up to sites on the user's behalf.
-- This API has no other endpoints. Do not guess other URLs.
+  only to find jobs for Workflow B, or to prepare an application the user asked for (see above). Do not sign up to
+  sites on the user's behalf.
+- This API has no endpoints other than the ones on this page. Do not guess other URLs.
 
 ## Summary report to the user
 

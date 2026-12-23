@@ -3,7 +3,9 @@
 נתיבים לסוכן חיצוני (T37), למשל Manus שמחובר לג'ימייל של המשתמש: קורא את ההגשות, מוצא במייל
 תשובות של חברות ומעדכן את סטטוס ההגשה. נרשם ב-server.py תחת /agent/v1.
 אין כאן מחיקה, פרופיל או תיאור משרה. intake יש רק דרך POST /jobs (T43), עם scope נפרד ומכסה.
-GET /jobs (T45): מה קרה עם המשרות (שלב, ציון, המלצה קצרה), באותו scope, בשדות קבועים מ-list_agent_jobs. הדוקסטרינגים באנגלית: הם התיאור ש-Manus מקבל ב-OpenAPI.
+GET /jobs (T45): מה קרה עם המשרות (שלב, ציון, המלצה קצרה), באותו scope, בשדות קבועים מ-list_agent_jobs.
+POST /jobs/{id}/applied (T46): סימון "הוגש" אחרי שהמשתמש אמר ששלח, ב-scope applications:write. לא דורס
+החלטה של המשתמש (409). הדוקסטרינגים באנגלית: הם התיאור ש-Manus מקבל ב-OpenAPI.
 
 שני routers (T40):
 - `router`: הנתיבים עצמם. require_agent_token ברמת ה-router, כאן ולא ב-server.py, כך שכל נתיב שיתווסף
@@ -25,6 +27,7 @@ from fastapi.responses import JSONResponse, Response
 from db.jobs_repository import (
     AGENT_SOURCE,
     ApplicationStatus,
+    agent_mark_applied,
     agent_update_application_status,
     count_recent_jobs_by_source,
     find_existing_job,
@@ -32,6 +35,7 @@ from db.jobs_repository import (
     list_agent_jobs,
     set_agent_reason,
 )
+from db.postgres import APPLIED_STATUSES
 from models.job_models import (
     AGENT_JOBS_DEFAULT_LIMIT,
     AGENT_JOBS_MAX_IDS,
@@ -42,6 +46,7 @@ from models.job_models import (
     AgentJob,
     AgentJobsResult,
     AgentJobsSubmit,
+    AgentMarkApplied,
     AgentStatusOption,
     AgentStatusUpdate,
     JobId,
@@ -121,6 +126,39 @@ async def update_application_status(job_id: JobId, req: AgentStatusUpdate):
     if updated is None:
         raise HTTPException(status_code=404, detail="Application not found")
     return updated
+
+
+@router.post(
+    "/jobs/{job_id}/applied",
+    response_model=AgentApplication,
+    dependencies=_write,
+    responses={
+        404: {"description": "Job not found"},
+        409: {"description": "The user marked this job as not relevant. Nothing changed; do not retry."},
+    },
+)
+async def mark_job_applied(job_id: JobId, req: Optional[AgentMarkApplied] = None):
+    """
+    Mark a job as applied, only after the user explicitly said that they submitted the application for this job.
+    Never call it after preparing a draft or filling in a form, based on an email, or based on a guess.
+    The body is optional. Returns the application, which then appears in GET /agent/v1/applications.
+    A job that is already an application (any status) returns 200 and nothing changes.
+    409 if the user marked the job as not relevant: do not retry, tell the user. 404 if the id does not exist.
+    Requires the applications:write scope.
+    """
+    note = req.note.strip() if req and req.note else None
+    job = await agent_mark_applied(job_id, note or None)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job["application_status"] not in APPLIED_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "The user marked this job as not relevant, so it was not marked as applied. Nothing changed. "
+                "Do not retry: tell the user, who can change it in the JobMatch dashboard."
+            ),
+        )
+    return job
 
 
 def _agent_reason(found_by: str, note: Optional[str]) -> Optional[str]:

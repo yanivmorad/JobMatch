@@ -134,6 +134,18 @@ class AgentStatusUpdate(BaseModel):
     )
 
 
+# POST /agent/v1/jobs/{id}/applied (T46). כל הגוף אופציונלי, גם בקשה בלי גוף תקינה
+class AgentMarkApplied(BaseModel):
+    note: Optional[str] = Field(
+        None,
+        max_length=500,
+        description=(
+            "Optional short note the user sees on the application, e.g. 'Sent by email to jobs@acme.example'. "
+            "Max 500 characters. Ignored when the job is already marked as applied."
+        ),
+    )
+
+
 class AgentApplication(BaseModel):
     id: int = Field(..., description="Application id, used in POST /agent/v1/applications/{id}/status")
     title: Optional[str] = Field(None, description="Job title")
