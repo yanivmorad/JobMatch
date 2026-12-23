@@ -638,7 +638,7 @@ def agent_list_jobs(request: Request, ids: Optional[str] = None, sent_by_agent: 
     wanted = None
     if ids is not None:
         parts = [p.strip() for p in ids.split(",")]
-        if not all(p.isascii() and p.isdigit() for p in parts) or len(parts) > 50:
+        if not all(p.isascii() and p.isdigit() and len(p) <= 10 for p in parts) or len(parts) > 50:
             raise HTTPException(422, detail="ids must be a comma-separated list of up to 50 job ids")
         wanted = {int(p) for p in parts}
     if since is not None and since.tzinfo is None:

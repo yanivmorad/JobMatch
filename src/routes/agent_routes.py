@@ -184,7 +184,8 @@ def _parse_ids(raw: Optional[str]) -> Optional[List[int]]:
     if raw is None:
         return None
     parts = [p.strip() for p in raw.split(",")]
-    if not all(p.isascii() and p.isdigit() for p in parts):
+    # אורך לפני int(): מספר עם אלפי ספרות זורק ValueError (מגבלת ההמרה של Python) ומחזיר 500
+    if not all(p.isascii() and p.isdigit() and len(p) <= len(str(INT32_MAX)) for p in parts):
         raise HTTPException(status_code=422, detail="ids must be a comma-separated list of job ids, e.g. ids=12,15")
     ids = [int(p) for p in parts]
     if not all(1 <= i <= INT32_MAX for i in ids):
