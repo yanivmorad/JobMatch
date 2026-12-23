@@ -3,6 +3,7 @@ T37: טוקנים מוגבלים לסוכן חיצוני (Manus) ונתיבי /a
 הסוכן רואה רק את ההגשות (בלי תיאור, ניתוח, קורות חיים או פרופיל) ומעדכן רק את סטטוס ההגשה.
 הטוקן הראשי (API_TOKEN) לא מתקבל ב-/agent/v1, וטוקן סוכן לא מתקבל ב-/api.
 """
+import asyncio
 import hashlib
 from typing import get_args
 
@@ -19,7 +20,9 @@ from db.jobs_repository import (
     get_job_by_url,
     mark_failed,
     update_application_status,
+    update_user_action,
 )
+from db.postgres import APPLIED_STATUSES
 from models.job_models import AgentApplicationStatusValue
 
 pytestmark = pytest.mark.db
@@ -280,7 +283,8 @@ async def test_update_status_validation(db):
 
 
 async def test_agent_has_no_other_routes(db):
-    """אין delete ואין גישה לפרופיל דרך /agent/v1. instructions ו-openapi.json פתוחים (T40). intake: רק POST /jobs (T43)."""
+    """אין delete ואין גישה לפרופיל דרך /agent/v1. instructions ו-openapi.json פתוחים (T40). intake: רק POST /jobs (T43).
+    סימון "הוגש": רק POST /jobs/{id}/applied (T46)."""
     agent_paths = {
         (m, r.path) for r in server.app.routes if getattr(r, "path", "").startswith("/agent/")
         for m in getattr(r, "methods", ())
@@ -291,6 +295,7 @@ async def test_agent_has_no_other_routes(db):
         ("POST", "/agent/v1/applications/{job_id}/status"),
         ("POST", "/agent/v1/jobs"),
         ("GET", "/agent/v1/jobs"),
+        ("POST", "/agent/v1/jobs/{job_id}/applied"),
         ("GET", "/agent/v1/instructions"),
         ("GET", "/agent/v1/openapi.json"),
     }
@@ -303,7 +308,7 @@ def test_agent_routes_are_documented():
         if path.startswith("/agent/v1"):
             for op in ops.values():
                 assert op.get("description") or op.get("summary"), path
-    for model in ("AgentStatusUpdate", "AgentJobsSubmit", "AgentJob"):
+    for model in ("AgentStatusUpdate", "AgentMarkApplied", "AgentJobsSubmit", "AgentJob"):
         body = schema["components"]["schemas"][model]["properties"]
         assert all(field.get("description") for field in body.values()), model
 
@@ -397,11 +402,13 @@ async def test_instructions_are_public_markdown():
         "http://test/agent/v1/applications/{id}/status",
         "http://test/agent/v1/openapi.json",
         "http://test/agent/v1/jobs",
+        "http://test/agent/v1/jobs/{id}/applied",
         "found_by",
         "applied_at",
         "401",
         "403",
         "404",
+        "409",
         "422",
         "429",
     ):
@@ -445,6 +452,7 @@ async def test_agent_openapi_is_public_and_only_agent_routes():
         "/agent/v1/application-statuses",
         "/agent/v1/applications/{job_id}/status",
         "/agent/v1/jobs",
+        "/agent/v1/jobs/{job_id}/applied",
     }
     assert "/api/" not in r.text and "/webhooks" not in r.text
     # האימות מתואר כ-security scheme, לא כפרמטרים של header בכל נתיב
@@ -464,7 +472,7 @@ async def test_protected_agent_routes_still_need_token():
             if getattr(r, "path", "").startswith("/agent/v1") and r.path not in PUBLIC_AGENT_PATHS
             for m in getattr(r, "methods", ())
         ]
-        assert len(protected) == 5
+        assert len(protected) == 6
         for method, path in protected:
             url = path.replace("{job_id}", "1")
             body = {"status": "rejected", "text": "https://jobs.example.com/x"} if method == "POST" else None
@@ -971,3 +979,176 @@ async def test_get_jobs_after_submit_shows_pending_status(db):
     assert len(jobs) == 1
     assert jobs[0]["status"] != "COMPLETED" and jobs[0]["score"] is None
     assert jobs[0]["sent_by_agent"] is True and jobs[0]["agent_reason"] == "נמצאה ע״י הסוכן"
+
+
+# --- T46: POST /agent/v1/jobs/{id}/applied (הסוכן מסמן "הוגש" אחרי שהמשתמש אמר ששלח) ---
+
+
+async def _new_job(url):
+    await add_new_job(url, source="test")
+    return (await get_job_by_url(url))["id"]
+
+
+async def _mark_applied(client, token, job_id, **kwargs):
+    return await client.post(f"/agent/v1/jobs/{job_id}/applied", headers=_bearer(token), **kwargs)
+
+
+async def test_mark_applied_moves_pending_job_to_applications(db):
+    url = "https://jobs.example.com/mark/1"
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        job_id = await _agent_submitted_job(client, token, url)
+        before = await get_job_by_url(url)
+        r = await _mark_applied(client, token, job_id, json={"note": "  המשתמש שלח במייל  "})
+        listed = (await client.get("/agent/v1/applications", headers=_bearer(token))).json()
+
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["id"] == job_id and body["application_status"] == "applied"
+    assert body["applied_at"] and body["agent_updated_at"]
+    assert body["agent_note"] == "המשתמש שלח במייל"
+    assert body in listed
+
+    job = await get_job_by_url(url)
+    assert job["user_action"] == "applied" and job["is_archived"] is False
+    assert job["agent_reason"] == before["agent_reason"] and job["agent_reason"]
+    assert job["status"] == before["status"]  # הצינור לא מושפע
+
+
+async def test_mark_applied_has_same_effects_as_dashboard_status(db):
+    """אותן השלכות כמו עדכון ל-applied מהדשבורד, גם למשרה שירדה מהפיד לארכיון בלי החלטה."""
+    agent_url, user_url = "https://jobs.example/mark/agent", "https://jobs.example/mark/user"
+    job_id = await _new_job(agent_url)
+    await _new_job(user_url)
+    pool = await postgres.get_pool()
+    await pool.execute("UPDATE jobs SET is_archived = TRUE, user_action = 'stale'")
+    await update_application_status(user_url, ApplicationStatus.APPLIED)
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        assert (await _mark_applied(client, token, job_id)).status_code == 200
+    by_agent, by_user = await get_job_by_url(agent_url), await get_job_by_url(user_url)
+    for column in ("application_status", "user_action", "is_archived"):
+        assert by_agent[column] == by_user[column], column
+    assert by_agent["applied_at"] and by_user["applied_at"]
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{}, {"json": {}}, {"json": {"note": None}}, {"json": {"note": "   "}}, {"content": b"null"}]
+)
+async def test_mark_applied_body_and_note_are_optional(db, kwargs):
+    url = "https://jobs.example/mark/nobody"
+    job_id = await _new_job(url)
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        r = await _mark_applied(client, token, job_id, **kwargs)
+    assert r.status_code == 200, r.text
+    assert r.json()["application_status"] == "applied"
+    assert r.json()["agent_note"] is None and r.json()["agent_updated_at"]
+
+
+@pytest.mark.parametrize("status", list(APPLIED_STATUSES))
+@pytest.mark.parametrize("archived", [True, False])
+async def test_mark_applied_is_idempotent_and_changes_nothing(db, status, archived):
+    """כבר הוגשה (כולל ראיון / דחייה): 200, ושום עמודה לא משתנה, גם לא updated_at."""
+    url = "https://jobs.example/mark/done"
+    job_id = await _new_job(url)
+    await update_application_status(url, ApplicationStatus(status), archived)
+    pool = await postgres.get_pool()
+    await pool.execute("UPDATE jobs SET agent_note = 'הערה קודמת', agent_updated_at = NOW() WHERE id = $1", job_id)
+    before = await get_job_by_url(url)
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        r = await _mark_applied(client, token, job_id, json={"note": "הערה חדשה"})
+    assert r.status_code == 200, r.text
+    assert r.json()["application_status"] == status and r.json()["agent_note"] == "הערה קודמת"
+    assert await get_job_by_url(url) == before
+
+
+async def test_mark_applied_twice_keeps_first_result(db):
+    url = "https://jobs.example/mark/twice"
+    job_id = await _new_job(url)
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        first = await _mark_applied(client, token, job_id, json={"note": "ראשונה"})
+        before = await get_job_by_url(url)
+        second = await _mark_applied(client, token, job_id, json={"note": "שנייה"})
+    assert first.status_code == second.status_code == 200
+    assert second.json() == first.json()
+    assert await get_job_by_url(url) == before
+
+
+@pytest.mark.parametrize("how", ["dashboard_action", "dashboard_status", "only_user_action"])
+async def test_mark_applied_never_overrides_not_relevant(db, how):
+    url = "https://jobs.example/mark/ignored"
+    job_id = await _new_job(url)
+    if how == "dashboard_action":
+        await update_user_action(url, "ignored")
+    elif how == "dashboard_status":
+        await update_application_status(url, ApplicationStatus.NOT_RELEVANT)
+    else:
+        pool = await postgres.get_pool()
+        await pool.execute("UPDATE jobs SET user_action = 'ignored' WHERE id = $1", job_id)
+    before = await get_job_by_url(url)
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        r = await _mark_applied(client, token, job_id, json={"note": "נשלח"})
+    assert r.status_code == 409, r.text
+    assert "not relevant" in r.json()["detail"]
+    assert await get_job_by_url(url) == before
+
+
+async def test_mark_applied_does_not_override_concurrent_user_decision(db):
+    """המשתמש מסמן "לא רלוונטי" בזמן שהבקשה של הסוכן מחכה לנעילת השורה: ההחלטה של המשתמש נשארת."""
+    url = "https://jobs.example/mark/race"
+    job_id = await _new_job(url)
+    pool = await postgres.get_pool()
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        async with pool.acquire() as conn:
+            tx = conn.transaction()
+            await tx.start()
+            await conn.execute(
+                "UPDATE jobs SET application_status = 'not_relevant', user_action = 'ignored' WHERE id = $1", job_id
+            )
+            request = asyncio.create_task(_mark_applied(client, token, job_id))
+            for _ in range(100):  # עד שהבקשה באמת מחכה לנעילה
+                if await conn.fetchval(
+                    "SELECT COUNT(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid) "
+                    "WHERE NOT l.granted AND a.datname = current_database()"
+                ):
+                    break
+                await asyncio.sleep(0.02)
+            else:
+                pytest.fail("הבקשה לא הגיעה להמתנה לנעילה")
+            await tx.commit()
+        r = await request
+    assert r.status_code == 409, r.text
+    job = await get_job_by_url(url)
+    assert job["application_status"] == "not_relevant" and job["applied_at"] is None
+
+
+async def test_mark_applied_errors(db, monkeypatch):
+    url = "https://jobs.example/mark/errors"
+    job_id = await _new_job(url)
+    before = await get_job_by_url(url)
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        assert (await _mark_applied(client, token, 99999)).status_code == 404
+        assert (await _mark_applied(client, token, job_id, json={"note": "x" * 501})).status_code == 422
+        for bad_id in (0, 2**31, "abc"):
+            assert (await _mark_applied(client, token, bad_id)).status_code == 422, bad_id
+        assert (await client.post(f"/agent/v1/jobs/{job_id}/applied")).status_code == 401
+        monkeypatch.setenv("API_TOKEN", MAIN_TOKEN)
+        assert (await _mark_applied(client, MAIN_TOKEN, job_id)).status_code == 401
+        pool = await postgres.get_pool()
+        await pool.execute("UPDATE agent_tokens SET scopes = ARRAY['applications:read', 'jobs:write']")
+        assert (await _mark_applied(client, token, job_id)).status_code == 403
+    assert await get_job_by_url(url) == before
+
+
+async def test_mark_applied_note_of_500_chars_is_ok(db):
+    job_id = await _new_job("https://jobs.example/mark/note")
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        r = await _mark_applied(client, token, job_id, json={"note": "x" * 500})
+    assert r.status_code == 200 and r.json()["agent_note"] == "x" * 500

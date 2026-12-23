@@ -589,6 +589,41 @@ async def agent_update_application_status(
     return dict(row) if row else None
 
 
+async def agent_mark_applied(job_id: int, note: Optional[str] = None) -> Optional[dict]:
+    """
+    סוכן חיצוני מסמן "הוגש" אחרי שהמשתמש אמר לו ששלח (T46). רק משרה שעוד לא הוחלט עליה (pending, ולא
+    user_action='ignored'), עם אותן השלכות כמו "הגשתי" מהדשבורד, ובנוסף agent_note (אם נשלח) ו-agent_updated_at.
+    התנאי בתוך ה-UPDATE עצמו: החלטה של המשתמש שנשמרה במקביל לא נדרסת.
+    מחזיר את המשרה בשדות של הסוכן, או None אם אינה קיימת. לא התאים לתנאי -> המשרה כמו שהיא, בלי שינוי:
+    application_status ב-APPLIED_STATUSES = הוגשה (עכשיו או קודם), אחרת = החלטה של המשתמש וה-route עונה 409.
+    """
+    pool = await get_pool()
+    user_action, is_archived = _application_status_effects(ApplicationStatus.APPLIED)
+    row = await pool.fetchrow(
+        f"""
+        UPDATE jobs
+        SET application_status = $1, user_action = $2, is_archived = $3,
+            applied_at = {_applied_at_sql("$1")},
+            agent_note = COALESCE($6, agent_note), agent_updated_at = NOW(), updated_at = NOW()
+        WHERE id = $4
+          AND COALESCE(application_status, 'pending') = 'pending'
+          AND COALESCE(user_action, 'none') <> 'ignored'
+        RETURNING {_AGENT_APPLICATION_COLUMNS}
+        """,
+        ApplicationStatus.APPLIED.value,
+        user_action,
+        is_archived,
+        job_id,
+        list(_APPLIED_STAGES),
+        note,
+    )
+    if row is None:
+        row = await pool.fetchrow(
+            f"SELECT {_AGENT_APPLICATION_COLUMNS} FROM jobs WHERE id = $1", job_id
+        )
+    return dict(row) if row else None
+
+
 # GET /agent/v1/jobs (T45): מה קרה עם המשרות (שלב בצינור, ציון, המלצה), כדי שהסוכן יענה למשתמש.
 # רשימה קבועה: בלי תיאור, בלי הניתוח המלא (פערים, חוסמים, סיכוי קבלה, ההודעה המעוצבת), בלי manual_text,
 # בלי error_log ובלי agent_note. מתוך analysis_result נשלפים רק הציון, ההמלצה והסיכום, מקוצרים כבר ב-SQL.
