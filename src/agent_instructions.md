@@ -5,7 +5,8 @@ JobMatch tracks the user's job applications. With this API you:
 - read the applications the user submitted and update their status when the user's email contains a reply
   from the company (endpoints 1-3), and
 - send job links to JobMatch: links the user sends you, and jobs you find yourself by the user's criteria
-  (endpoint 4). JobMatch scans each new job and scores it against the user's resume on its own.
+  (endpoint 4). JobMatch scans each new job and scores it against the user's resume on its own, and
+- check what happened with jobs: processing status, match score and a short recommendation (endpoint 5).
 
 - Base URL: `{{BASE_URL}}/agent/v1`
 - OpenAPI schema (machine-readable, same endpoints): `{{BASE_URL}}/agent/v1/openapi.json`
@@ -142,6 +143,58 @@ Limits (both are checked before anything is saved; a request that breaks one add
 - Max **20** job links per request. More -> 422. Split into smaller requests.
 - Max **50** new jobs from agents per rolling 24 hours. More -> 429. Links that already exist do not count.
 
+### 5. GET `{{BASE_URL}}/agent/v1/jobs`
+
+What happened with jobs in JobMatch: processing status, match score, a short recommendation and summary,
+and whether the user applied. Newest first. Uses the same token permission as endpoint 4 (`jobs:write`).
+
+```
+curl -H "Authorization: Bearer $JOBMATCH_AGENT_TOKEN" "{{BASE_URL}}/agent/v1/jobs?ids=57,58"
+curl -H "Authorization: Bearer $JOBMATCH_AGENT_TOKEN" "{{BASE_URL}}/agent/v1/jobs?sent_by_agent=true&min_score=75&not_applied=true"
+```
+
+Optional filters (they combine):
+
+- `ids`: comma-separated job ids, for example the `added` ids from endpoint 4. Max 50. Invalid -> 422.
+- `sent_by_agent`: `true` only jobs an agent sent with endpoint 4, `false` only other jobs.
+- `since`: only jobs added at or after this date, `YYYY-MM-DD` or an ISO date-time.
+- `min_score`: only jobs with a score of at least this value (0-100). Jobs without a score are left out.
+- `not_applied`: `true` only jobs the user did not apply to and did not mark as not relevant.
+- `limit`: max jobs to return, default 50, max 200.
+
+Response 200:
+
+```json
+[
+  {
+    "id": 57,
+    "title": "Backend Developer",
+    "company": "Acme",
+    "url": "https://acme.example/careers/jobs/123",
+    "status": "COMPLETED",
+    "score": 86,
+    "recommendation": "להגיש",
+    "summary": "משרת Backend בחברת מוצר, Python ו-AWS ...",
+    "applied": false,
+    "application_status": "pending",
+    "user_action": "none",
+    "sent_by_agent": true,
+    "agent_reason": "נמצאה ע״י הסוכן: Python ו-AWS, תל אביב",
+    "created_at": "2026-12-20T09:00:00+00:00",
+    "analyzed_at": "2026-12-20T09:04:00+00:00"
+  }
+]
+```
+
+- `status`: `COMPLETED` means analyzed and `score` is ready. `FAILED_RESOLVE`, `FAILED_SCRAPE`, `FAILED_ANALYSIS`
+  or `NO_DATA` means it failed. `DUPLICATE` means the same job already exists under another id.
+  Any other value means it is still in progress.
+- `score` (0-100), `recommendation` (`להגיש` = apply, `לא להגיש` = don't apply) and `summary` (max 300 characters)
+  are `null` until the job is analyzed.
+- `applied`: the user applied (then `application_status` is one of the application statuses).
+  `application_status: "not_relevant"` or `user_action: "ignored"` means the user decided not to apply.
+- The job description and the full analysis are not available through this API.
+
 ## Workflow A: the user sends you a link or a job message
 
 1. POST the link or the whole message to `jobs` with `found_by: "user"`. Do not edit or shorten the message:
@@ -163,6 +216,29 @@ The user gives you the criteria in the task (role, seniority, location, keywords
 5. Write `note` in Hebrew, one short line: why the job matches (for example "Python ו-AWS, תל אביב, 2-4 שנות ניסיון").
 6. Respect the limits: stop when `remaining_today` is 0 or you get 429, and continue in the next run.
 7. Tell the user in the summary which jobs you sent and why.
+
+## Checking what happened
+
+The user may ask you "what happened with the jobs I sent?" or "what score did they get?".
+
+1. After every POST to `jobs`, keep the `id`s from `added` and `existing` together with the links.
+2. When the user asks, GET `jobs?ids=<the ids>`. If you do not have the ids, use `jobs?sent_by_agent=true`
+   (jobs you found yourself) or `jobs?since=<date>`.
+3. Analysis takes a few minutes. A `status` other than `COMPLETED` means "still in progress": say so,
+   and check again later if the user wants. `FAILED_*` or `NO_DATA` means "failed": tell the user, with the link.
+4. Report in Hebrew, one line per job: title, company, score, recommendation, and one short line why
+   (from `summary`). A job with a high score (75 or more) that the user did not apply to (`applied: false` and not
+   `not_relevant`): mark it "שווה להגיש".
+5. Applying is done outside JobMatch. Do not apply on the user's behalf unless the user explicitly asks you to.
+
+Example:
+
+```
+JobMatch - 3 jobs you sent:
+- Acme - Backend Developer: 86, להגיש. Python ו-AWS, מתאים לניסיון. שווה להגיש
+- Initech - Platform Engineer: 54, לא להגיש. דורש 6 שנות Kubernetes
+- Globex - Data Engineer: still in progress (sent 2 minutes ago)
+```
 
 ## Workflow C: application status updates (do it in this order)
 
@@ -198,8 +274,9 @@ The user gives you the criteria in the task (role, seniority, location, keywords
 | Code | Meaning | What to do |
 |---|---|---|
 | 401 | Missing, wrong or revoked token, or the user gave the dashboard's main token | Stop. Ask the user to create a new agent token in JobMatch (Profile -> Agent connection) and update the secret |
-| 403 | The token lacks the permission (read, write, or `jobs:write` for sending jobs) | Stop. A token created before sending jobs was added cannot send jobs: ask the user to create a new agent token and update the secret |
+| 403 | The token lacks the permission (read, write, or `jobs:write` for sending jobs and for reading `jobs`) | Stop. A token created before sending jobs was added cannot send or read jobs: ask the user to create a new agent token and update the secret |
 | 404 | The application does not exist or the user did not apply to it | Re-read `applications` and use an `id` from there |
+| 422 on GET `jobs` | Invalid filter: `ids` not a comma-separated list of numbers or more than 50 ids, `since` not a date, `min_score` outside 0-100, or `limit` outside 1-200 | Fix the query. An id that does not exist is not an error: it is just missing from the response |
 | 422 | Invalid body: a status not in the list, a note over 500 characters, a date not in `YYYY-MM-DD`, `text` over 20,000 characters, or more than 20 job links in one request | Fix the request (split the links into smaller requests). Do not retry the same body |
 | 429 | The daily limit of 50 new jobs from agents (rolling 24 hours) was reached. Nothing from this request was added | Stop sending jobs. Try again in the next run |
 

@@ -11,7 +11,15 @@ import pytest
 
 import server
 from db import postgres
-from db.jobs_repository import add_new_job, get_job_by_url, update_application_status, ApplicationStatus
+from db.jobs_repository import (
+    AGENT_ANALYSIS_TEXT_MAX,
+    ApplicationStatus,
+    add_new_job,
+    finish_analysis,
+    get_job_by_url,
+    mark_failed,
+    update_application_status,
+)
 from models.job_models import AgentApplicationStatusValue
 
 pytestmark = pytest.mark.db
@@ -282,6 +290,7 @@ async def test_agent_has_no_other_routes(db):
         ("GET", "/agent/v1/application-statuses"),
         ("POST", "/agent/v1/applications/{job_id}/status"),
         ("POST", "/agent/v1/jobs"),
+        ("GET", "/agent/v1/jobs"),
         ("GET", "/agent/v1/instructions"),
         ("GET", "/agent/v1/openapi.json"),
     }
@@ -294,7 +303,7 @@ def test_agent_routes_are_documented():
         if path.startswith("/agent/v1"):
             for op in ops.values():
                 assert op.get("description") or op.get("summary"), path
-    for model in ("AgentStatusUpdate", "AgentJobsSubmit"):
+    for model in ("AgentStatusUpdate", "AgentJobsSubmit", "AgentJob"):
         body = schema["components"]["schemas"][model]["properties"]
         assert all(field.get("description") for field in body.values()), model
 
@@ -455,7 +464,7 @@ async def test_protected_agent_routes_still_need_token():
             if getattr(r, "path", "").startswith("/agent/v1") and r.path not in PUBLIC_AGENT_PATHS
             for m in getattr(r, "methods", ())
         ]
-        assert len(protected) == 4
+        assert len(protected) == 5
         for method, path in protected:
             url = path.replace("{job_id}", "1")
             body = {"status": "rejected", "text": "https://jobs.example.com/x"} if method == "POST" else None
@@ -716,3 +725,249 @@ async def test_submit_jobs_validation(db):
             r = await _submit(client, token, **payload)
             assert r.status_code == 422, payload
     assert await _agent_jobs() == []
+
+
+# --- GET /agent/v1/jobs (T45): הסוכן רואה מה קרה עם המשרות, ציון והמלצה, בלי תיאור וניתוח מלא ---
+
+AGENT_JOB_FIELDS = {
+    "id", "title", "company", "url", "status", "score", "recommendation", "summary", "applied",
+    "application_status", "user_action", "sent_by_agent", "agent_reason", "created_at", "analyzed_at",
+}
+# ערכים שנשמרים במשרה ואסור שיופיעו בתשובה לסוכן (תיאור, ניתוח מלא, פערים, הודעה מעוצבת, שגיאה פנימית)
+SECRET_DESCRIPTION = "SECRET-DESCRIPTION-TEXT"
+SECRET_GAP = "SECRET-GAP-ITEM"
+SECRET_BLOCKER = "SECRET-SHOWSTOPPER"
+SECRET_MESSAGE = "SECRET-FORMATTED-MESSAGE"
+SECRET_ERROR = "SECRET-INTERNAL-ERROR"
+
+
+def _analysis(score, recommendation="להגיש", summary="סיכום קצר של המשרה"):
+    return {
+        "company": "Acme", "job_title": "Backend Developer", "suitability_score": score,
+        "acceptance_probability": 55, "job_summary_hebrew": summary, "showstoppers": [SECRET_BLOCKER],
+        "gap_analysis": [SECRET_GAP], "recommendation": recommendation, "formatted_message": SECRET_MESSAGE,
+    }
+
+
+async def _analyzed_job(url, score, source="test", **analysis):
+    job_id = await add_new_job(url, source=source)
+    pool = await postgres.get_pool()
+    await pool.execute("UPDATE jobs SET full_description = $2 WHERE id = $1", job_id, SECRET_DESCRIPTION)
+    await finish_analysis(job_id, _analysis(score, **analysis))
+    return job_id
+
+
+async def _get_jobs(client, token, **params):
+    return await client.get("/agent/v1/jobs", params=params, headers=_bearer(token))
+
+
+async def test_get_jobs_requires_token_and_jobs_write_scope(db, monkeypatch):
+    monkeypatch.setenv("API_TOKEN", MAIN_TOKEN)
+    async with _client() as client:
+        assert (await client.get("/agent/v1/jobs")).status_code == 401
+        # הטוקן הראשי של הדשבורד לא מתקבל ב-/agent/v1
+        assert (await client.get("/agent/v1/jobs", headers=_bearer(MAIN_TOKEN))).status_code == 401
+        monkeypatch.delenv("API_TOKEN")
+        token = (await _create_token(client))["token"]
+        assert (await _get_jobs(client, token)).status_code == 200
+        pool = await postgres.get_pool()
+        await pool.execute(f"UPDATE agent_tokens SET scopes = {OLD_DEFAULT_SCOPES}")
+        r = await _get_jobs(client, token)
+    assert r.status_code == 403
+    assert "jobs:write" in r.json()["detail"]
+
+
+async def test_get_jobs_returns_only_allowed_fields(db):
+    analyzed = await _analyzed_job("https://jobs.example.com/a", 87, source="agent")
+    failed = await add_new_job("https://jobs.example.com/f", source="web", manual_text="SECRET-MANUAL-TEXT")
+    await mark_failed(failed, "FAILED_SCRAPE", SECRET_ERROR)
+    pool = await postgres.get_pool()
+    await pool.execute("UPDATE jobs SET agent_reason = 'נמצאה ע״י הסוכן: Python' WHERE id = $1", analyzed)
+    await pool.execute("UPDATE jobs SET agent_note = 'SECRET-AGENT-NOTE' WHERE id = $1", analyzed)
+
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        r = await _get_jobs(client, token)
+
+    assert r.status_code == 200, r.text
+    jobs = {j["id"]: j for j in r.json()}
+    assert set(jobs) == {analyzed, failed}
+    for job in jobs.values():
+        assert set(job) == AGENT_JOB_FIELDS
+    for secret in (SECRET_DESCRIPTION, SECRET_GAP, SECRET_BLOCKER, SECRET_MESSAGE, SECRET_ERROR,
+                   "SECRET-MANUAL-TEXT", "SECRET-AGENT-NOTE", "acceptance_probability"):
+        assert secret not in r.text, secret
+
+    a = jobs[analyzed]
+    assert a["status"] == "COMPLETED" and a["score"] == 87
+    assert a["recommendation"] == "להגיש" and a["summary"] == "סיכום קצר של המשרה"
+    assert a["sent_by_agent"] is True and a["agent_reason"] == "נמצאה ע״י הסוכן: Python"
+    assert a["applied"] is False and a["application_status"] == "pending" and a["user_action"] == "none"
+    assert a["created_at"] and a["analyzed_at"]
+    f = jobs[failed]
+    assert f["status"] == "FAILED_SCRAPE" and f["status"] in postgres.JOB_STATUSES
+    assert f["score"] is None and f["recommendation"] is None and f["summary"] is None
+    assert f["sent_by_agent"] is False and f["analyzed_at"] is None
+
+
+async def test_get_jobs_truncates_long_summary_and_recommendation(db):
+    job_id = await _analyzed_job("https://jobs.example.com/long", 70, summary="א" * 1000)
+    pool = await postgres.get_pool()
+    await pool.execute(
+        "UPDATE jobs SET analysis_result = jsonb_set(analysis_result, '{recommendation}', to_jsonb($2::text)) "
+        "WHERE id = $1", job_id, "ב" * 1000,
+    )
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        job = (await _get_jobs(client, token)).json()[0]
+    assert len(job["summary"]) <= AGENT_ANALYSIS_TEXT_MAX and job["summary"].startswith("אאא")
+    assert job["summary"].endswith("…")
+    assert len(job["recommendation"]) <= AGENT_ANALYSIS_TEXT_MAX and job["recommendation"].endswith("…")
+
+
+async def test_get_jobs_newest_first_and_limit(db):
+    ids = [await add_new_job(f"https://jobs.example.com/n/{i}", source="web") for i in range(5)]
+    pool = await postgres.get_pool()
+    for i, job_id in enumerate(ids):
+        await pool.execute(
+            "UPDATE jobs SET created_at = NOW() - make_interval(hours => $2) WHERE id = $1", job_id, 10 - i
+        )
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        all_jobs = (await _get_jobs(client, token)).json()
+        limited = (await _get_jobs(client, token, limit=2)).json()
+        too_big = await _get_jobs(client, token, limit=201)
+        zero = await _get_jobs(client, token, limit=0)
+        max_ok = await _get_jobs(client, token, limit=200)
+    assert [j["id"] for j in all_jobs] == list(reversed(ids))
+    assert [j["id"] for j in limited] == [ids[4], ids[3]]
+    assert too_big.status_code == 422 and zero.status_code == 422 and max_ok.status_code == 200
+
+
+async def test_get_jobs_default_limit_is_50(db):
+    for i in range(55):
+        await add_new_job(f"https://jobs.example.com/many/{i}", source="web")
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        assert len((await _get_jobs(client, token)).json()) == 50
+        assert len((await _get_jobs(client, token, limit=200)).json()) == 55
+
+
+async def test_get_jobs_filter_by_ids(db):
+    a = await add_new_job("https://jobs.example.com/i/a", source="web")
+    b = await add_new_job("https://jobs.example.com/i/b", source="web")
+    await add_new_job("https://jobs.example.com/i/c", source="web")
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        r = await _get_jobs(client, token, ids=f"{a}, {b},999999")
+    assert r.status_code == 200
+    assert {j["id"] for j in r.json()} == {a, b}  # id שלא קיים פשוט לא מופיע
+
+
+@pytest.mark.parametrize(
+    "ids",
+    ["abc", "1,,2", "1,x", "", "0", "-3", "2147483648", "9" * 5000, "1," + "0" * 5000,
+     ",".join(str(i) for i in range(1, 52))],
+)
+async def test_get_jobs_invalid_ids_is_422(db, ids):
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        r = await _get_jobs(client, token, ids=ids)
+    assert r.status_code == 422, ids
+
+
+async def test_get_jobs_50_ids_is_ok(db):
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        r = await _get_jobs(client, token, ids=",".join(str(i) for i in range(1, 51)))
+    assert r.status_code == 200
+
+
+async def test_get_jobs_filter_sent_by_agent(db):
+    mine = await add_new_job("https://jobs.example.com/s/agent", source="agent")
+    other = await add_new_job("https://jobs.example.com/s/web", source="web")
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        only_agent = (await _get_jobs(client, token, sent_by_agent="true")).json()
+        not_agent = (await _get_jobs(client, token, sent_by_agent="false")).json()
+    assert [j["id"] for j in only_agent] == [mine]
+    assert [j["id"] for j in not_agent] == [other]
+
+
+async def test_get_jobs_filter_since(db):
+    old = await add_new_job("https://jobs.example.com/t/old", source="web")
+    new = await add_new_job("https://jobs.example.com/t/new", source="web")
+    pool = await postgres.get_pool()
+    await pool.execute("UPDATE jobs SET created_at = '2026-01-01T10:00:00+00:00' WHERE id = $1", old)
+    await pool.execute("UPDATE jobs SET created_at = '2026-03-01T10:00:00+00:00' WHERE id = $1", new)
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        by_date = (await _get_jobs(client, token, since="2026-02-01")).json()
+        by_datetime = (await _get_jobs(client, token, since="2026-03-01T09:00:00+00:00")).json()
+        later = (await _get_jobs(client, token, since="2026-03-01T11:00:00Z")).json()
+        bad = await _get_jobs(client, token, since="yesterday")
+    assert [j["id"] for j in by_date] == [new]
+    assert [j["id"] for j in by_datetime] == [new]
+    assert later == []
+    assert bad.status_code == 422
+
+
+async def test_get_jobs_filter_min_score(db):
+    high = await _analyzed_job("https://jobs.example.com/m/high", 90)
+    await _analyzed_job("https://jobs.example.com/m/low", 40)
+    await add_new_job("https://jobs.example.com/m/none", source="web")  # בלי ציון: לא עובר סינון ציון
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        r = (await _get_jobs(client, token, min_score=80)).json()
+        exact = (await _get_jobs(client, token, min_score=90)).json()
+        for bad in (-1, 101, "x"):
+            assert (await _get_jobs(client, token, min_score=bad)).status_code == 422, bad
+    assert [j["id"] for j in r] == [high]
+    assert [j["id"] for j in exact] == [high]
+
+
+async def test_get_jobs_filter_not_applied(db):
+    open_job = await _analyzed_job("https://jobs.example.com/p/open", 85)
+    await _applied_job("https://jobs.example.com/p/applied")
+    await _applied_job("https://jobs.example.com/p/rejected", ApplicationStatus.REJECTED)
+    await add_new_job("https://jobs.example.com/p/skip", source="web")
+    await update_application_status("https://jobs.example.com/p/skip", ApplicationStatus.NOT_RELEVANT)
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        r = (await _get_jobs(client, token, not_applied="true")).json()
+        everything = (await _get_jobs(client, token, not_applied="false")).json()
+    assert [j["id"] for j in r] == [open_job]
+    assert len(everything) == 4
+    applied = {j["url"]: j for j in everything}
+    assert applied["https://jobs.example.com/p/applied"]["applied"] is True
+    assert applied["https://jobs.example.com/p/rejected"]["applied"] is True
+    skip = applied["https://jobs.example.com/p/skip"]
+    assert skip["applied"] is False and skip["application_status"] == "not_relevant"
+    assert skip["user_action"] == "ignored"
+
+
+async def test_get_jobs_filters_combine(db):
+    """משרות ששלח הסוכן, עם ציון גבוה, שלא הוגשו: "שווה להגיש"."""
+    target = await _analyzed_job("https://jobs.example.com/c/target", 88, source="agent")
+    await _analyzed_job("https://jobs.example.com/c/web", 88, source="web")
+    await _analyzed_job("https://jobs.example.com/c/low", 30, source="agent")
+    applied = await _analyzed_job("https://jobs.example.com/c/applied", 95, source="agent")
+    await update_application_status("https://jobs.example.com/c/applied", ApplicationStatus.APPLIED)
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        r = (await _get_jobs(client, token, sent_by_agent="true", min_score=80, not_applied="true")).json()
+        by_ids = (await _get_jobs(client, token, ids=f"{target},{applied}", not_applied="true")).json()
+    assert [j["id"] for j in r] == [target]
+    assert [j["id"] for j in by_ids] == [target]
+
+
+async def test_get_jobs_after_submit_shows_pending_status(db):
+    """אחרי POST /jobs הסוכן שומר את ה-ids ושואל עליהם: משרה שעוד לא נותחה מופיעה בלי ציון."""
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        added = (await _submit(client, token, text="https://jobs.example.com/good/1", found_by="agent")).json()
+        ids = ",".join(str(j["id"]) for j in added["added"])
+        jobs = (await _get_jobs(client, token, ids=ids)).json()
+    assert len(jobs) == 1
+    assert jobs[0]["status"] != "COMPLETED" and jobs[0]["score"] is None
+    assert jobs[0]["sent_by_agent"] is True and jobs[0]["agent_reason"] == "נמצאה ע״י הסוכן"

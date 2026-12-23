@@ -589,6 +589,79 @@ async def agent_update_application_status(
     return dict(row) if row else None
 
 
+# GET /agent/v1/jobs (T45): מה קרה עם המשרות (שלב בצינור, ציון, המלצה), כדי שהסוכן יענה למשתמש.
+# רשימה קבועה: בלי תיאור, בלי הניתוח המלא (פערים, חוסמים, סיכוי קבלה, ההודעה המעוצבת), בלי manual_text,
+# בלי error_log ובלי agent_note. מתוך analysis_result נשלפים רק הציון, ההמלצה והסיכום, מקוצרים כבר ב-SQL.
+AGENT_ANALYSIS_TEXT_MAX = 300
+AGENT_SOURCE = "agent"  # jobs.source של משרה שסוכן שלח (POST /agent/v1/jobs)
+
+
+def _agent_short_text_sql(key: str) -> str:
+    """טקסט מ-analysis_result, עד AGENT_ANALYSIS_TEXT_MAX תווים (ארוך יותר: נחתך ומסתיים ב-…)."""
+    value = f"(CASE WHEN jsonb_typeof(analysis_result) = 'object' THEN analysis_result ->> '{key}' END)"
+    return (
+        f"CASE WHEN length({value}) > {AGENT_ANALYSIS_TEXT_MAX} "
+        f"THEN left({value}, {AGENT_ANALYSIS_TEXT_MAX - 1}) || '…' ELSE {value} END"
+    )
+
+
+# ציון: רק מספר תקין מתוך ניתוח שהוא אובייקט (נתונים ישנים או פגומים -> NULL)
+_AGENT_SCORE_SQL = (
+    "(CASE WHEN jsonb_typeof(analysis_result) = 'object' "
+    "AND jsonb_typeof(analysis_result -> 'suitability_score') = 'number' "
+    "THEN round((analysis_result ->> 'suitability_score')::numeric)::int END)"
+)
+_AGENT_JOB_COLUMNS = (
+    "id, job_title AS title, company, url, status::text AS status, "
+    f"{_AGENT_SCORE_SQL} AS score, "
+    f"{_agent_short_text_sql('recommendation')} AS recommendation, "
+    f"{_agent_short_text_sql('job_summary_hebrew')} AS summary, "
+    "COALESCE(application_status = ANY($1::text[]), FALSE) AS applied, "
+    "application_status, user_action, "
+    f"(source IS NOT DISTINCT FROM '{AGENT_SOURCE}') AS sent_by_agent, "
+    "agent_reason, created_at, analyzed_at"
+)
+
+
+async def list_agent_jobs(
+    ids: Optional[List[int]] = None,
+    sent_by_agent: Optional[bool] = None,
+    since=None,
+    min_score: Optional[int] = None,
+    not_applied: bool = False,
+    limit: int = 50,
+) -> List[dict]:
+    """
+    המשרות בשדות שהסוכן רשאי לראות (_AGENT_JOB_COLUMNS), החדשות קודם (created_at). כל הסינונים מצטברים:
+    ids: רק המשרות האלה. sent_by_agent: True = רק משרות שסוכן שלח, False = רק משרות אחרות.
+    since: נוצרו מהזמן הזה. min_score: ציון לפחות כזה (משרה בלי ציון לא עוברת).
+    not_applied: רק משרות שלא הוגשו וגם לא סומנו "לא רלוונטי". המערכת של משתמש יחיד: אין סינון לפי משתמש.
+    """
+    pool = await get_pool()
+    rows = await pool.fetch(
+        f"""
+        SELECT {_AGENT_JOB_COLUMNS} FROM jobs
+        WHERE ($2::int[] IS NULL OR id = ANY($2::int[]))
+          AND ($3::bool IS NULL OR (source IS NOT DISTINCT FROM '{AGENT_SOURCE}') = $3)
+          AND ($4::timestamptz IS NULL OR created_at >= $4)
+          AND ($5::int IS NULL OR {_AGENT_SCORE_SQL} >= $5)
+          AND (NOT $6::bool OR (
+                COALESCE(application_status, 'pending') <> ALL($1::text[] || ARRAY['not_relevant'])
+                AND COALESCE(user_action, 'none') <> 'ignored'))
+        ORDER BY created_at DESC NULLS LAST, id DESC
+        LIMIT $7
+        """,
+        list(APPLIED_STATUSES),
+        ids,
+        sent_by_agent,
+        since,
+        min_score,
+        not_applied,
+        limit,
+    )
+    return [dict(r) for r in rows]
+
+
 async def count_recent_jobs_by_source(source: str, hours: int = 24) -> int:
     """
     כמה משרות נוצרו מהמקור הזה ב-hours השעות האחרונות (חלון מתגלגל לפי created_at).
