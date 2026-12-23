@@ -2,7 +2,8 @@
 """
 נתיבים לסוכן חיצוני (T37), למשל Manus שמחובר לג'ימייל של המשתמש: קורא את ההגשות, מוצא במייל
 תשובות של חברות ומעדכן את סטטוס ההגשה. נרשם ב-server.py תחת /agent/v1.
-אין כאן מחיקה, פרופיל או תיאור משרה. intake יש רק דרך POST /jobs (T43), עם scope נפרד ומכסה. הדוקסטרינגים באנגלית: הם התיאור ש-Manus מקבל ב-OpenAPI.
+אין כאן מחיקה, פרופיל או תיאור משרה. intake יש רק דרך POST /jobs (T43), עם scope נפרד ומכסה.
+GET /jobs (T45): מה קרה עם המשרות (שלב, ציון, המלצה קצרה), באותו scope, בשדות קבועים מ-list_agent_jobs. הדוקסטרינגים באנגלית: הם התיאור ש-Manus מקבל ב-OpenAPI.
 
 שני routers (T40):
 - `router`: הנתיבים עצמם. require_agent_token ברמת ה-router, כאן ולא ב-server.py, כך שכל נתיב שיתווסף
@@ -12,6 +13,7 @@
 """
 import asyncio
 import re
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import List, Optional
@@ -21,16 +23,23 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, Response
 
 from db.jobs_repository import (
+    AGENT_SOURCE,
     ApplicationStatus,
     agent_update_application_status,
     count_recent_jobs_by_source,
     find_existing_job,
     list_agent_applications,
+    list_agent_jobs,
     set_agent_reason,
 )
 from models.job_models import (
+    AGENT_JOBS_DEFAULT_LIMIT,
+    AGENT_JOBS_MAX_IDS,
+    AGENT_JOBS_MAX_LIMIT,
+    INT32_MAX,
     AgentApplication,
     AgentApplicationStatusValue,
+    AgentJob,
     AgentJobsResult,
     AgentJobsSubmit,
     AgentStatusOption,
@@ -48,11 +57,11 @@ public_router = APIRouter(tags=["agent"])
 
 _read = [Depends(require_agent_scope("applications:read"))]
 _write = [Depends(require_agent_scope("applications:write"))]
+# jobs:write מכסה גם את GET /jobs (T45): סוכן ששולח משרות צריך לראות מה קרה איתן, והטוקנים מ-T43 עובדים בלי שינוי
 _jobs_write = [Depends(require_agent_scope("jobs:write"))]
 
 # POST /jobs (T43). מגבלות קבועות בקוד ולא משתנה סביבה: הן מגינות על המכסה של Gemini/Jina מסוכן שנתקע
 # בלולאה. מתועדות גם ב-agent_instructions.md וב-README.
-AGENT_SOURCE = "agent"  # jobs.source של משרה שסוכן שלח
 MAX_JOB_LINKS_PER_REQUEST = 20
 MAX_AGENT_JOBS_PER_DAY = 50  # חלון מתגלגל של 24 שעות, לפי jobs.created_at
 DAILY_WINDOW_HOURS = 24
@@ -168,6 +177,65 @@ async def submit_jobs(req: AgentJobsSubmit):
         "ignored": result["ignored"],
         "remaining_today": max(MAX_AGENT_JOBS_PER_DAY - used - len(added), 0),
     }
+
+
+def _parse_ids(raw: Optional[str]) -> Optional[List[int]]:
+    """ids=1,2,3 -> [1, 2, 3]. ערך לא תקין, ריק או יותר מ-AGENT_JOBS_MAX_IDS -> 422."""
+    if raw is None:
+        return None
+    parts = [p.strip() for p in raw.split(",")]
+    if not all(p.isascii() and p.isdigit() for p in parts):
+        raise HTTPException(status_code=422, detail="ids must be a comma-separated list of job ids, e.g. ids=12,15")
+    ids = [int(p) for p in parts]
+    if not all(1 <= i <= INT32_MAX for i in ids):
+        raise HTTPException(status_code=422, detail="ids contains an id out of range")
+    if len(ids) > AGENT_JOBS_MAX_IDS:
+        raise HTTPException(
+            status_code=422, detail=f"Too many ids: {len(ids)} (max {AGENT_JOBS_MAX_IDS} per request)"
+        )
+    return ids
+
+
+@router.get("/jobs", response_model=List[AgentJob], dependencies=_jobs_write)
+async def get_jobs(
+    ids: Optional[str] = Query(
+        None,
+        description="Comma-separated job ids, e.g. the ids from POST /agent/v1/jobs (max 50). 422 if invalid.",
+    ),
+    sent_by_agent: Optional[bool] = Query(
+        None, description="true: only jobs an agent sent with POST /agent/v1/jobs. false: only other jobs."
+    ),
+    since: Optional[datetime] = Query(
+        None, description="Only jobs added at or after this time (ISO 8601 date or date-time, UTC if no timezone)."
+    ),
+    min_score: Optional[int] = Query(
+        None, ge=0, le=100, description="Only jobs with a match score of at least this value (jobs without a score are left out)."
+    ),
+    not_applied: bool = Query(
+        False, description="true: only jobs the user did not apply to and did not mark as not relevant."
+    ),
+    limit: int = Query(
+        AGENT_JOBS_DEFAULT_LIMIT, ge=1, le=AGENT_JOBS_MAX_LIMIT, description="Max jobs to return (default 50, max 200)."
+    ),
+):
+    """
+    See what happened with jobs in JobMatch: processing status, match score, short recommendation and summary,
+    and whether the user applied. Newest first. All filters combine.
+    Use it after POST /agent/v1/jobs (with the returned ids, or sent_by_agent=true) to tell the user what happened.
+    Analysis takes a few minutes: status other than COMPLETED means still in progress, FAILED_* or NO_DATA means failed.
+    Requires the jobs:write scope (the same scope as POST /agent/v1/jobs covers reading jobs too).
+    The job description and the full analysis are not available to agents.
+    """
+    if since is not None and since.tzinfo is None:
+        since = since.replace(tzinfo=timezone.utc)
+    return await list_agent_jobs(
+        ids=_parse_ids(ids),
+        sent_by_agent=sent_by_agent,
+        since=since,
+        min_score=min_score,
+        not_applied=not_applied,
+        limit=limit,
+    )
 
 
 # --- נתיבים פתוחים (T40): הוראות ל-Manus ו-OpenAPI מצומצם ---

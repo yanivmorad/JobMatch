@@ -210,3 +210,55 @@ class AgentJobsResult(BaseModel):
     remaining_today: int = Field(
         ..., description="How many more new jobs agents may add in the current rolling 24 hours"
     )
+
+
+# --- GET /agent/v1/jobs (T45): מה קרה עם המשרות. רק השדות של list_agent_jobs ב-jobs_repository ---
+
+AGENT_JOBS_MAX_IDS = 50
+AGENT_JOBS_DEFAULT_LIMIT = 50
+AGENT_JOBS_MAX_LIMIT = 200
+
+
+class AgentJob(BaseModel):
+    id: int = Field(..., description="Job id in JobMatch (the id returned by POST /agent/v1/jobs)")
+    title: Optional[str] = Field(None, description="Job title ('Identifying...' until the job is scanned)")
+    company: Optional[str] = Field(None, description="Company name ('Identifying...' until the job is scanned)")
+    url: str = Field(..., description="Link to the job posting")
+    status: str = Field(
+        ...,
+        description=(
+            "Processing stage in JobMatch. COMPLETED: analyzed, score is ready. "
+            "FAILED_RESOLVE, FAILED_SCRAPE, FAILED_ANALYSIS, NO_DATA: failed, tell the user. "
+            "DUPLICATE: the same job already exists under another id. "
+            "Any other value (NEW, PENDING_RESOLVE, RESOLVING, WAITING_FOR_SCRAPE, SCRAPING, WAITING_FOR_AI, "
+            "ANALYZING): still in progress, usually a few minutes."
+        ),
+    )
+    score: Optional[int] = Field(None, description="Match score against the user's resume, 0-100. null until analyzed")
+    recommendation: Optional[str] = Field(
+        None, description="The analysis recommendation in Hebrew: 'להגיש' (apply) or 'לא להגיש' (don't apply). null until analyzed"
+    )
+    summary: Optional[str] = Field(
+        None, description="Short Hebrew summary of the job from the analysis (max 300 characters). null until analyzed"
+    )
+    applied: bool = Field(
+        ..., description="True if the user applied (application_status is applied, phone_screen, interview, rejected or ghosted)"
+    )
+    application_status: Optional[str] = Field(
+        None,
+        description=(
+            "pending (no decision yet), not_relevant (the user marked it as not relevant), "
+            "applied, phone_screen, interview, rejected, ghosted"
+        ),
+    )
+    user_action: Optional[str] = Field(
+        None,
+        description=(
+            "The user's last action on the job in JobMatch: none, applied, ignored (not relevant), "
+            "archive (archived without a decision), stale (left the feed after a long time untouched)"
+        ),
+    )
+    sent_by_agent: bool = Field(..., description="True if an agent sent this job with POST /agent/v1/jobs")
+    agent_reason: Optional[str] = Field(None, description="Why an agent sent this job (the note from POST /agent/v1/jobs); null if none")
+    created_at: Optional[datetime] = Field(None, description="When the job was added to JobMatch (ISO 8601)")
+    analyzed_at: Optional[datetime] = Field(None, description="When the analysis finished (ISO 8601); null until analyzed")
