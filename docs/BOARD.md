@@ -43,7 +43,7 @@
 | B7 | חלקות, שארית מ-T36 (`docs/handoff/T36.md`): אנימציית יציאה כשדף המשרה נסגר, CLS 0.028 בהדבקה, טאב הפרופיל נטען מחדש בכל כניסה | dashboard | S |
 | B8 | `?v=` לאייקונים ב-manifest (שבירת cache של PWA): דורש להתיר `?` ב-`tests/test_dashboard_mobile.py` | dashboard | XS |
 | B9 | לייצא את `API_ORIGIN` מ-`taskService.js` ולהחליף את השכפול ב-`dashboard/src/utils/agentApi.js` (T38); במוק הערת סוכן גם על הגשה פעילה | api + dashboard | XS |
-| B10 | ממשק Manus, שלב 2: (א) `GET /agent/v1/jobs` שמחזיר ל-Manus ציון וסטטוס של המשרות ששלח (משוב שמצמצם רעש); (ב) קריטריוני חיפוש בדשבורד ש-Manus קורא משם; (ג) Webhook מ-JobMatch ל-Manus על ציון גבוה (תלוי בתשובות Manus, סוד חדש ב-Render). ממתין לתשובות המשתמש מ-Manus (`data/manus-playbook.html`) | api + dashboard | M |
+| B10 | ממשק Manus, שלב 2 ((א) ציונים ל-Manus נעשה ב-T45): (ב) קריטריוני חיפוש בדשבורד ש-Manus קורא משם; (ג) Webhook מ-JobMatch ל-Manus על ציון גבוה (תלוי בתשובות Manus, סוד חדש ב-Render). ממתין לתשובות המשתמש מ-Manus (`data/manus-playbook.html`) | api + dashboard | M |
 | B6 | בדיקה על מכשיר אמיתי: התקנה, back ב-Android/iOS, מקלדת (המשתמש) | — | — |
 
 ## ממצאים פתוחים
@@ -91,6 +91,7 @@
 בארכיון: `docs/BOARD-archive.md`. רשומות חדשות מכאן:
 | תאריך | ענף | PR | הערות |
 |---|---|---|---|
+| 2026-12-23 | `api/T45-agent-jobs-read` | — | `GET /agent/v1/jobs` (scope `jobs:write`, החלטה: בלי טוקן נוסף): שלב, ציון, המלצה וסיכום עד 300 תווים, applied, agent_reason. סינונים ids/sent_by_agent/since/min_score/not_applied/limit, רשימת שדות קבועה. ביקורת: אין חוסמים, סבב אחד (ids ארוך → 500, בדיקת טוקן ראשי). סיכון שנשאר: `job_summary_hebrew` הוא טקסט חופשי של Gemini. מדריך מלא: `data/manus-guide.html`. מיזוג `b657e7e` |
 | 2026-12-23 | `api/T44-agent-reason` | — | עמודה additive `jobs.agent_reason`: ההסבר של הסוכן למה שלח משרה, לא מתאפס בפעולה ידנית (בניגוד ל-`agent_note`). חוזר ב-/api/results, /api/jobs/{id}, /agent/v1/applications. דשבורד: בלוק "למה הסוכן שלח", סימון "מהסוכן". בלי ביקורת (שינוי additive קטן, נבדק ע"י המתאם). מדריך עבודה עם Manus: `data/manus-playbook.html` (ב-gitignore). מיזוג `8a605e0` |
 | 2026-12-22 | `api/T43-agent-jobs` | — | `POST /agent/v1/jobs`: Manus שולח קישורים/הודעות (found_by user/agent, note), דרך `ingest_text(source="agent")`, scope חדש `jobs:write` (SET DEFAULT בלבד, טוקנים קיימים לא שונו), 422 מעל 20 קישורים, 429 מעל 50 ליממה. תג "הערת סוכן", משימת חיפוש יזום במסך החיבור. ביקורת: אין חוסמים, 2 חשובות → F24/F25. verifier 756/0/0. מיזוג `116c7e5` |
 | 2026-12-21 | `api/T40-agent-instructions`, `dashboard/T41-manus-message` | — | T40: `GET /agent/v1/instructions` (markdown פתוח מ-`src/agent_instructions.md`, כתובת לפי Host) ו-`/agent/v1/openapi.json` (רק נתיבי הסוכן), `no-store` + `Vary` (ביקורת: cache poisoning). T41: שדות מוכנים להעתקה ל-Manus במסך חיבור סוכן. T42: `docs/manus-setup.md` מקוצר. מיזוגים `443ad61`, `2f2df97` |
