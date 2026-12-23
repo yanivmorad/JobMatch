@@ -761,9 +761,13 @@ async def _get_jobs(client, token, **params):
     return await client.get("/agent/v1/jobs", params=params, headers=_bearer(token))
 
 
-async def test_get_jobs_requires_token_and_jobs_write_scope(db):
+async def test_get_jobs_requires_token_and_jobs_write_scope(db, monkeypatch):
+    monkeypatch.setenv("API_TOKEN", MAIN_TOKEN)
     async with _client() as client:
         assert (await client.get("/agent/v1/jobs")).status_code == 401
+        # הטוקן הראשי של הדשבורד לא מתקבל ב-/agent/v1
+        assert (await client.get("/agent/v1/jobs", headers=_bearer(MAIN_TOKEN))).status_code == 401
+        monkeypatch.delenv("API_TOKEN")
         token = (await _create_token(client))["token"]
         assert (await _get_jobs(client, token)).status_code == 200
         pool = await postgres.get_pool()
@@ -861,7 +865,9 @@ async def test_get_jobs_filter_by_ids(db):
 
 
 @pytest.mark.parametrize(
-    "ids", ["abc", "1,,2", "1,x", "", "0", "-3", "2147483648", ",".join(str(i) for i in range(1, 52))]
+    "ids",
+    ["abc", "1,,2", "1,x", "", "0", "-3", "2147483648", "9" * 5000, "1," + "0" * 5000,
+     ",".join(str(i) for i in range(1, 52))],
 )
 async def test_get_jobs_invalid_ids_is_422(db, ids):
     async with _client() as client:
