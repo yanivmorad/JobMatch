@@ -44,7 +44,7 @@
 | B8 | `?v=` לאייקונים ב-manifest (שבירת cache של PWA): דורש להתיר `?` ב-`tests/test_dashboard_mobile.py` | dashboard | XS |
 | B9 | לייצא את `API_ORIGIN` מ-`taskService.js` ולהחליף את השכפול ב-`dashboard/src/utils/agentApi.js` (T38); במוק הערת סוכן גם על הגשה פעילה | api + dashboard | XS |
 | B10 | ממשק Manus, שלב 2 ((א) ציונים ל-Manus נעשה ב-T45): (ב) קריטריוני חיפוש בדשבורד ש-Manus קורא משם; (ג) Webhook מ-JobMatch ל-Manus על ציון גבוה (תלוי בתשובות Manus, סוד חדש ב-Render). ממתין לתשובות המשתמש מ-Manus (`data/manus-playbook.html`) | api + dashboard | M |
-| B11 | הגשה חצי-אוטומטית דרך Manus: מכין טיוטת Gmail או ממלא טופס עד לפני "שלח" למשרות 75+ שלא הוגשו, המשתמש שולח, Manus מסמן "הוגש". אין הגשה אוטומטית מלאה ואין הגשה מקוד JobMatch (החלטת המתאם, לא אושר עדיין). ממתין לבחירה: (א) רק הוראות ל-Manus, או (ב) גם חילוץ דרך ההגשה (מייל/טופס) ב-Gemini, שינוי סכמה | manus / api + pipeline | S / M |
+| B11 | הגשה חצי-אוטומטית דרך Manus. **(א) נבחר ונכתב 2026-12-23** ב-`data/manus-guide.html` (מקומי, בלי קוד): לפי בקשה, Manus מכין טיוטת Gmail או ממלא טופס ועוצר לפני "שלח"; המשתמש שולח. לא נוסה מול Manus אמיתי. המשתמש מסמן "הגשתי" בעצמו: `POST /agent/v1/applications/{id}/status` מחזיר 404 למשרה שלא הוגשה, וסימון ע"י Manus דורש שינוי API. (ב) חילוץ דרך ההגשה (מייל/טופס) ב-Gemini + סכמה: רק אם Manus יתקשה למצוא אותה | manus / api + pipeline | (ב) M |
 | B6 | בדיקה על מכשיר אמיתי: התקנה, back ב-Android/iOS, מקלדת (המשתמש) | — | — |
 
 ## ממצאים פתוחים
