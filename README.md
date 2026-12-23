@@ -295,7 +295,8 @@ put the number it answers in `TELEGRAM_ALLOWED_CHAT_IDS` and deploy again. Step 
 Manus (an AI agent connected to your Gmail) can read your submitted applications through the token-limited
 `/agent/v1` API and update their status from company replies. It can also send jobs to JobMatch
 (`POST /agent/v1/jobs`): links you send it, and jobs it finds by criteria you give it (max 50 a day), and tell you
-what happened with them: status, score and a short recommendation (`GET /agent/v1/jobs`). Manus gets one link,
+what happened with them: status, score and a short recommendation (`GET /agent/v1/jobs`). After you tell it that you
+submitted an application, it can mark the job as applied (`POST /agent/v1/jobs/{id}/applied`). Manus gets one link,
 `https://<service>/agent/v1/instructions`, plus the agent token. Setup (Hebrew, 3 steps):
 [docs/manus-setup.md](docs/manus-setup.md).
 
