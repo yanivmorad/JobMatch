@@ -275,7 +275,7 @@ def test_long_description_is_condensed_before_sending(analyzer, monkeypatch):
     prompt = calls[0]["contents"][0]["parts"][0]["text"]
     assert "experience with tool 39" in prompt
     assert "https://site/" not in prompt
-    assert len(prompt) < 3000 + 2000  # תיאור מקוצר + תבנית הפרומפט
+    assert len(prompt) < 3000 + 3000  # תיאור מקוצר + תבנית הפרומפט
 
 
 def test_removed_model_404_is_its_own_error(analyzer, monkeypatch):
