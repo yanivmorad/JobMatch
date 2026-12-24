@@ -27,6 +27,7 @@ from db.jobs_repository import (
 )
 from db.postgres import APPLIED_STATUSES
 from models.job_models import AgentApplicationStatusValue, AgentJobStatusValue
+from services.profile_service import set_profile
 
 pytestmark = pytest.mark.db
 
@@ -774,7 +775,10 @@ def _analysis(score, recommendation="להגיש", summary="סיכום קצר ש�
 async def _analyzed_job(url, score, source="test", **analysis):
     job_id = await add_new_job(url, source=source)
     pool = await postgres.get_pool()
-    await pool.execute("UPDATE jobs SET full_description = $2 WHERE id = $1", job_id, SECRET_DESCRIPTION)
+    # ANALYZING: כמו שה-worker תופס את המשרה. finish_analysis לא כותב על סטטוס אחר
+    await pool.execute(
+        "UPDATE jobs SET full_description = $2, status = 'ANALYZING' WHERE id = $1", job_id, SECRET_DESCRIPTION
+    )
     await finish_analysis(job_id, _analysis(score, **analysis))
     return job_id
 
@@ -1106,6 +1110,48 @@ async def test_ready_to_apply_treats_null_decision_columns_as_undecided(db):
     async with _client() as client:
         token = (await _create_token(client))["token"]
         assert (await _job(client, token, job_id))["ready_to_apply"] is True
+
+
+@pytest.mark.parametrize("key", ["resume", "context"])
+async def test_profile_change_revokes_ready_until_new_analysis(db, key):
+    """האישור ניתן מול פרופיל מסוים: שינוי בקורות החיים או בהעדפות מבטל אותו, וניתוח חדש מחזיר אותו."""
+    await set_profile("resume", "קורות חיים")
+    await set_profile("context", "העדפות")
+    job_id = await _job_with_analysis("https://jobs.example.com/r/profile", _new_analysis())
+    pool = await postgres.get_pool()
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+
+        async def ready():
+            field = (await _job(client, token, job_id))["ready_to_apply"]
+            listed = (await _get_jobs(client, token, ready_to_apply="true")).json()
+            assert [j["id"] for j in listed] == ([job_id] if field else [])  # השדה והפילטר תמיד מסכימים
+            return field
+
+        assert await ready() is True
+        await set_profile(key, "תוכן חדש")
+        assert await ready() is False
+        await pool.execute("UPDATE jobs SET status = 'ANALYZING' WHERE id = $1", job_id)
+        await finish_analysis(job_id, _new_analysis())
+        assert await ready() is True
+
+
+@pytest.mark.parametrize(
+    "change, expected",
+    [
+        ("UPDATE jobs SET analyzed_at = NULL", False),
+        ("INSERT INTO profile (key, content, updated_at) SELECT 'resume', 'x', analyzed_at FROM jobs", False),
+        ("INSERT INTO profile (key, content, updated_at) VALUES ('resume', 'x', NULL)", True),  # שורה מלפני העמודה
+        ("INSERT INTO profile (key, content, updated_at) VALUES ('other', 'x', NOW() + INTERVAL '1 day')", True),
+    ],
+)
+async def test_ready_to_apply_profile_edge_cases(db, change, expected):
+    job_id = await _job_with_analysis("https://jobs.example.com/r/edge", _new_analysis())
+    await (await postgres.get_pool()).execute(change)
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        assert (await _job(client, token, job_id))["ready_to_apply"] is expected
+        assert len((await _get_jobs(client, token, ready_to_apply="true")).json()) == int(expected)
 
 
 async def test_old_analysis_and_not_analyzed_job(db):

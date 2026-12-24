@@ -11,6 +11,7 @@ from db.jobs_repository import (
     add_new_job,
     clear_archived_jobs,
     delete_job_by_url,
+    finish_analysis,
     get_job_by_id,
     get_job_by_url,
     manual_update_job_content,
@@ -55,6 +56,43 @@ async def test_get_job_by_id_flattens_analysis(db, raw_conn):
 
 async def test_get_job_by_id_missing_returns_none(db):
     assert await get_job_by_id(999999) is None
+
+
+# --- finish_analysis: תוצאה ישנה לא דורסת שינוי שקרה באמצע הניתוח (T51) ---
+
+RESULT = {"company": "Old Co", "job_title": "Old Title", "suitability_score": 95}
+
+
+async def test_finish_analysis_completes_a_job_in_analysis(db):
+    job = await _job()
+    await requeue_job(job["id"], "ANALYZING")
+    assert await finish_analysis(job["id"], RESULT) is True
+    got = await get_job_by_url(URL)
+    assert got["status"] == "COMPLETED" and got["suitability_score"] == 95 and got["analyzed_at"]
+
+
+async def test_finish_analysis_does_not_override_manual_edit(db):
+    """באג: המשתמש ערך את התיאור בזמן הניתוח, והציון של התיאור הישן סימן את המשרה COMPLETED."""
+    job = await _job()
+    await requeue_job(job["id"], "ANALYZING")
+    await update_manual_job(URL, "Acme", "QA", "תיאור חדש")
+    assert await finish_analysis(job["id"], RESULT) is False
+    got = await get_job_by_url(URL)
+    assert got["status"] == "WAITING_FOR_AI" and got["full_description"] == "תיאור חדש"
+    assert got["analysis_result"] is None and got["analyzed_at"] is None
+
+
+@pytest.mark.parametrize("status", ["WAITING_FOR_SCRAPE", "WAITING_FOR_AI", "COMPLETED", "FAILED_ANALYSIS"])
+async def test_finish_analysis_ignores_a_job_that_left_analysis(db, status):
+    job = await _job()
+    await requeue_job(job["id"], status)
+    assert await finish_analysis(job["id"], RESULT) is False
+    got = await get_job_by_url(URL)
+    assert got["status"] == status and got["analysis_result"] is None and got["company"] != "Old Co"
+
+
+async def test_finish_analysis_of_a_deleted_job_returns_false(db):
+    assert await finish_analysis(999999, RESULT) is False
 
 
 # --- update_manual_job ---
