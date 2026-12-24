@@ -23,7 +23,7 @@ from db.jobs_repository import (
     update_user_action,
 )
 from db.postgres import APPLIED_STATUSES
-from models.job_models import AgentApplicationStatusValue
+from models.job_models import AgentApplicationStatusValue, AgentJobStatusValue
 
 pytestmark = pytest.mark.db
 
@@ -284,7 +284,7 @@ async def test_update_status_validation(db):
 
 async def test_agent_has_no_other_routes(db):
     """אין delete ואין גישה לפרופיל דרך /agent/v1. instructions ו-openapi.json פתוחים (T40). intake: רק POST /jobs (T43).
-    סימון "הוגש": רק POST /jobs/{id}/applied (T46)."""
+    סימון "הוגש": POST /jobs/{id}/applied (T46). כל סטטוס לכל משרה: POST /jobs/{id}/status (T47)."""
     agent_paths = {
         (m, r.path) for r in server.app.routes if getattr(r, "path", "").startswith("/agent/")
         for m in getattr(r, "methods", ())
@@ -296,6 +296,7 @@ async def test_agent_has_no_other_routes(db):
         ("POST", "/agent/v1/jobs"),
         ("GET", "/agent/v1/jobs"),
         ("POST", "/agent/v1/jobs/{job_id}/applied"),
+        ("POST", "/agent/v1/jobs/{job_id}/status"),
         ("GET", "/agent/v1/instructions"),
         ("GET", "/agent/v1/openapi.json"),
     }
@@ -308,7 +309,8 @@ def test_agent_routes_are_documented():
         if path.startswith("/agent/v1"):
             for op in ops.values():
                 assert op.get("description") or op.get("summary"), path
-    for model in ("AgentStatusUpdate", "AgentMarkApplied", "AgentJobsSubmit", "AgentJob"):
+    for model in ("AgentStatusUpdate", "AgentMarkApplied", "AgentJobStatusUpdate", "AgentJobsSubmit", "AgentJob",
+                  "AgentJobStatusResult"):
         body = schema["components"]["schemas"][model]["properties"]
         assert all(field.get("description") for field in body.values()), model
 
@@ -403,6 +405,9 @@ async def test_instructions_are_public_markdown():
         "http://test/agent/v1/openapi.json",
         "http://test/agent/v1/jobs",
         "http://test/agent/v1/jobs/{id}/applied",
+        "http://test/agent/v1/jobs/{id}/status",
+        "previous_status",
+        "not_relevant",
         "found_by",
         "applied_at",
         "401",
@@ -453,6 +458,7 @@ async def test_agent_openapi_is_public_and_only_agent_routes():
         "/agent/v1/applications/{job_id}/status",
         "/agent/v1/jobs",
         "/agent/v1/jobs/{job_id}/applied",
+        "/agent/v1/jobs/{job_id}/status",
     }
     assert "/api/" not in r.text and "/webhooks" not in r.text
     # האימות מתואר כ-security scheme, לא כפרמטרים של header בכל נתיב
@@ -472,7 +478,7 @@ async def test_protected_agent_routes_still_need_token():
             if getattr(r, "path", "").startswith("/agent/v1") and r.path not in PUBLIC_AGENT_PATHS
             for m in getattr(r, "methods", ())
         ]
-        assert len(protected) == 6
+        assert len(protected) == 7
         for method, path in protected:
             url = path.replace("{job_id}", "1")
             body = {"status": "rejected", "text": "https://jobs.example.com/x"} if method == "POST" else None
@@ -1097,6 +1103,18 @@ async def test_mark_applied_never_overrides_not_relevant(db, how):
     assert await get_job_by_url(url) == before
 
 
+async def _wait_until_blocked(conn):
+    """מחכה עד שבקשה אחרת באמת ממתינה לנעילת השורה שהטרנזקציה של conn מחזיקה."""
+    for _ in range(100):
+        if await conn.fetchval(
+            "SELECT COUNT(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid) "
+            "WHERE NOT l.granted AND a.datname = current_database()"
+        ):
+            return
+        await asyncio.sleep(0.02)
+    pytest.fail("הבקשה לא הגיעה להמתנה לנעילה")
+
+
 async def test_mark_applied_does_not_override_concurrent_user_decision(db):
     """המשתמש מסמן "לא רלוונטי" בזמן שהבקשה של הסוכן מחכה לנעילת השורה: ההחלטה של המשתמש נשארת."""
     url = "https://jobs.example/mark/race"
@@ -1111,15 +1129,7 @@ async def test_mark_applied_does_not_override_concurrent_user_decision(db):
                 "UPDATE jobs SET application_status = 'not_relevant', user_action = 'ignored' WHERE id = $1", job_id
             )
             request = asyncio.create_task(_mark_applied(client, token, job_id))
-            for _ in range(100):  # עד שהבקשה באמת מחכה לנעילה
-                if await conn.fetchval(
-                    "SELECT COUNT(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid) "
-                    "WHERE NOT l.granted AND a.datname = current_database()"
-                ):
-                    break
-                await asyncio.sleep(0.02)
-            else:
-                pytest.fail("הבקשה לא הגיעה להמתנה לנעילה")
+            await _wait_until_blocked(conn)
             await tx.commit()
         r = await request
     assert r.status_code == 409, r.text
@@ -1152,3 +1162,274 @@ async def test_mark_applied_note_of_500_chars_is_ok(db):
         token = (await _create_token(client))["token"]
         r = await _mark_applied(client, token, job_id, json={"note": "x" * 500})
     assert r.status_code == 200 and r.json()["agent_note"] == "x" * 500
+
+
+# --- T47: POST /agent/v1/jobs/{id}/status (הסוכן מעביר כל משרה לכל סטטוס) ---
+
+ALL_STATUSES = [s.value for s in ApplicationStatus]
+AGENT_JOB_STATUS_FIELDS = AGENT_JOB_FIELDS | {"previous_status", "applied_at", "agent_note", "agent_updated_at"}
+
+
+async def _set_status(client, token, job_id, status, **body):
+    return await client.post(f"/agent/v1/jobs/{job_id}/status", headers=_bearer(token), json={"status": status, **body})
+
+
+async def _job_in_status(url, status):
+    """משרה שהמשתמש העביר ל-status מהדשבורד. applied_at (כשיש) הוא תאריך קבוע בעבר, כדי לזהות אם השתנה."""
+    job_id = await _new_job(url)
+    await update_application_status(url, ApplicationStatus(status))
+    pool = await postgres.get_pool()
+    await pool.execute(
+        "UPDATE jobs SET applied_at = '2026-01-02T03:04:05Z' WHERE id = $1 AND application_status = ANY($2::text[])",
+        job_id, list(APPLIED_STATUSES),
+    )
+    return job_id
+
+
+def test_agent_job_statuses_match_application_status_enum():
+    assert set(get_args(AgentJobStatusValue)) == set(ALL_STATUSES)
+
+
+@pytest.mark.parametrize("target", ALL_STATUSES)
+async def test_set_status_from_any_status_has_same_effects_as_dashboard(db, target):
+    """כל מעבר מותר, גם על החלטה של המשתמש, ו-user_action / is_archived / applied_at זהים לעדכון מהדשבורד."""
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        for source in ALL_STATUSES:
+            if source == target:
+                continue
+            agent_url, user_url = f"https://jobs.example/any/{source}/agent", f"https://jobs.example/any/{source}/user"
+            job_id = await _job_in_status(agent_url, source)
+            await _job_in_status(user_url, source)
+            before = await get_job_by_url(agent_url)
+            assert await update_application_status(user_url, ApplicationStatus(target))
+            r = await _set_status(client, token, job_id, target)
+            assert r.status_code == 200, (source, r.text)
+            body = r.json()
+            assert set(body) == AGENT_JOB_STATUS_FIELDS
+            assert (body["previous_status"], body["application_status"]) == (source, target)
+            assert body["applied"] is (target in APPLIED_STATUSES)
+
+            by_agent, by_user = await get_job_by_url(agent_url), await get_job_by_url(user_url)
+            for column in ("application_status", "user_action", "is_archived"):
+                assert by_agent[column] == by_user[column], (source, column)
+            assert (by_agent["applied_at"] is None) == (by_user["applied_at"] is None), source
+            if before["applied_at"]:  # תאריך הגשה קיים נשמר או מתאפס, בדיוק כמו בדשבורד
+                assert by_agent["applied_at"] == by_user["applied_at"], source
+            assert body["user_action"] == by_agent["user_action"]
+            assert (body["applied_at"] is None) == (by_agent["applied_at"] is None)
+            assert by_agent["agent_updated_at"] and body["agent_updated_at"]
+            assert by_agent["status"] == before["status"]  # הצינור לא מושפע
+
+
+@pytest.mark.parametrize("status", ALL_STATUSES)
+async def test_set_same_status_changes_nothing_without_note(db, status):
+    url = "https://jobs.example/same"
+    job_id = await _job_in_status(url, status)
+    pool = await postgres.get_pool()
+    await pool.execute(
+        "UPDATE jobs SET agent_note = 'הערה קודמת', agent_updated_at = '2026-02-02T00:00:00Z' WHERE id = $1", job_id
+    )
+    before = await get_job_by_url(url)
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        for note in ({}, {"note": None}, {"note": "   "}):
+            r = await _set_status(client, token, job_id, status, **note)
+            assert r.status_code == 200, r.text
+            assert r.json()["previous_status"] == r.json()["application_status"] == status
+            assert r.json()["agent_note"] == "הערה קודמת"
+        assert await get_job_by_url(url) == before
+
+        r = await _set_status(client, token, job_id, status, note="חדשה", evidence_date="2026-12-01")
+    assert r.json()["agent_note"] == "2026-12-01: חדשה"
+    after = await get_job_by_url(url)
+    assert after["agent_note"] == "2026-12-01: חדשה" and after["agent_updated_at"] > before["agent_updated_at"]
+    changed = {k for k in before if before[k] != after[k]}
+    assert changed == {"agent_note", "agent_updated_at", "updated_at"}  # updated_at: הטריגר של הטבלה
+
+
+@pytest.mark.parametrize("archived", [True, False])
+async def test_set_same_status_keeps_manual_archive_choice(db, archived):
+    """המשתמש בחר בעצמו אם ההגשה בארכיון: סימון חוזר של אותו סטטוס לא הופך את הבחירה."""
+    url = "https://jobs.example/same/archive"
+    job_id = await _new_job(url)
+    for status in (ApplicationStatus.APPLIED, ApplicationStatus.REJECTED):
+        await update_application_status(url, status, archived)
+        before = await get_job_by_url(url)
+        async with _client() as client:
+            token = (await _create_token(client))["token"]
+            assert (await _set_status(client, token, job_id, status.value)).status_code == 200
+        assert await get_job_by_url(url) == before
+
+
+@pytest.mark.parametrize(
+    "user_action, archived", [("stale", True), ("archive", True), ("ignored", True), ("ignored", False), ("none", True)]
+)
+@pytest.mark.parametrize("app_status", ["pending", None])
+async def test_set_pending_returns_undecided_job_to_feed(db, user_action, archived, app_status):
+    """application_status כבר pending (או NULL), אבל המשרה לא בפיד: pending מחזיר אותה."""
+    url = "https://jobs.example/back"
+    job_id = await _new_job(url)
+    pool = await postgres.get_pool()
+    await pool.execute(
+        "UPDATE jobs SET user_action = $2, is_archived = $3, application_status = $4 WHERE id = $1",
+        job_id, user_action, archived, app_status,
+    )
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        r = await _set_status(client, token, job_id, "pending")
+        assert r.status_code == 200, r.text
+        assert r.json()["previous_status"] == r.json()["application_status"] == "pending"
+        assert [j["id"] for j in (await _get_jobs(client, token, not_applied="true")).json()] == [job_id]
+    job = await get_job_by_url(url)
+    assert (job["application_status"], job["user_action"], job["is_archived"]) == ("pending", "none", False)
+    assert job["applied_at"] is None and job["agent_updated_at"]
+
+
+async def test_set_status_treats_null_status_as_pending(db):
+    url = "https://jobs.example/null"
+    job_id = await _new_job(url)
+    pool = await postgres.get_pool()
+    await pool.execute("UPDATE jobs SET application_status = NULL, user_action = NULL WHERE id = $1", job_id)
+    before = await get_job_by_url(url)
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        r = await _set_status(client, token, job_id, "pending")
+        assert r.status_code == 200, r.text
+        assert r.json()["previous_status"] == r.json()["application_status"] == "pending"
+        assert await get_job_by_url(url) == before  # כבר בפיד: שום עמודה לא משתנה
+        r = await _set_status(client, token, job_id, "applied")
+    assert r.json()["previous_status"] == "pending" and r.json()["application_status"] == "applied"
+
+
+async def test_set_status_note_belongs_to_its_status(db):
+    """מעבר סטטוס בלי הערה מאפס את ההערה של הסטטוס הקודם. עם הערה: מחליף. agent_reason לא משתנה."""
+    url = "https://jobs.example.com/note/1"
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        job_id = await _agent_submitted_job(client, token, url)
+        reason = (await get_job_by_url(url))["agent_reason"]
+        r = await _set_status(client, token, job_id, "rejected", note="  מייל דחייה  ", evidence_date="2026-12-01")
+        assert r.json()["agent_note"] == "2026-12-01: מייל דחייה"
+        r = await _set_status(client, token, job_id, "applied")
+        assert r.json()["agent_note"] is None and r.json()["agent_updated_at"]
+        assert (await get_job_by_url(url))["agent_note"] is None
+        r = await _set_status(client, token, job_id, "interview", evidence_date="2026-12-05")
+        assert r.json()["agent_note"] == "2026-12-05"
+    assert reason and r.json()["agent_reason"] == reason
+
+
+async def test_set_status_previous_status_is_correct_under_race(db):
+    """המשתמש משנה סטטוס בזמן שהבקשה של הסוכן מחכה לנעילה: previous_status הוא מה שהמשתמש שמר."""
+    url = "https://jobs.example/race"
+    job_id = await _new_job(url)
+    pool = await postgres.get_pool()
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        async with pool.acquire() as conn:
+            tx = conn.transaction()
+            await tx.start()
+            await conn.execute("UPDATE jobs SET application_status = 'interview', applied_at = NOW() WHERE id = $1", job_id)
+            request = asyncio.create_task(_set_status(client, token, job_id, "rejected"))
+            await _wait_until_blocked(conn)
+            await tx.commit()
+        r = await request
+    assert r.status_code == 200, r.text
+    assert r.json()["previous_status"] == "interview" and r.json()["application_status"] == "rejected"
+
+
+async def test_set_status_response_has_no_sensitive_fields(db):
+    job_id = await _analyzed_job("https://jobs.example.com/secret", 87)
+    pool = await postgres.get_pool()
+    await pool.execute(
+        "UPDATE jobs SET manual_text = 'SECRET-MANUAL-TEXT', error_log = $2 WHERE id = $1", job_id, SECRET_ERROR
+    )
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        for status in ("not_relevant", "not_relevant", "pending"):
+            r = await _set_status(client, token, job_id, status)
+            assert r.status_code == 200, r.text
+            assert set(r.json()) == AGENT_JOB_STATUS_FIELDS and r.json()["score"] == 87
+            for secret in (SECRET_DESCRIPTION, SECRET_GAP, SECRET_BLOCKER, SECRET_MESSAGE, SECRET_ERROR,
+                           "SECRET-MANUAL-TEXT", "acceptance_probability"):
+                assert secret not in r.text, secret
+
+
+async def test_set_status_errors(db, monkeypatch):
+    url = "https://jobs.example/status/errors"
+    job_id = await _new_job(url)
+    before = await get_job_by_url(url)
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        r = await _set_status(client, token, 99999, "applied")
+        assert r.status_code == 404 and r.json()["detail"] == "Job not found"
+        for bad in ("hired", "", "APPLIED", None, "ignored"):
+            assert (await _set_status(client, token, job_id, bad)).status_code == 422, bad
+        assert (await _set_status(client, token, job_id, "applied", note="x" * 501)).status_code == 422
+        assert (await _set_status(client, token, job_id, "applied", evidence_date="1/12/2026")).status_code == 422
+        no_status = await client.post(f"/agent/v1/jobs/{job_id}/status", headers=_bearer(token), json={"note": "x"})
+        assert no_status.status_code == 422
+        for bad_id in (0, 2**31, "abc"):
+            assert (await _set_status(client, token, bad_id, "applied")).status_code == 422, bad_id
+        r = await client.post(f"/agent/v1/jobs/{job_id}/status", json={"status": "applied"})
+        assert r.status_code == 401
+        monkeypatch.setenv("API_TOKEN", MAIN_TOKEN)
+        assert (await _set_status(client, MAIN_TOKEN, job_id, "applied")).status_code == 401
+        pool = await postgres.get_pool()
+        await pool.execute("UPDATE agent_tokens SET scopes = ARRAY['applications:read', 'jobs:write']")
+        assert (await _set_status(client, token, job_id, "applied")).status_code == 403
+    assert await get_job_by_url(url) == before
+
+
+async def test_set_status_works_with_tokens_created_before_jobs_write(db):
+    """בלי scope חדש: applications:write קיים בכל טוקן, גם ישן."""
+    job_id = await _new_job("https://jobs.example/status/old-token")
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        pool = await postgres.get_pool()
+        await pool.execute(f"UPDATE agent_tokens SET scopes = {OLD_DEFAULT_SCOPES}")
+        assert (await _set_status(client, token, job_id, "not_relevant")).status_code == 200
+
+
+@pytest.mark.parametrize("target", list(APPLIED_STATUSES))
+async def test_update_application_status_between_all_five_statuses(db, target):
+    """POST /applications/{id}/status: כל מעבר בין חמשת הסטטוסים, קדימה ואחורה."""
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        for source in APPLIED_STATUSES:
+            url = f"https://jobs.example/five/{source}"
+            job_id = await _job_in_status(url, source)
+            r = await client.post(
+                f"/agent/v1/applications/{job_id}/status", json={"status": target}, headers=_bearer(token)
+            )
+            assert r.status_code == 200, (source, r.text)
+            assert r.json()["application_status"] == target
+            job = await get_job_by_url(url)
+            assert job["application_status"] == target
+            assert job["is_archived"] is (target in ("rejected", "ghosted")), source
+
+
+async def test_not_relevant_and_undo_scenario(db):
+    """תרחיש הקבלה: שתי משרות מסומנות "לא רלוונטי" ויורדות מהרשימה, אחת חוזרת, והשנייה חסומה ב-/applied."""
+    first = await _analyzed_job("https://jobs.example.com/q/1", 75)
+    second = await _analyzed_job("https://jobs.example.com/q/2", 65)
+    ids = f"{first},{second}"
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+
+        async def scores(**params):
+            return {j["id"]: j["score"] for j in (await _get_jobs(client, token, **params)).json()}
+
+        assert await scores(ids=ids) == {first: 75, second: 65}
+        assert set(await scores(not_applied="true")) == {first, second}
+        for job_id in (first, second):
+            assert (await _set_status(client, token, job_id, "not_relevant")).status_code == 200
+        jobs = (await _get_jobs(client, token, ids=ids)).json()
+        assert {(j["application_status"], j["user_action"]) for j in jobs} == {("not_relevant", "ignored")}
+        assert await scores(not_applied="true") == {}
+
+        r = await _set_status(client, token, first, "pending")
+        assert r.json()["previous_status"] == "not_relevant" and r.json()["user_action"] == "none"
+        assert await scores(not_applied="true") == {first: 75}
+        assert (await _mark_applied(client, token, second)).status_code == 409
+        assert (await _mark_applied(client, token, first)).status_code == 200
