@@ -559,3 +559,45 @@ async def test_404_of_the_primary_before_the_second_check_is_provisional(db):
     result = await _run_until_done(url, _clock_pool(_Clock(), main, backup))
     assert result["suitability_score"] == 90 and result["model"] == "main"
     assert result["provisional"] is True and result["ready_to_apply"] is False
+
+
+# --- הפרופיל השתנה באמצע הניתוח ---
+
+
+class _ProfileEditor(_Script):
+    """המשתמש שומר פרופיל חדש בזמן הקריאה מספר edit_at למודל."""
+
+    def __init__(self, key, edit_at, *outcomes):
+        super().__init__("main", *outcomes)
+        self.key, self.edit_at, self.seen = key, edit_at, []
+        self.loop = asyncio.get_running_loop()
+
+    def analyze(self, resume, context, job):
+        from services.profile_service import set_profile
+
+        self.seen.append((resume, context))
+        result = super().analyze(resume, context, job)
+        if self.calls == self.edit_at:
+            asyncio.run_coroutine_threadsafe(set_profile(self.key, "new text"), self.loop).result(10)
+        return result
+
+
+@pytest.mark.parametrize("key", ["resume", "context"])
+@pytest.mark.parametrize("edit_at", [1, 2])  # בזמן הניתוח הראשון / בזמן הבדיקה השנייה
+async def test_profile_change_during_the_analysis_starts_over_with_the_new_profile(db, key, edit_at):
+    url = await _ai_job()
+    main = _ProfileEditor(key, edit_at, _scored(90))
+    pool = _clock_pool(_Clock(), main)
+
+    await worker_manager.analyze_next(pool)
+    row = await get_job_by_url(url)
+    assert row["status"] == "WAITING_FOR_AI" and row["retry_count"] == 0
+    assert row["analysis_result"] is None
+    assert worker_manager._awaiting_second_check == {}
+
+    await worker_manager.analyze_next(pool)  # הפרופיל לא השתנה שוב: נגמר, בלי לולאה
+    assert (await _analysis(url))["ready_to_apply"] is True
+    assert main.calls == 4  # שני ניתוחים מחדש
+    index = 0 if key == "resume" else 1
+    assert [seen[index] for seen in main.seen[2:]] == ["new text", "new text"]
+    assert await worker_manager.analyze_next(pool) is False
