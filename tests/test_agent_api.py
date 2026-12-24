@@ -1043,6 +1043,32 @@ async def test_ready_to_apply_needs_boolean_true(db, value):
         assert (await _get_jobs(client, token, ready_to_apply="true")).json() == []
 
 
+@pytest.mark.parametrize(
+    "field, value",
+    [("provisional", v) for v in (True, "false", 0, None, [])]
+    + [("hard_filter_hits", v) for v in (["6+ שנים"], "", "text", {}, None, False)]
+    + [("recommendation", v) for v in ("לא להגיש", "", " להגיש", None, True, ["להגיש"])],
+)
+async def test_ready_to_apply_needs_consistent_analysis(db, field, value):
+    """הגנה בעומק: ready_to_apply=true בניתוח לא מספיק כששדה אחר בו סותר אותו או מטיפוס לא צפוי."""
+    job_id = await _job_with_analysis("https://jobs.example.com/r/deep", _new_analysis(**{field: value}))
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        assert (await _job(client, token, job_id))["ready_to_apply"] is False
+        assert (await _get_jobs(client, token, ready_to_apply="true")).json() == []
+
+
+@pytest.mark.parametrize("missing, ready", [("provisional", True), ("hard_filter_hits", True), ("recommendation", False)])
+async def test_ready_to_apply_with_missing_analysis_field(db, missing, ready):
+    analysis = _new_analysis()
+    del analysis[missing]
+    job_id = await _job_with_analysis("https://jobs.example.com/r/miss", analysis)
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        assert (await _job(client, token, job_id))["ready_to_apply"] is ready
+        assert len((await _get_jobs(client, token, ready_to_apply="true")).json()) == int(ready)
+
+
 @pytest.mark.parametrize("app_status", [s.value for s in ApplicationStatus if s != ApplicationStatus.PENDING])
 async def test_ready_to_apply_is_false_after_any_decision(db, app_status):
     url = "https://jobs.example.com/r/decided"
