@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Literal, Optional, Sequence
 
 import requests
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 try:
     from services.description import DEFAULT_MAX_CHARS, condense_description
@@ -94,6 +94,7 @@ class ModelAnswer(BaseModel):
     required_years: Optional[float] = Field(None, ge=0)
     showstoppers: List[str]
     gap_analysis: List[str]
+    role_category: Optional[str] = None
     hard_filter_hits: List[str]
     score_min: Optional[int] = Field(None, ge=0, le=100)
     score_max: Optional[int] = Field(None, ge=0, le=100)
@@ -118,6 +119,12 @@ class ModelAnswer(BaseModel):
     def _drop_empty_hits(cls, v):
         return [h.strip() for h in v if h.strip().strip(".").lower() not in _NO_HIT]
 
+    @model_validator(mode="after")
+    def _swap_reversed_range(self):
+        if self.score_min and self.score_max and self.score_min > self.score_max:
+            self.score_min, self.score_max = self.score_max, self.score_min
+        return self
+
 
 _STRING, _STRINGS = {"type": "STRING"}, {"type": "ARRAY", "items": {"type": "STRING"}}
 _INTEGER = {"type": "INTEGER"}
@@ -132,6 +139,7 @@ RESPONSE_SCHEMA = {
         "required_years": {"type": "NUMBER", "nullable": True},
         "showstoppers": _STRINGS,
         "gap_analysis": _STRINGS,
+        "role_category": {**_STRING, "nullable": True},
         "hard_filter_hits": _STRINGS,
         "score_min": {**_INTEGER, "nullable": True},
         "score_max": {**_INTEGER, "nullable": True},
@@ -149,8 +157,8 @@ RESPONSE_SCHEMA = {
 #
 #   1. בסיס = 0.6 * technical_fit + 0.4 * acceptance_probability (מעוגל)
 #   2. כלל סינון קשיח הופר   -> min(בסיס, 59, score_max), בלי העלאה ל-score_min
-#   3. אחרת, טווח מההקשר     -> נחתך ל-[score_min, score_max]. ההעלאה ל-score_min נעצרת ב-READY_SCORE:
-#      טווח גבוה לא הופך לבדו משרה בינונית ל"מוכנה להגשה"
+#   3. אחרת, טווח מההקשר     -> נחתך ל-[score_min, score_max]. ההעלאה ל-score_min רק כשההמלצה "להגיש"
+#      והטווח צוטט מההקשר (build_result), ונעצרת ב-READY_SCORE: טווח גבוה לא הופך לבדו משרה בינונית ל"מוכנה להגשה"
 #   4. המלצה "לא להגיש"      -> לכל היותר 79
 #   ציון מתחת ל-60 -> ההמלצה תמיד "לא להגיש" (build_result)
 
@@ -174,11 +182,9 @@ def compute_score(
     """הציון הסופי, לפי הנוסחה שמעל."""
     score = (FIT_WEIGHT * technical_fit + (100 - FIT_WEIGHT) * acceptance_probability + 50) // 100
     low, high = score_min or 0, score_max or 100  # 0 בתור מקסימום = המודל התכוון ל"אין טווח"
-    if low > high:
-        low, high = high, low
     if hard_filter_hits:
         score = min(score, HARD_FILTER_MAX_SCORE)
-    else:
+    elif recommendation == "להגיש":
         score = max(score, min(low, READY_SCORE))
     score = min(score, high)
     if recommendation != "להגיש":
@@ -202,8 +208,20 @@ def is_ready_to_apply(result: Dict[str, Any]) -> bool:
     )
 
 
-def build_result(answer: ModelAnswer) -> Dict[str, Any]:
-    """תשובת המודל + הציון הסופי ושדות החוזה, לפני בדיקה שנייה."""
+def _is_quoted(quote: Optional[str], source: str) -> bool:
+    """האם quote מופיע ב-source מילה במילה (בלי להקפיד על רישיות, פיסוק ורווחים)."""
+    quote, source = (" ".join(re.findall(r"\w+", t or "")).lower() for t in (quote, source))
+    return bool(quote) and f" {quote} " in f" {source} "
+
+
+def build_result(answer: ModelAnswer, context: str = "") -> Dict[str, Any]:
+    """
+    תשובת המודל + הציון הסופי ושדות החוזה, לפני בדיקה שנייה.
+    score_min מעלה ציון, ולכן נשמר רק אם role_category הוא ציטוט אמיתי מההקשר (המודל הצמיד לפעמים
+    לקטגוריה טווח של קטגוריה אחרת). score_max רק מוריד, ונשמר תמיד.
+    """
+    if not _is_quoted(answer.role_category, context):
+        answer = answer.model_copy(update={"score_min": None})
     result = answer.model_dump()
     result["suitability_score"] = score = compute_score(
         answer.technical_fit, answer.acceptance_probability, answer.hard_filter_hits,
@@ -212,6 +230,18 @@ def build_result(answer: ModelAnswer) -> Dict[str, Any]:
     if score <= HARD_FILTER_MAX_SCORE:
         result["recommendation"] = "לא להגיש"
     result.update(provisional=False, second_check=None, ready_to_apply=False)
+    return result
+
+
+def merge_second_check(first: Dict[str, Any], second: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    בדיקה שנייה (T52): נשמר הניתוח הנמוך מהשניים, עם התוכן שלו (המלצה, חוסמים), ו-second_check מתעד
+    מה נתן הניתוח השני ומה הפער.
+    """
+    a, b = first["suitability_score"], second["suitability_score"]
+    result = dict(second if b < a else first)
+    result["second_check"] = {"model": second.get("model"), "score": b, "gap": abs(a - b)}
+    result["ready_to_apply"] = is_ready_to_apply(result)
     return result
 
 
@@ -270,9 +300,10 @@ def build_prompt(resume: str, context: str, job_data: Dict[str, Any]) -> str:
   "required_years": מינימום שנות הניסיון שנדרש כחובה, או null,
   "showstoppers": ["חוסמים: דרישות חובה שאין למועמד"],
   "gap_analysis": ["פערים מקצועיים שניתן לגשר עליהם"],
+  "role_category": "הקטגוריה בהקשר שהתפקיד שייך אליה, עם טווח הציון שכתוב לה שם, או null",
   "hard_filter_hits": ["כללים פוסלים מההקשר שהמשרה נופלת בהם"],
-  "score_min": מספר או null,
-  "score_max": מספר או null,
+  "score_min": הגבול התחתון של הטווח ב-role_category, או null,
+  "score_max": הגבול העליון של הטווח ב-role_category, או null,
   "technical_fit": 0-100,
   "acceptance_probability": 0-100,
   "recommendation": "להגיש / לא להגיש",
@@ -283,10 +314,13 @@ def build_prompt(resume: str, context: str, job_data: Dict[str, Any]) -> str:
 אם שם החברה או שם התפקיד לא מופיעים בתיאור המשרה ולא בפרטים הידועים - החזר עבורם "לא צוין". אל תמציא.
 
 ### כללים וציונים:
-הכללים שבהקשר/העדפות (סעיף 2) גוברים על ההוראות הכלליות כאן. עבור עליהם אחד אחד מול דרישות החובה:
+הכללים שבהקשר/העדפות (סעיף 2) גוברים על ההוראות הכלליות כאן. עבור עליהם אחד אחד מול דרישות החובה
+("יתרון", "מועדף" או "מתאים במיוחד ל..." הם לא דרישת חובה):
+- role_category: אם ההקשר מחלק תפקידים לסוגים / דרגים, הסוג שמתאר בדיוק את התפקיד הזה ושכל תנאיו
+  מתקיימים, מצוטט עם הטווח שלו. אין סוג כזה: null. אל תבחר את הקרוב ביותר.
 - hard_filter_hits: כל כלל שלפיו משרה כזו נפסלת, או שלמועמד אין בה סיכוי, ושתנאיו מתקיימים בתיאור.
   לכל כלל: הכלל בקצרה והציטוט מהתיאור. כלל שלא הופר, או שיש ספק אם הופר, לא נכנס. אין כאלה: [].
-- score_min / score_max: רק אם ההקשר כותב במפורש טווח ציון לסוג התפקיד הזה. אחרת null. אל תסיק טווח.
+- score_min / score_max: הטווח שההקשר כותב במפורש לסוג הזה. לא כתוב טווח: null. אל תסיק טווח.
 - technical_fit: כמה מהדרישות המקצועיות המועמד מכסה בפועל.
 - acceptance_probability: הסיכוי הריאלי להגיע לראיון, לפי דרישות החובה, שנות הניסיון והכללים שבהקשר.
 - אם ההקשר מדבר על suitability_score: הוא מחושב מחוץ אליך מהשדות האלה. אל תחזיר אותו.
@@ -419,7 +453,7 @@ class JobAnalyzer:
         for attempt in range(1, VALIDATION_ATTEMPTS + 1):
             text = self._call(payload)  # 429 / 5xx / 4xx עולים ישר ל-worker
             try:
-                result = build_result(ModelAnswer.model_validate(json.loads(text)))
+                result = build_result(ModelAnswer.model_validate(json.loads(text)), context)
                 result["url"] = job_data.get("url")
                 result["model"] = self.model_name  # ציונים של מודלים שונים לא בהכרח ברי-השוואה
                 return result

@@ -118,3 +118,27 @@ async def test_profile_comes_from_the_db_table(db, script, fake_run, monkeypatch
 
     calls = [c for a in _FakeAnalyzer.instances for c in a.calls]
     assert calls == [("קו״ח שנשמרו בלשונית הפרופיל", "הקשר שנשמר בלשונית הפרופיל", "https://jobs.example/1")]
+
+
+# --- compare_scoring.py (T49): מונה הקריאות הקשיח ---
+
+
+def test_compare_scoring_stops_at_the_call_limit_across_runs(tmp_path):
+    spec = importlib.util.spec_from_file_location("compare_scoring_under_test", os.path.join(ROOT, "scripts", "compare_scoring.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    path, sent = str(tmp_path / "calls.json"), []
+
+    def failing_post(*args, **kwargs):
+        sent.append(1)
+        raise module.requests.ConnectionError("down")
+
+    def counter():  # כל הרצה של הסקריפט יוצרת מונה חדש על אותו קובץ
+        return module.CountedPost(path, limit=3, post=failing_post, sleep=lambda s: None)
+
+    for _ in range(3):
+        with pytest.raises(module.requests.ConnectionError):  # גם בקשה שנכשלה נספרת
+            counter()("url")
+    with pytest.raises(module.CallLimitReached):
+        counter()("url")
+    assert len(sent) == 3 and counter().used() == 3

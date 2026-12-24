@@ -44,6 +44,7 @@ VALID = {
     "required_years": 1,
     "showstoppers": [],
     "gap_analysis": ["Tableau"],
+    "role_category": None,
     "hard_filter_hits": [],
     "score_min": None,
     "score_max": None,
@@ -332,7 +333,7 @@ def test_schema_asks_for_facts_then_rules_then_scores():
     order = engine.RESPONSE_SCHEMA["propertyOrdering"]
     assert set(order) == set(engine.RESPONSE_SCHEMA["properties"]) == set(engine.RESPONSE_SCHEMA["required"])
     facts = ["mandatory_requirements", "required_years", "showstoppers", "gap_analysis"]
-    rules = ["hard_filter_hits", "score_min", "score_max"]
+    rules = ["role_category", "hard_filter_hits", "score_min", "score_max"]
     scores = ["technical_fit", "acceptance_probability", "recommendation"]
     assert max(map(order.index, facts)) < min(map(order.index, rules))
     assert max(map(order.index, rules)) < min(map(order.index, scores))
@@ -368,9 +369,10 @@ def test_high_score_is_capped_by_the_rules(kwargs, expected):
     assert engine.compute_score(90, 90, **kwargs) == expected
 
 
-def test_low_score_is_raised_to_the_minimum_only_without_a_hard_filter():
+def test_low_score_is_raised_to_the_minimum_only_when_nothing_is_against_it():
     assert engine.compute_score(50, 50, score_min=60, score_max=74) == 60
     assert engine.compute_score(50, 50, ["x"], score_min=60, score_max=74) == 50
+    assert engine.compute_score(50, 50, score_min=60, score_max=74, recommendation="לא להגיש") == 50
 
 
 def test_minimum_never_lifts_a_job_over_the_ready_threshold():
@@ -402,6 +404,24 @@ def test_empty_hard_filter_placeholders_are_not_hits(analyzer, monkeypatch):
 def test_reversed_score_range_is_swapped(analyzer, monkeypatch):
     result = _answer(analyzer, monkeypatch, technical_fit=95, acceptance_probability=95, score_min=74, score_max=60)
     assert result["suitability_score"] == 74
+
+
+@pytest.mark.parametrize(
+    "quote, expected",
+    [
+        ("type b (score 60-74): office roles", 60),  # ציטוט מההקשר
+        ("Type A: field roles (60-74)", 50),  # המודל הצמיד לסוג א' טווח של סוג ב'
+        (None, 50),
+    ],
+)
+def test_minimum_counts_only_when_the_category_is_quoted_from_the_context(quote, expected):
+    """באג (compare_scoring): המודל המציא טווח לקטגוריה שאין לה טווח, והציון עלה ב-9 נקודות."""
+    context = "- Type A: field roles.\n- Type B (Score 60-74): Office roles - only in large firms."
+    answer = engine.ModelAnswer.model_validate({
+        **VALID, "technical_fit": 50, "acceptance_probability": 50,
+        "role_category": quote, "score_min": 60, "score_max": 74,
+    })
+    assert engine.build_result(answer, context)["suitability_score"] == expected
 
 
 READY = {
