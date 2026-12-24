@@ -370,6 +370,12 @@ async def analyze_next(pool: ModelPool) -> bool:
         # הבדיקה השנייה נכשלה בכל הניסיונות, אבל יש ניתוח ראשון תקין
         result = {**first, "provisional": True}
 
+    if (await get_profile("resume"), await get_profile("context")) != (resume, context):
+        # הציון חושב מול פרופיל ישן: מתחילים מחדש מול החדש. חוזר רק אם הפרופיל השתנה שוב
+        logger.info(f"↩️ [ID {job_id}] AI: the profile changed during the analysis - job back in queue")
+        await requeue_job(job_id, "WAITING_FOR_AI")
+        return True
+
     await finish_analysis(job_id, result)
     logger.info(
         f"✨ [ID {job_id}] AI: {result.get('suitability_score')} - {result.get('job_title')} @ {result.get('company')}"
