@@ -303,7 +303,8 @@ class AgentJob(BaseModel):
         description=(
             "True only if the analysis cleared the job for applying (recommended, not provisional, no hard blocker), it is COMPLETED, and the user did not apply to it, "
             "mark it as not relevant or archive it. Without it, never apply on your own by a standing rule: ask the user. "
-            "Always false for jobs that were analyzed before this field existed"
+            "Always false for jobs that were analyzed before this field existed, or before the user's last change to "
+            "their resume or preferences"
         ),
     )
     applied: bool = Field(

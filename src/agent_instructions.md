@@ -210,7 +210,8 @@ Response 200:
 - `ready_to_apply`: `true` only when the analysis cleared the job for applying (recommended, not provisional, no hard
   blocker) **and** the job is `COMPLETED`, the user
   did not apply to it, and it is not marked as not relevant and not in the archive. A high score alone does not make it
-  `true`. Jobs that were analyzed before this field was added always return `false`.
+  `true`. Jobs that were analyzed before this field was added always return `false`. When the user changes their resume
+  or preferences in JobMatch, jobs that were already analyzed return `false` until they are analyzed again.
   See "Submitting applications" below.
 - `applied`: the user applied (then `application_status` is one of the application statuses).
   `application_status: "not_relevant"` means the job was marked as not relevant (`user_action` is then `ignored`).
@@ -384,7 +385,8 @@ JobMatch - 3 jobs you sent:
   - A score above the user's limit with `ready_to_apply: false`: do not submit. Show the job to the user with its score,
     `acceptance_probability` and `blockers`, and ask.
   - `provisional: true`: a temporary score from a backup model, never a basis for submitting on your own.
-  - Jobs that were analyzed before this field was added return `false`: ask the user about them too.
+  - Jobs that were analyzed before this field was added, or before the user's last profile change, return `false`:
+    ask the user about them too.
   - An explicit instruction from the user to submit **one specific job** overrides `ready_to_apply`. Mention its
     `blockers`, if there are any.
 - Right before you submit, GET `jobs?ids=<id>` again: the user may have applied, dismissed the job or archived it in the

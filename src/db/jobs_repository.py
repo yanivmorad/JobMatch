@@ -170,13 +170,15 @@ async def finish_scrape(
     )
 
 
-async def finish_analysis(job_id: int, result: dict):
+async def finish_analysis(job_id: int, result: dict) -> bool:
     """
     שומר את תוצאות הניתוח הסופיות של ה-LLM ומסמן את התהליך כהושלם (COMPLETED).
     company שה-AI חילץ נכתב רק במקום placeholder.
     job_title שה-AI חילץ נכתב במקום placeholder, וגם במקום כותרת שנוחשה מההודעה או מהסורק
     (source שאינו 'manual'): היא רק רמז, וה-AI קרא את שם המשרה מהדף עצמו.
     ערכים שהמשתמש הקליד (משרה ידנית, או עריכה ב-update_manual_job) לא נדרסים.
+    רק משרה שעדיין ANALYZING מתעדכנת: אם היא נערכה או נשלחה לניתוח מחדש באמצע, התוצאה שייכת לתיאור הישן
+    ונזרקת (T51). מחזיר אם המשרה עודכנה.
     """
     pool = await get_pool()
     if isinstance(result, dict):
@@ -189,7 +191,7 @@ async def finish_analysis(job_id: int, result: dict):
 
     company_cond = _IS_PLACEHOLDER_SQL.format(col="company")
     title_cond = _IS_PLACEHOLDER_SQL.format(col="job_title")
-    await pool.execute(
+    updated = await pool.execute(
         f"""
         UPDATE jobs SET
             status = 'COMPLETED', analysis_result = $2, analyzed_at = NOW(),
@@ -198,7 +200,7 @@ async def finish_analysis(job_id: int, result: dict):
                            WHEN {company_cond} THEN 'לא צוין' ELSE company END,
             job_title = CASE WHEN $4::text IS NOT NULL AND ({title_cond} OR source IS DISTINCT FROM 'manual') THEN $4
                              WHEN {title_cond} THEN 'לא צוין' ELSE job_title END
-        WHERE id = $1
+        WHERE id = $1 AND status = 'ANALYZING'
         """,
         job_id,
         json_result,
@@ -206,6 +208,7 @@ async def finish_analysis(job_id: int, result: dict):
         title,
         list(PLACEHOLDER_VALUES),
     )
+    return _affected(updated) > 0
 
 
 async def requeue_job(job_id: int, status: str, note: Optional[str] = None):
@@ -667,6 +670,8 @@ _AGENT_PROVISIONAL_SQL = (
 # בוליאני, המשרה COMPLETED (ולא בניתוח חוזר, כשהתוצאה הישנה עוד שמורה), ואין שום החלטה או ארכיון.
 # הגנה בעומק: גם שאר הניתוח חייב להסכים (לא זמני, בלי חוסם קשיח, ההמלצה "להגיש"). provisional ו-hard_filter_hits
 # יכולים להיות חסרים, אבל ערך מטיפוס אחר (גם null) -> FALSE. סף הציון נקבע רק בניתוח.
+# הניתוח חייב להיות מאוחר מהשמירה האחרונה של קורות החיים וההעדפות: אישור שניתן מול פרופיל ישן לא תקף.
+# שורת profile חסרה, או בלי updated_at (נוצרה לפני העמודה), לא חוסמת.
 _AGENT_READY_SQL = (
     "COALESCE(status = 'COMPLETED' AND jsonb_typeof(analysis_result) = 'object' "
     "AND analysis_result -> 'ready_to_apply' = 'true'::jsonb "
@@ -674,7 +679,9 @@ _AGENT_READY_SQL = (
     "AND COALESCE(analysis_result -> 'hard_filter_hits', '[]'::jsonb) = '[]'::jsonb "
     "AND analysis_result -> 'recommendation' = to_jsonb('להגיש'::text) "
     "AND COALESCE(application_status, 'pending') = 'pending' "
-    "AND COALESCE(user_action, 'none') = 'none' AND NOT COALESCE(is_archived, FALSE), FALSE)"
+    "AND COALESCE(user_action, 'none') = 'none' AND NOT COALESCE(is_archived, FALSE) "
+    "AND jobs.analyzed_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM profile p "
+    "WHERE p.key IN ('resume', 'context') AND p.updated_at >= jobs.analyzed_at), FALSE)"
 )
 _AGENT_JOB_COLUMNS = (
     "id, job_title AS title, company, url, status::text AS status, "

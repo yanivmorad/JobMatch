@@ -67,7 +67,7 @@ async def test_finish_analysis_completes_a_job_in_analysis(db):
     job = await _job()
     await requeue_job(job["id"], "ANALYZING")
     assert await finish_analysis(job["id"], RESULT) is True
-    got = await get_job_by_url(URL)
+    got = await get_job_by_id(job["id"])
     assert got["status"] == "COMPLETED" and got["suitability_score"] == 95 and got["analyzed_at"]
 
 
