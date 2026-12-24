@@ -451,3 +451,15 @@ def test_ready_to_apply(change, expected):
 def test_ready_to_apply_is_false_for_an_old_analysis():
     """ניתוח ישן ב-DB, בלי השדות החדשים."""
     assert engine.is_ready_to_apply({"suitability_score": 95, "recommendation": "להגיש"}) is False
+
+
+@pytest.mark.parametrize("first, second, expected, gap", [(90, 85, 85, 5), (85, 90, 85, 5), (90, 90, 90, 0)])
+def test_merge_second_check_keeps_the_lower_analysis(first, second, expected, gap):
+    base = {"recommendation": "להגיש", "hard_filter_hits": [], "provisional": False, "second_check": None}
+    a = {**base, "suitability_score": first, "model": "m1", "showstoppers": ["a"]}
+    b = {**base, "suitability_score": second, "model": "m2", "showstoppers": ["b"]}
+    result = engine.merge_second_check(a, b)
+    assert result["suitability_score"] == expected
+    assert result["showstoppers"] == (["b"] if second < first else ["a"])
+    assert result["second_check"] == {"model": "m2", "score": second, "gap": gap}
+    assert result["ready_to_apply"] is True
