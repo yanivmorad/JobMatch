@@ -35,14 +35,21 @@ def _gemini_body(result: dict) -> dict:
     }
 
 
+# מה שהמודל מחזיר: בלי suitability_score, שמחושב בקוד (compute_score)
 VALID = {
     "company": "Acme",
     "job_title": "Data Analyst",
-    "suitability_score": 72,
-    "acceptance_probability": 55,
     "job_summary_hebrew": "סיכום",
+    "mandatory_requirements": ["SQL"],
+    "required_years": 1,
     "showstoppers": [],
     "gap_analysis": ["Tableau"],
+    "role_category": None,
+    "hard_filter_hits": [],
+    "score_min": None,
+    "score_max": None,
+    "technical_fit": 80,
+    "acceptance_probability": 55,
     "recommendation": "להגיש",
     "formatted_message": "הודעה",
 }
@@ -181,7 +188,7 @@ def test_request_uses_structured_output_schema(analyzer, monkeypatch):
     analyzer.analyze("cv", "ctx", _JOB)
     config = calls[0]["generationConfig"]
     assert config["responseMimeType"] == "application/json"
-    assert set(config["responseSchema"]["required"]) >= {"company", "job_title", "suitability_score", "recommendation"}
+    assert set(config["responseSchema"]["required"]) >= {"company", "job_title", "technical_fit", "recommendation"}
 
 
 def test_missing_field_is_retried_then_succeeds(analyzer, monkeypatch):
@@ -199,7 +206,7 @@ def test_broken_json_twice_raises_invalid_response(analyzer, monkeypatch):
 
 
 def test_score_out_of_range_is_rejected(analyzer, monkeypatch):
-    bad = {**VALID, "suitability_score": 140}
+    bad = {**VALID, "technical_fit": 140}
     _sequence(monkeypatch, _Resp(200, _gemini_body(bad)), _Resp(200, _gemini_body(bad)))
     with pytest.raises(InvalidAIResponse):
         analyzer.analyze("cv", "ctx", _JOB)
@@ -269,7 +276,7 @@ def test_long_description_is_condensed_before_sending(analyzer, monkeypatch):
     prompt = calls[0]["contents"][0]["parts"][0]["text"]
     assert "experience with tool 39" in prompt
     assert "https://site/" not in prompt
-    assert len(prompt) < 3000 + 2000  # תיאור מקוצר + תבנית הפרומפט
+    assert len(prompt) < 3000 + 3000  # תיאור מקוצר + תבנית הפרומפט
 
 
 def test_removed_model_404_is_its_own_error(analyzer, monkeypatch):
@@ -311,3 +318,148 @@ def test_no_focus_instruction_without_a_known_title():
     prompt = build_prompt("cv", "ctx", {"full_description": "d", "company": "Acme", "job_title": "https://x.com/j"})
     assert "חברה: Acme" in prompt
     assert "נתח רק את המשרה שתואמת" not in prompt
+
+
+# --- T49: ניתוח קודם, ציון אחד שמחושב בקוד ---
+
+
+def _answer(analyzer, monkeypatch, **fields):
+    _sequence(monkeypatch, _Resp(200, _gemini_body({**VALID, **fields})))
+    return analyzer.analyze("cv", "ctx", _JOB)
+
+
+def test_schema_asks_for_facts_then_rules_then_scores():
+    """באג: הציון היה לפני החוסמים, כלומר המודל נתן ציון לפני הנימוק."""
+    order = engine.RESPONSE_SCHEMA["propertyOrdering"]
+    assert set(order) == set(engine.RESPONSE_SCHEMA["properties"]) == set(engine.RESPONSE_SCHEMA["required"])
+    facts = ["mandatory_requirements", "required_years", "showstoppers", "gap_analysis"]
+    rules = ["role_category", "hard_filter_hits", "score_min", "score_max"]
+    scores = ["technical_fit", "acceptance_probability", "recommendation"]
+    assert max(map(order.index, facts)) < min(map(order.index, rules))
+    assert max(map(order.index, rules)) < min(map(order.index, scores))
+    assert "suitability_score" not in order  # מחושב בקוד, לא אצל המודל
+
+
+def test_prompt_field_order_matches_the_schema():
+    prompt = build_prompt("cv", "ctx", {"full_description": "d"})
+    positions = [prompt.index(f'"{name}":') for name in engine.RESPONSE_SCHEMA["propertyOrdering"]]
+    assert positions == sorted(positions)
+
+
+def test_score_combines_fit_and_chance():
+    """באג: הציון שהוצג היה ההתאמה הטכנית בלבד, בלי הסיכוי להתקבל."""
+    assert engine.compute_score(90, 90) == 90
+    assert engine.compute_score(90, 20) == 62  # 0.6 * 90 + 0.4 * 20
+    assert engine.compute_score(85, 40) < engine.compute_score(85, 80)
+
+
+@pytest.mark.parametrize(
+    "kwargs, expected",
+    [
+        (dict(score_min=60, score_max=74), 74),  # הטווח שההקשר קובע לסוג התפקיד
+        (dict(score_max=74), 74),
+        (dict(hard_filter_hits=["student position"]), 59),  # כלל קשיח שהופר
+        (dict(hard_filter_hits=["x"], score_min=75, score_max=89), 59),
+        (dict(hard_filter_hits=["x"], score_max=40), 40),
+        (dict(recommendation="לא להגיש"), 79),
+        (dict(), 90),
+    ],
+)
+def test_high_score_is_capped_by_the_rules(kwargs, expected):
+    assert engine.compute_score(90, 90, **kwargs) == expected
+
+
+def test_low_score_is_raised_to_the_minimum_only_when_nothing_is_against_it():
+    assert engine.compute_score(50, 50, score_min=60, score_max=74) == 60
+    assert engine.compute_score(50, 50, ["x"], score_min=60, score_max=74) == 50
+    assert engine.compute_score(50, 50, score_min=60, score_max=74, recommendation="לא להגיש") == 50
+
+
+def test_minimum_never_lifts_a_job_over_the_ready_threshold():
+    """טווח שמתחיל מעל הסף לא הופך משרה בינונית ל"מוכנה להגשה"."""
+    assert engine.compute_score(60, 60, score_min=90, score_max=100) == engine.READY_SCORE
+    assert engine.compute_score(95, 95, score_min=90, score_max=100) == 95
+
+
+def test_analyze_returns_the_computed_score_and_the_contract_fields(analyzer, monkeypatch):
+    result = _answer(analyzer, monkeypatch, technical_fit=85, acceptance_probability=80, score_min=60, score_max=74)
+    assert result["suitability_score"] == 74
+    assert result["technical_fit"] == 85 and result["acceptance_probability"] == 80
+    assert result["hard_filter_hits"] == []
+    assert result["provisional"] is False and result["second_check"] is None
+    assert result["ready_to_apply"] is False
+
+
+def test_recommendation_follows_a_low_score(analyzer, monkeypatch):
+    result = _answer(analyzer, monkeypatch, technical_fit=90, acceptance_probability=90, hard_filter_hits=["תואר חובה"])
+    assert result["suitability_score"] == 59 and result["recommendation"] == "לא להגיש"
+    assert result["hard_filter_hits"] == ["תואר חובה"]
+
+
+def test_empty_hard_filter_placeholders_are_not_hits(analyzer, monkeypatch):
+    result = _answer(analyzer, monkeypatch, hard_filter_hits=["אין", " none ", "", "N/A"])
+    assert result["hard_filter_hits"] == []
+
+
+def test_reversed_score_range_is_swapped(analyzer, monkeypatch):
+    result = _answer(analyzer, monkeypatch, technical_fit=95, acceptance_probability=95, score_min=74, score_max=60)
+    assert result["suitability_score"] == 74
+
+
+@pytest.mark.parametrize(
+    "quote, expected",
+    [
+        ("type b (score 60-74): office roles", 60),  # ציטוט מההקשר
+        ("Type A: field roles (60-74)", 50),  # המודל הצמיד לסוג א' טווח של סוג ב'
+        (None, 50),
+    ],
+)
+def test_minimum_counts_only_when_the_category_is_quoted_from_the_context(quote, expected):
+    """באג (compare_scoring): המודל המציא טווח לקטגוריה שאין לה טווח, והציון עלה ב-9 נקודות."""
+    context = "- Type A: field roles.\n- Type B (Score 60-74): Office roles - only in large firms."
+    answer = engine.ModelAnswer.model_validate({
+        **VALID, "technical_fit": 50, "acceptance_probability": 50,
+        "role_category": quote, "score_min": 60, "score_max": 74,
+    })
+    assert engine.build_result(answer, context)["suitability_score"] == expected
+
+
+READY = {
+    "suitability_score": 85, "recommendation": "להגיש", "hard_filter_hits": [], "provisional": False,
+    "second_check": {"model": "m", "score": 88, "gap": 3},
+}
+
+
+@pytest.mark.parametrize(
+    "change, expected",
+    [
+        ({}, True),
+        ({"suitability_score": 81}, True),
+        ({"suitability_score": 80}, False),  # מעל 80, לא 80
+        ({"recommendation": "לא להגיש"}, False),
+        ({"hard_filter_hits": ["x"]}, False),
+        ({"provisional": True}, False),
+        ({"second_check": None}, False),
+        ({"second_check": {"model": "m", "score": 95, "gap": 10}}, True),
+        ({"second_check": {"model": "m", "score": 96, "gap": 11}}, False),
+    ],
+)
+def test_ready_to_apply(change, expected):
+    assert engine.is_ready_to_apply({**READY, **change}) is expected
+
+
+def test_ready_to_apply_is_false_for_an_old_analysis():
+    """ניתוח ישן ב-DB, בלי השדות החדשים."""
+    assert engine.is_ready_to_apply({"suitability_score": 95, "recommendation": "להגיש"}) is False
+
+
+@pytest.mark.parametrize("first, second, expected, gap", [(90, 85, 85, 5), (85, 90, 85, 5), (90, 90, 90, 0)])
+def test_merge_second_check_keeps_the_lower_analysis(first, second, expected, gap):
+    base = {"recommendation": "להגיש", "hard_filter_hits": [], "provisional": False, "second_check": None}
+    a = {**base, "suitability_score": first, "model": "m1", "showstoppers": ["a"]}
+    b = {**base, "suitability_score": second, "model": "m2", "showstoppers": ["b"]}
+    result = engine.merge_second_check(a, b)
+    assert result["suitability_score"] == expected
+    assert result["showstoppers"] == (["b"] if second < first else ["a"])
+    assert result["second_check"] == {"model": "m2", "score": second, "gap": gap}
+    assert result["ready_to_apply"] is True

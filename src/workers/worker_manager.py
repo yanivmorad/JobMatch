@@ -11,8 +11,11 @@
   (קודם חריגה כזו הרגה את ה-worker בשקט, והצינור נעצר עד הפעלה מחדש)
 
 ניסיונות חוזרים: תקלה זמנית (timeout / 5xx / רשת) -> fail_or_retry: חוזרת לתור עם backoff
-עד MAX_JOB_ATTEMPTS (ברירת מחדל 3), ואז FAILED_*. 429 של Gemini -> המשרה חוזרת לתור בלי
-להיספר כניסיון, וה-AI worker ממתין (rate_limiter).
+עד MAX_JOB_ATTEMPTS (ברירת מחדל 3), ואז FAILED_*. 429 / 503 של Gemini -> המשרה חוזרת לתור בלי
+להיספר כניסיון, וה-AI worker מחכה למודל הראשי עד שעה לפני שהוא תופס משרה. אחרי שעה (או מיד ב-404): מודל גיבוי,
+והתוצאה מסומנת provisional (ModelPool ב-rate_limiter).
+ציון של 70 ומעלה מהמודל הראשי מקבל ניתוח שני, והנמוך מהשניים נשמר (analyze_next). מודל לא זמין
+בבדיקה השנייה -> המשרה מחכה בתור, והניתוח הראשון נשמר בזיכרון ולא נשלח שוב.
 
 timeout של צעד (*_TIMEOUT_SECONDS): resolve / scrape / analyze רצים ב-thread (asyncio.to_thread),
 ו-asyncio.wait_for לא יכול לעצור thread. אחרי ה-timeout המשרה עוברת מיד למסלול ה-retry, וה-thread
@@ -28,7 +31,7 @@ import asyncio
 import logging
 import os
 import time
-from typing import Callable, Dict
+from typing import Callable, Dict, Optional, Tuple
 
 from db.jobs_repository import (
     auto_archive_old_applications,
@@ -70,7 +73,9 @@ try:
         ModelOverloadedError,
         ModelUnavailableError,
         RateLimitError,
+        TransientAIError,
         configured_models,
+        merge_second_check,
     )
     from scraper_service.scraper import Scraper
 except ImportError:
@@ -79,7 +84,9 @@ except ImportError:
         ModelOverloadedError,
         ModelUnavailableError,
         RateLimitError,
+        TransientAIError,
         configured_models,
+        merge_second_check,
     )
     from src.scraper_service.scraper import Scraper
 
@@ -92,8 +99,6 @@ AI_TIMEOUT_SECONDS = 150  # עד 2 בקשות (retry על סכמה) של עד 60
 LOOP_ERROR_MAX_BACKOFF = 60
 # מודל שהחזיר 404 (הוסר / לא קיים) מושבת לזמן הזה, והשרשרת ממשיכה לבא
 MODEL_UNAVAILABLE_SECONDS = 6 * 60 * 60
-# מודל שהחזיר 503 (עומס) מושבת לזמן קצר, והמשרה עוברת למודל הבא
-MODEL_OVERLOADED_SECONDS = 120
 
 
 def max_attempts() -> int:
@@ -117,17 +122,16 @@ def _touch(name: str, **fields) -> None:
 
 def ai_availability() -> dict:
     """
-    לדשבורד: אם *כל* מודלי ה-AI בהפסקה (מכסה / 429 / מודל שהוסר) - עד מתי, ולמה.
-    paused_until=None = יש מודל זמין (או שה-worker עוד לא עלה).
+    לדשבורד: אם תור ה-AI מחכה למודל (מכסה / 429 / 503) - עד מתי, ולמה. זה הזמן שבו התור ימשיך:
+    המודל הראשי חוזר, או שעוברים למודל גיבוי אחרי שעה.
+    paused_until=None = אפשר לנתח עכשיו (או שה-worker עוד לא עלה).
     """
     if not ai_pool:
         return {"paused_until": None, "reason": None}
-    limiters = [limiter for _, limiter in ai_pool.members]
-    times = [limiter.available_at() for limiter in limiters]
-    if not all(times):
+    until = ai_pool.next_available_at()
+    if not until:
         return {"paused_until": None, "reason": None}
-    soonest = min(range(len(times)), key=lambda i: times[i])
-    return {"paused_until": times[soonest].isoformat(), "reason": limiters[soonest].pause_reason}
+    return {"paused_until": until.isoformat(), "reason": ai_pool.primary()[1].pause_reason}
 
 
 def workers_status() -> dict:
@@ -258,9 +262,70 @@ async def scrape_next(scraper: Scraper) -> bool:
 # --- שלב 3: ניתוח AI ---
 
 
+# ציון סופי מכאן ומעלה מקבל בדיקה שנייה (T52): ציון גבוה שגוי הוא הטעות היקרה
+SECOND_CHECK_MIN_SCORE = 70
+# המודל של הבדיקה השנייה (צריך להיות בשרשרת). None / לא זמין -> המודל הראשי.
+# מודל שהוגדר כאן במפורש הוא בודק שני לגיטימי: התוצאה לא provisional, אם הניתוח הראשון של המודל הראשי.
+# מודל אחר מהשרשרת לעולם לא מחליף את הראשי בבדיקה השנייה
+SECOND_CHECK_MODEL: Optional[str] = None
+
+# ניתוח ראשון שמחכה לבדיקה שנייה: job_id -> (טביעת אצבע של הקלט, הניתוח). בזיכרון בלבד: אחרי הפעלה
+# מחדש המשרה פשוט מנותחת מההתחלה
+_awaiting_second_check: Dict[int, Tuple[int, dict]] = {}
+
+
+class _ModelPaused(Exception):
+    """המודל לא זמין (429 / 503 / 404) והושהה ב-limiter: המשרה חוזרת לתור, בלי לספור ניסיון."""
+
+
+async def _run_analysis(analyzer, limiter, resume: str, context: str, job: dict) -> dict:
+    """בקשת ניתוח אחת, דרך ה-limiter. שגיאה של המשרה / התשובה עולה כמו שהיא."""
+    tag = f"[ID {job['id']}] AI ({analyzer.model_name})"
+    await limiter.record_request()
+    try:
+        result = await asyncio.wait_for(
+            asyncio.to_thread(analyzer.analyze, resume, context, job),
+            timeout=AI_TIMEOUT_SECONDS,
+        )
+    except RateLimitError as e:
+        until = limiter.on_rate_limited(e)
+        logger.warning(f"⏸️ {tag}: Gemini quota hit, paused until {until.isoformat()}")
+        raise _ModelPaused from e
+    except ModelOverloadedError as e:
+        # 503 "model overloaded": עומס אצל Google, לא בעיה של המשרה
+        until = limiter.on_overloaded()
+        logger.warning(f"⏸️ {tag}: {e}, paused until {until.isoformat()}")
+        raise _ModelPaused from e
+    except ModelUnavailableError as e:
+        until = limiter.on_missing(MODEL_UNAVAILABLE_SECONDS, f"model unavailable: {e}"[:200])
+        logger.error(f"🚫 {tag}: {e} - model disabled until {until.isoformat()}")
+        raise _ModelPaused from e
+    except asyncio.TimeoutError:
+        raise TransientAIError(f"AI Timeout ({AI_TIMEOUT_SECONDS}s)") from None
+    limiter.on_success()
+    return result
+
+
+async def _run_second_check(pool: ModelPool, resume: str, context: str, job: dict) -> dict:
+    """ניתוח שני: SECOND_CHECK_MODEL אם הוא בשרשרת וזמין, אחרת המודל הראשי."""
+    primary = pool.primary()
+    dedicated = [m for m in pool.members if m[0].model_name == SECOND_CHECK_MODEL and m is not primary]
+    for analyzer, limiter in dedicated:
+        if await limiter.try_acquire():
+            try:
+                return await _run_analysis(analyzer, limiter, resume, context, job)
+            except _ModelPaused:
+                pass
+    analyzer, limiter = primary
+    if not await limiter.try_acquire():
+        raise _ModelPaused
+    return await _run_analysis(analyzer, limiter, resume, context, job)
+
+
 async def analyze_next(pool: ModelPool) -> bool:
-    # ממתינים לתור של המכסה *לפני* שלוקחים משרה, כדי שלא תישאר ב-ANALYZING בזמן ההמתנה
+    # ממתינים למודל *לפני* שלוקחים משרה, כדי שלא תישאר ב-ANALYZING בזמן ההמתנה
     analyzer, limiter = await pool.acquire()
+    is_backup = not pool.is_primary(limiter)
     job = await fetch_next_job("WAITING_FOR_AI", "ANALYZING")
     if not job:
         return False
@@ -273,42 +338,49 @@ async def analyze_next(pool: ModelPool) -> bool:
         await _retry_later(job_id, "WAITING_FOR_AI", "FAILED_ANALYSIS",
                             "אין קורות חיים בפרופיל - הוסף אותם בלשונית הפרופיל")
         return True
-    await limiter.record_request()
+
+    # משרה שנערכה (או פרופיל שהשתנה) בזמן ההמתנה לבדיקה השנייה מנותחת מההתחלה
+    key = hash((job["full_description"], job["company"], job["job_title"], resume, context))
+    saved_key, first = _awaiting_second_check.pop(job_id, (None, None))
+    if saved_key != key:
+        first = None
     try:
-        result = await asyncio.wait_for(
-            asyncio.to_thread(analyzer.analyze, resume, context, job),
-            timeout=AI_TIMEOUT_SECONDS,
-        )
-    except RateLimitError as e:
-        until = limiter.on_rate_limited(e)
-        logger.warning(f"⏸️ [ID {job_id}] AI: Gemini quota hit - job back in queue, paused until {until.isoformat()}")
+        if first is None:
+            first = await _run_analysis(analyzer, limiter, resume, context, job)
+            first = {**first, "provisional": is_backup, "second_check": None, "ready_to_apply": False}
+        elif is_backup:
+            # שעה בלי המודל הראשי, או שהוא הוסר (404): שומרים את הניתוח שלו כמו שהוא, בלי בדיקה שנייה
+            first["provisional"] = True
+        result = first
+        if not first["provisional"] and first["suitability_score"] >= SECOND_CHECK_MIN_SCORE:
+            second = await _run_second_check(pool, resume, context, job)
+            result = merge_second_check(first, {**second, "provisional": False})
+    except _ModelPaused:
+        if first:
+            _awaiting_second_check[job_id] = (key, first)
         await requeue_job(job_id, "WAITING_FOR_AI")
-        return True
-    except ModelOverloadedError as e:
-        # 503 "model overloaded": עומס אצל Google, לא בעיה של המשרה - המודל מושבת לרגע
-        # והמשרה עוברת למודל הבא בשרשרת (קודם: 3 ניסיונות על אותו מודל ואז FAILED_ANALYSIS)
-        until = limiter.disable_for(MODEL_OVERLOADED_SECONDS, f"{analyzer.model_name} overloaded (503)")
-        logger.warning(f"⏸️ [ID {job_id}] AI: {e} - {analyzer.model_name} paused until {until.isoformat()}, job back in queue")
-        await requeue_job(job_id, "WAITING_FOR_AI")
-        return True
-    except ModelUnavailableError as e:
-        until = limiter.disable_for(MODEL_UNAVAILABLE_SECONDS, f"model unavailable: {e}"[:200])
-        logger.error(f"🚫 [ID {job_id}] AI: {e} - model disabled until {until.isoformat()}, job back in queue")
-        await requeue_job(job_id, "WAITING_FOR_AI")
-        return True
-    except asyncio.TimeoutError:
-        logger.error(f"⏲️ [ID {job_id}] AI timeout ({AI_TIMEOUT_SECONDS}s)")
-        await _retry_later(job_id, "WAITING_FOR_AI", "FAILED_ANALYSIS",
-                            f"AI Timeout ({AI_TIMEOUT_SECONDS}s)")
         return True
     except Exception as e:  # TransientAIError / InvalidAIResponse / AIError
         logger.error(f"❌ [ID {job_id}] AI error: {e}")
-        await _retry_later(job_id, "WAITING_FOR_AI", "FAILED_ANALYSIS", str(e))
+        if not first or job["retry_count"] + 1 < max_attempts():
+            if first:
+                _awaiting_second_check[job_id] = (key, first)
+            await _retry_later(job_id, "WAITING_FOR_AI", "FAILED_ANALYSIS", str(e))
+            return True
+        # הבדיקה השנייה נכשלה בכל הניסיונות, אבל יש ניתוח ראשון תקין
+        result = {**first, "provisional": True}
+
+    if (await get_profile("resume"), await get_profile("context")) != (resume, context):
+        # הציון חושב מול פרופיל ישן: מתחילים מחדש מול החדש. חוזר רק אם הפרופיל השתנה שוב
+        logger.info(f"↩️ [ID {job_id}] AI: the profile changed during the analysis - job back in queue")
+        await requeue_job(job_id, "WAITING_FOR_AI")
         return True
 
-    limiter.on_success()
     await finish_analysis(job_id, result)
-    logger.info(f"✨ [ID {job_id}] AI: {result.get('suitability_score')} - {result.get('job_title')} @ {result.get('company')}")
+    logger.info(
+        f"✨ [ID {job_id}] AI: {result.get('suitability_score')} - {result.get('job_title')} @ {result.get('company')}"
+        f" (provisional={result['provisional']}, second_check={result['second_check']})"
+    )
     return True
 
 

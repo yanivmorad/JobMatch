@@ -9,6 +9,8 @@
     * מכסה יומית (quotaId ...PerDay...) -> עד חצות פסיפיק.
     * אחרת -> max(retryDelay של Gemini, backoff אקספוננציאלי), עד 15 דקות.
   ערכי המכסה שהגיעו ב-429 נשמרים ב-status() (ומוצגים ב-/api/health), כך שרואים את המגבלה האמיתית.
+- 503 (עומס): הפסקה של 2, 4, 8 ואז 10 דקות בין ניסיונות.
+- בחירת המודל (ModelPool): מחכים למודל הראשי עד שעה של אי-זמינות רצופה, ורק אז עוברים למודל גיבוי.
 """
 import asyncio
 import logging
@@ -22,6 +24,12 @@ logger = logging.getLogger("RateLimiter")
 PACIFIC = ZoneInfo("America/Los_Angeles")
 BASE_BACKOFF_SECONDS = 10
 MAX_BACKOFF_SECONDS = 15 * 60
+OVERLOADED_SECONDS = 120
+MAX_OVERLOADED_SECONDS = 10 * 60
+# כמה זמן ברצף המודל הראשי לא זמין לפני שמשרה עוברת למודל גיבוי (שנותן ציונים אחרים)
+FALLBACK_AFTER_SECONDS = 60 * 60
+# הפסקה שנגמרה לפני יותר מזה בלי שניסו שוב (התור היה ריק): הכשל הבא הוא תקלה חדשה, לא המשך
+OUTAGE_GAP_SECONDS = 15 * 60
 
 
 def _env_int(name: str, default: int) -> int:
@@ -68,7 +76,12 @@ class AIRateLimiter:
         self.paused_until: Optional[datetime] = None
         self.pause_reason: Optional[str] = None
         self.consecutive_429 = 0
+        self.consecutive_503 = 0
         self.last_rate_limit: Optional[dict] = None
+        # מתי התחילה אי-הזמינות הרצופה הנוכחית (503 / 429 / מכסה). בזיכרון בלבד: הפעלה מחדש מאפסת
+        self.unavailable_since: Optional[datetime] = None
+        self._last_pause_end: Optional[datetime] = None
+        self._missing = False
 
     async def _requests_today(self) -> int:
         day = pacific_day(self._now())
@@ -133,8 +146,15 @@ class AIRateLimiter:
             except Exception as e:  # ספירה ב-DB היא עזר; לא עוצרים בגללה את הניתוח
                 logger.warning(f"Could not persist API usage: {e}")
 
+    @property
+    def missing(self) -> bool:
+        """המודל הוסר / לא קיים (404), עד הבדיקה הבאה."""
+        return self._missing and self.available_at() is not None
+
     def on_success(self) -> None:
-        self.consecutive_429 = 0
+        self.consecutive_429 = self.consecutive_503 = 0
+        self.unavailable_since = None
+        self._missing = False
 
     def on_rate_limited(self, err) -> datetime:
         """429: מחשב עד מתי להמתין. מחזיר את הזמן."""
@@ -155,12 +175,29 @@ class AIRateLimiter:
         self._pause(until, reason)
         return self.paused_until
 
-    def disable_for(self, seconds: float, reason: str) -> datetime:
-        """למשל מודל שהוסר (404): לא משתמשים בו עד שיעבור הזמן."""
+    def on_overloaded(self) -> datetime:
+        """503: הפסקה קצרה שגדלה, כדי שלא יישרפו עשרות בקשות על שעה של עומס."""
+        self.consecutive_503 += 1
+        delay = min(OVERLOADED_SECONDS * 2 ** (self.consecutive_503 - 1), MAX_OVERLOADED_SECONDS)
+        self._pause(self._now() + timedelta(seconds=delay), f"{self.model} overloaded (503)")
+        return self.paused_until
+
+    def on_missing(self, seconds: float, reason: str) -> datetime:
+        """404: המודל הוסר. לא משתמשים בו עד שיעבור הזמן, ואין טעם לחכות לו (מעבר מיידי לגיבוי)."""
         self._pause(self._now() + timedelta(seconds=seconds), reason)
+        self._missing = True
+        self.unavailable_since = None  # תקלה (503 / 429) אחרי שהמודל חזר מתחילה שעה משלה
         return self.paused_until
 
     def _pause(self, until: datetime, reason: str) -> None:
+        now = self._now()
+        self._missing = False  # 503 / 429 / מכסה: המודל קיים. on_missing מדליק אחרי הקריאה
+        if (
+            self.unavailable_since is None
+            or (now - self._last_pause_end).total_seconds() > OUTAGE_GAP_SECONDS
+        ):
+            self.unavailable_since = now
+        self._last_pause_end = max(until, self._last_pause_end or until)
         if not self.paused_until or until > self.paused_until:
             self.paused_until, self.pause_reason = until, reason
             logger.warning(f"⏸️ AI paused until {until.isoformat()} ({reason})")
@@ -174,17 +211,21 @@ class AIRateLimiter:
             "day_pacific": str(self._day) if self._day else None,
             "paused_until": self.paused_until.isoformat() if self.paused_until else None,
             "pause_reason": self.pause_reason,
+            "unavailable_since": self.unavailable_since.isoformat() if self.unavailable_since else None,
             "last_rate_limit": self.last_rate_limit,
         }
 
 
 class ModelPool:
     """
-    שרשרת מודלים של Gemini (GEMINI_MODELS="a,b,c"). המכסה היומית החינמית היא לכל מודל
-    בנפרד (quotaId: GenerateRequestsPerDayPerProjectPerModel-FreeTier, נמדד: 20 ביום ל-
-    gemini-2.5-flash-lite), כך ששרשרת מכפילה את הקיבולת היומית בלי עלות.
-    תמיד משתמשים במודל הראשון שזמין; כשהוא מגיע למכסה - עוברים לבא אחריו, וחוזרים
-    לראשון אחרי האיפוס. מחיר: ציונים של מודלים שונים פחות ברי-השוואה (נשמר איזה מודל ניתח).
+    שרשרת מודלים של Gemini (GEMINI_MODELS="a,b,c"). המודל הראשי הוא תמיד הראשון ברשימה.
+
+    מודלים שונים נותנים לאותה משרה ציונים שונים, ולכן כשהראשי לא זמין (503 / 429 / מכסה) מחכים לו.
+    רק אחרי FALLBACK_AFTER_SECONDS של אי-זמינות רצופה משתמשים בבא שזמין, וה-worker מסמן את התוצאה
+    provisional. כל פעם שההפסקה של הראשי נגמרת מנסים קודם אותו, והצלחה שלו מאפסת את השעון.
+    ראשי שהוסר (404): עוברים לגיבוי מיד, אבל הוא נשאר גיבוי. כל התוצאות provisional, כלומר אף משרה
+    לא תסומן ready_to_apply, עד שמעדכנים את השרשרת (GEMINI_MODELS / DEFAULT_MODELS).
+    המכסה היומית החינמית היא לכל מודל בנפרד, כך שהגיבוי עובד גם כשהמכסה של הראשי נגמרה.
     """
 
     def __init__(self, members, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
@@ -194,15 +235,50 @@ class ModelPool:
         self._sleep = sleep
         self.max_idle_check = max_idle_check
 
+    def primary(self):
+        """(analyzer, limiter) של המודל הראשון בשרשרת, גם כשהוא לא זמין."""
+        return self.members[0]
+
+    def is_primary(self, limiter) -> bool:
+        return limiter is self.primary()[1]
+
+    def _fallback_at(self, limiter) -> datetime:
+        """מתי מותר לעבור למודל גיבוי במקום הראשי (limiter): אחרי שעה, או מיד אם הוא הוסר."""
+        if limiter.missing:
+            return self._now()
+        return (limiter.unavailable_since or self._now()) + timedelta(seconds=FALLBACK_AFTER_SECONDS)
+
+    def next_available_at(self) -> Optional[datetime]:
+        """None = יש עכשיו מודל שמותר להשתמש בו; אחרת - מתי התור ימשיך (הראשי חוזר, או גיבוי אחרי שעה)."""
+        now = self._now()
+        _, primary = self.primary()
+        until = primary.available_at()
+        if until is None:
+            return None
+        backups = [l.available_at() or now for _, l in self.members if l is not primary and not l.missing]
+        if backups:
+            until = min(until, max(min(backups), self._fallback_at(primary)))
+        return until if until > now else None
+
     async def acquire(self):
-        """(analyzer, limiter) של המודל הראשון שמותר לשלוח אליו; ממתין אם כולם בהפסקה."""
+        """(analyzer, limiter) שמותר לשלוח אליו עכשיו: הראשי, או גיבוי אחרי שעה. אחרת ממתין."""
         while True:
-            for analyzer, limiter in self.members:
-                if await limiter.try_acquire():
-                    return analyzer, limiter
-            soonest = min(l.available_at() or self._now() for _, l in self.members)
-            wait = max((soonest - self._now()).total_seconds(), 1)
-            logger.info(f"⏸️ All AI models paused - next one available at {soonest.isoformat()}")
+            primary = self.primary()
+            if await primary[1].try_acquire():
+                return primary
+            if self._now() >= self._fallback_at(primary[1]):
+                for member in self.members:
+                    if member is not primary and await member[1].try_acquire():
+                        if primary[1].missing:
+                            logger.warning(
+                                f"🚫 Primary model {primary[1].model} does not exist (404): using {member[1].model}. "
+                                "Results are provisional and no job will be ready to apply until the chain "
+                                "is updated (GEMINI_MODELS, or DEFAULT_MODELS in engine.py)"
+                            )
+                        return member
+            until = self.next_available_at() or self._now()
+            wait = max((until - self._now()).total_seconds(), 1)
+            logger.info(f"⏸️ Waiting for {primary[1].model} - next check of the queue by {until.isoformat()}")
             await self._sleep(min(wait, self.max_idle_check))
 
     def status(self) -> list:

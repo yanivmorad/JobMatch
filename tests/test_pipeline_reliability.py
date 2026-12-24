@@ -3,7 +3,8 @@
 קריסה באמצע נספרת, 429 מחזיר לתור בלי כישלון, ו-worker שורד שגיאת DB.
 """
 import asyncio
-from datetime import datetime, timezone
+import json
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -24,8 +25,14 @@ from workers.rate_limiter import AIRateLimiter, ModelPool
 
 pytestmark = pytest.mark.db
 
+
+@pytest.fixture(autouse=True)
+def _no_pending_second_checks():
+    """ה-id של המשרות מתחיל מ-1 בכל בדיקה, והניתוחים שמחכים לבדיקה שנייה נשמרים בזיכרון."""
+    getattr(worker_manager, "_awaiting_second_check", {}).clear()
+
 VALID = {
-    "company": "Acme", "job_title": "Analyst", "suitability_score": 80, "acceptance_probability": 60,
+    "company": "Acme", "job_title": "Analyst", "suitability_score": 65, "acceptance_probability": 60,
     "job_summary_hebrew": "x", "showstoppers": [], "gap_analysis": [], "recommendation": "להגיש",
     "formatted_message": "x", "url": None,
 }
@@ -240,18 +247,20 @@ async def test_removed_model_is_disabled_and_the_next_model_takes_the_job(db):
     assert gone.calls == 1 and good.calls == 1
 
 
-def test_ai_availability_reports_only_when_every_model_is_paused(monkeypatch):
+def test_ai_availability_reports_what_the_queue_waits_for(monkeypatch):
     a, b = _limiter(), _limiter()
     monkeypatch.setattr(worker_manager, "ai_pool", ModelPool([(_Analyzer(VALID), a), (_Analyzer(VALID), b)]))
     assert worker_manager.ai_availability()["paused_until"] is None
 
-    a.disable_for(3600, "daily quota")
-    assert worker_manager.ai_availability()["paused_until"] is None  # b עדיין זמין
-
-    b.disable_for(600, "Gemini 429")
+    a.on_overloaded()  # b פנוי, אבל התור מחכה למודל הראשי
     status = worker_manager.ai_availability()
-    assert status["paused_until"] == b.paused_until.isoformat()  # הראשון שמתפנה
-    assert status["reason"] == "Gemini 429"
+    assert status["paused_until"] == a.paused_until.isoformat()
+    assert "503" in status["reason"]
+
+    a.on_success()
+    a.paused_until = None
+    b.on_overloaded()  # מודל גיבוי בהפסקה לא עוצר כלום
+    assert worker_manager.ai_availability() == {"paused_until": None, "reason": None}
 
 
 async def test_retry_wakes_the_worker_when_the_backoff_ends(db, monkeypatch):
@@ -308,23 +317,287 @@ async def test_a_real_answer_is_still_no_data(db):
     assert row["status"] == "NO_DATA" and "סגורה" in row["error_log"]
 
 
-# --- Gemini 503 (עומס): עוברים למודל הבא, לא נכשלים ---
+# --- T50: המודל הראשי לא זמין - המשרה מחכה לו בתור, וגיבוי רק אחרי שעה ---
 
 
-async def test_overloaded_model_hands_the_job_to_the_next_model(db):
+class _Clock:
+    def __init__(self):
+        self.now = datetime.now(timezone.utc)
+        self.on_sleep = None
+
+    def __call__(self):
+        return self.now
+
+    async def sleep(self, seconds):
+        if self.on_sleep:
+            await self.on_sleep()
+        self.now += timedelta(seconds=seconds)
+
+
+def _named(name, outcome):
+    analyzer = _Analyzer(outcome)
+    analyzer.model_name = name
+    return analyzer
+
+
+def _clock_pool(clock, *analyzers):
+    return ModelPool(
+        [(a, AIRateLimiter(a.model_name, rpm=0, rpd=0, now=clock, sleep=clock.sleep)) for a in analyzers],
+        now=clock, sleep=clock.sleep,
+    )
+
+
+async def _analysis(url):
+    return json.loads((await get_job_by_url(url))["analysis_result"])
+
+
+async def test_overloaded_model_keeps_the_job_waiting_for_it(db):
     from engine import ModelOverloadedError
 
     url = await _ai_job()
-    busy = _Analyzer(ModelOverloadedError("Gemini HTTP 503"))
-    busy.model_name = "gemini-busy"
-    good = _Analyzer(VALID)
-    pool = ModelPool([(busy, AIRateLimiter("gemini-busy", rpm=0, rpd=0)), (good, _limiter())])
+    clock = _Clock()
+    main, backup = _named("main", ModelOverloadedError("Gemini HTTP 503")), _named("backup", VALID)
+    pool = _clock_pool(clock, main, backup)
+
+    await worker_manager.analyze_next(pool)
+    row = await get_job_by_url(url)
+    assert row["status"] == "WAITING_FOR_AI" and row["retry_count"] == 0  # לא נספר ככישלון
+
+    seen = []
+
+    async def record_status():
+        seen.append((await get_job_by_url(url))["status"])
+
+    clock.on_sleep = record_status
+    main.outcome = VALID  # המודל חזר
+    await worker_manager.analyze_next(pool)
+    assert set(seen) == {"WAITING_FOR_AI"}  # בזמן ההמתנה המשרה לא תפוסה ב-ANALYZING
+    assert backup.calls == 0 and main.calls == 2
+    assert (await _analysis(url))["provisional"] is False
+
+
+async def test_after_an_hour_the_backup_model_gives_a_provisional_result(db):
+    from engine import ModelOverloadedError
+
+    url = await _ai_job()
+    clock = _Clock()
+    start = clock.now
+    main = _named("main", ModelOverloadedError("Gemini HTTP 503"))
+    backup = _named("backup", {**VALID, "suitability_score": 95})
+    pool = _clock_pool(clock, main, backup)
+
+    for _ in range(30):
+        if (await get_job_by_url(url))["status"] == "COMPLETED":
+            break
+        await worker_manager.analyze_next(pool)
+
+    assert clock.now - start >= timedelta(hours=1)
+    result = await _analysis(url)
+    assert result["provisional"] is True
+    assert result["ready_to_apply"] is False and result["second_check"] is None
+    assert backup.calls == 1  # תוצאה זמנית לא מקבלת בדיקה שנייה
+    assert (await get_job_by_url(url))["retry_count"] == 0
+
+
+# --- T52: בדיקה שנייה לציון גבוה ---
+
+
+def _scored(score, **extra):
+    return {**VALID, "suitability_score": score, "hard_filter_hits": [], "model": "main", **extra}
+
+
+class _Script(_Analyzer):
+    """מחזיר תוצאה אחרת בכל קריאה (Exception = נזרק)."""
+
+    def __init__(self, name, *outcomes):
+        super().__init__(None)
+        self.model_name, self.outcomes = name, list(outcomes)
+
+    def analyze(self, resume, context, job):
+        self.outcome = self.outcomes[min(self.calls, len(self.outcomes) - 1)]
+        return super().analyze(resume, context, job)
+
+
+async def _run_until_done(url, pool, rounds=40):
+    for _ in range(rounds):
+        if (await get_job_by_url(url))["status"] == "COMPLETED":
+            return await _analysis(url)
+        await _set(url, not_before=None)
+        await worker_manager.analyze_next(pool)
+    raise AssertionError((await get_job_by_url(url))["status"])
+
+
+async def test_high_score_gets_a_second_check_and_the_lower_one_wins(db):
+    url = await _ai_job()
+    main = _Script("main", _scored(90, gap_analysis=["first"]), _scored(84, gap_analysis=["second"]))
+    pool = _clock_pool(_Clock(), main)
+    await worker_manager.analyze_next(pool)
+    result = await _analysis(url)
+    assert result["suitability_score"] == 84 and result["gap_analysis"] == ["second"]
+    assert result["second_check"] == {"model": "main", "score": 84, "gap": 6}
+    assert result["provisional"] is False and result["ready_to_apply"] is True
+
+
+async def test_second_check_that_disagrees_blocks_ready_to_apply(db):
+    url = await _ai_job()
+    main = _Script("main", _scored(82), _scored(95))
+    await worker_manager.analyze_next(_clock_pool(_Clock(), main))
+    result = await _analysis(url)
+    assert result["suitability_score"] == 82 and result["second_check"]["gap"] == 13
+    assert result["ready_to_apply"] is False
+
+
+@pytest.mark.parametrize("score, calls", [(69, 1), (70, 2)])
+async def test_only_scores_from_70_are_checked_twice(db, score, calls):
+    url = await _ai_job()
+    main = _Script("main", _scored(score))
+    await worker_manager.analyze_next(_clock_pool(_Clock(), main))
+    assert main.calls == calls
+    assert bool((await _analysis(url))["second_check"]) is (calls == 2)
+
+
+async def test_second_check_is_counted_by_the_limiter(db):
+    await _ai_job()
+    pool = _clock_pool(_Clock(), _Script("main", _scored(90)))
+    await worker_manager.analyze_next(pool)
+    assert pool.members[0][1].status()["requests_today"] == 2
+
+
+async def test_503_in_the_second_check_waits_and_does_not_repeat_the_first(db):
+    from engine import ModelOverloadedError
+
+    url = await _ai_job()
+    main = _Script("main", _scored(90), ModelOverloadedError("503"), _scored(88))
+    pool = _clock_pool(_Clock(), main)
+    await worker_manager.analyze_next(pool)
+    row = await get_job_by_url(url)
+    assert row["status"] == "WAITING_FOR_AI" and row["retry_count"] == 0
+    await worker_manager.analyze_next(pool)
+    result = await _analysis(url)
+    assert main.calls == 3  # הניתוח הראשון נשמר בזיכרון ולא נשלח שוב
+    assert result["suitability_score"] == 88 and result["second_check"]["gap"] == 2
+
+
+async def test_second_check_unavailable_for_an_hour_saves_the_first_as_provisional(db):
+    from engine import ModelOverloadedError
+
+    url = await _ai_job()
+    clock = _Clock()
+    start = clock.now
+    main, backup = _Script("main", _scored(90), ModelOverloadedError("503")), _named("backup", _scored(99))
+    result = await _run_until_done(url, _clock_pool(clock, main, backup))
+    assert clock.now - start >= timedelta(hours=1)
+    assert result["suitability_score"] == 90 and result["model"] == "main"
+    assert result["provisional"] is True and result["ready_to_apply"] is False
+    assert backup.calls == 0
+
+
+async def test_broken_second_check_keeps_the_first_result_after_all_attempts(db):
+    """הבדיקה השנייה נכשלת שוב ושוב (לא עומס): לא FAILED_ANALYSIS, יש כבר ניתוח תקין."""
+    from engine import InvalidAIResponse
+
+    url = await _ai_job()
+    main = _Script("main", _scored(90), InvalidAIResponse("bad json"))
+    result = await _run_until_done(url, _clock_pool(_Clock(), main))
+    assert result["suitability_score"] == 90 and result["provisional"] is True
+    assert main.calls == 1 + worker_manager.max_attempts()
+
+
+async def test_an_edited_job_is_analyzed_again_from_the_start(db):
+    from engine import ModelOverloadedError
+
+    url = await _ai_job()
+    main = _Script("main", _scored(90), ModelOverloadedError("503"), _scored(40))
+    pool = _clock_pool(_Clock(), main)
+    await worker_manager.analyze_next(pool)
+    await _set(url, full_description="Different job. Requirements: COBOL.")
+    await worker_manager.analyze_next(pool)
+    result = await _analysis(url)
+    assert result["suitability_score"] == 40 and result["second_check"] is None
+
+
+async def test_a_dedicated_second_model_checks_and_the_primary_covers_for_it(db, monkeypatch):
+    from engine import ModelOverloadedError
+
+    monkeypatch.setattr(worker_manager, "SECOND_CHECK_MODEL", "strong")
+    url = await _ai_job()
+    main, strong = _Script("main", _scored(90)), _named("strong", _scored(85, model="strong"))
+    await worker_manager.analyze_next(_clock_pool(_Clock(), main, strong))
+    result = await _analysis(url)
+    assert result["second_check"] == {"model": "strong", "score": 85, "gap": 5}
+    assert main.calls == 1
+
+    url = await _ai_job("https://jobs.example/ai2")
+    strong.outcome = ModelOverloadedError("503")
+    await worker_manager.analyze_next(_clock_pool(_Clock(), main, strong))
+    assert (await _analysis(url))["second_check"]["model"] == "main"
+
+
+# --- 404 של הראשי: כל תוצאה שמודל אחר השתתף בה היא provisional ---
+
+
+async def test_a_backup_after_404_of_the_primary_is_never_ready_to_apply(db):
+    from engine import ModelUnavailableError
+
+    url = await _ai_job()
+    clock = _Clock()
+    start = clock.now
+    main, backup = _Script("main", ModelUnavailableError("404")), _Script("backup", _scored(95))
+    result = await _run_until_done(url, _clock_pool(clock, main, backup))
+    assert clock.now == start  # הדילוג עצמו מיידי
+    assert result["suitability_score"] == 95
+    assert result["provisional"] is True and result["ready_to_apply"] is False
+    assert backup.calls == 1
+
+
+async def test_404_of_the_primary_before_the_second_check_is_provisional(db):
+    from engine import ModelUnavailableError
+
+    url = await _ai_job()
+    main = _Script("main", _scored(90), ModelUnavailableError("404"))
+    backup = _Script("backup", _scored(92))
+    result = await _run_until_done(url, _clock_pool(_Clock(), main, backup))
+    assert result["suitability_score"] == 90 and result["model"] == "main"
+    assert result["provisional"] is True and result["ready_to_apply"] is False
+
+
+# --- הפרופיל השתנה באמצע הניתוח ---
+
+
+class _ProfileEditor(_Script):
+    """המשתמש שומר פרופיל חדש בזמן הקריאה מספר edit_at למודל."""
+
+    def __init__(self, key, edit_at, *outcomes):
+        super().__init__("main", *outcomes)
+        self.key, self.edit_at, self.seen = key, edit_at, []
+        self.loop = asyncio.get_running_loop()
+
+    def analyze(self, resume, context, job):
+        from services.profile_service import set_profile
+
+        self.seen.append((resume, context))
+        result = super().analyze(resume, context, job)
+        if self.calls == self.edit_at:
+            asyncio.run_coroutine_threadsafe(set_profile(self.key, "new text"), self.loop).result(10)
+        return result
+
+
+@pytest.mark.parametrize("key", ["resume", "context"])
+@pytest.mark.parametrize("edit_at", [1, 2])  # בזמן הניתוח הראשון / בזמן הבדיקה השנייה
+async def test_profile_change_during_the_analysis_starts_over_with_the_new_profile(db, key, edit_at):
+    url = await _ai_job()
+    main = _ProfileEditor(key, edit_at, _scored(90))
+    pool = _clock_pool(_Clock(), main)
 
     await worker_manager.analyze_next(pool)
     row = await get_job_by_url(url)
     assert row["status"] == "WAITING_FOR_AI" and row["retry_count"] == 0
-    assert pool.members[0][1].available_at() is not None  # מושבת לזמן קצר
+    assert row["analysis_result"] is None
+    assert worker_manager._awaiting_second_check == {}
 
-    await worker_manager.analyze_next(pool)
-    assert (await get_job_by_url(url))["status"] == "COMPLETED"
-    assert busy.calls == 1 and good.calls == 1
+    await worker_manager.analyze_next(pool)  # הפרופיל לא השתנה שוב: נגמר, בלי לולאה
+    assert (await _analysis(url))["ready_to_apply"] is True
+    assert main.calls == 4  # שני ניתוחים מחדש
+    index = 0 if key == "resume" else 1
+    assert [seen[index] for seen in main.seen[2:]] == ["new text", "new text"]
+    assert await worker_manager.analyze_next(pool) is False

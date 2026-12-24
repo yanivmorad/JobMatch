@@ -2,11 +2,11 @@ import json
 import logging
 import os
 import re
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Sequence
 
 import requests
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 try:
     from services.description import DEFAULT_MAX_CHARS, condense_description
@@ -43,7 +43,7 @@ class TransientAIError(AIError):
 
 
 class ModelOverloadedError(TransientAIError):
-    """503 (UNAVAILABLE / "model overloaded"): עומס אצל Google - עוברים למודל הבא בשרשרת."""
+    """503 (UNAVAILABLE / "model overloaded"): עומס אצל Google - המשרה מחכה בתור למודל."""
 
 
 class InvalidAIResponse(AIError):
@@ -76,15 +76,30 @@ class RateLimitError(AIError):
 
 # --- סכמת התשובה ---
 
+# מה שמודלים כותבים כשאין כלל שהופר (במקום רשימה ריקה)
+_NO_HIT = {"", "אין", "לא רלוונטי", "none", "null", "n/a", "na", "no", "-"}
 
-class AnalysisResult(BaseModel):
+
+class ModelAnswer(BaseModel):
+    """
+    מה שהמודל מחזיר, לפי סדר הכתיבה: עובדות וחוסמים, אחר כך הכללים מההקשר, ורק אז ציונים והמלצה
+    (מודל שכותב ציון לפני הנימוק ממציא ציון ואז מצדיק אותו). suitability_score לא כאן: הוא מחושב
+    ב-compute_score.
+    """
+
     company: str = Field(min_length=1)
     job_title: str = Field(min_length=1)
-    suitability_score: int = Field(ge=0, le=100)
-    acceptance_probability: int = Field(ge=0, le=100)
     job_summary_hebrew: str = Field(min_length=1)
+    mandatory_requirements: List[str]
+    required_years: Optional[float] = Field(None, ge=0)
     showstoppers: List[str]
     gap_analysis: List[str]
+    role_category: Optional[str] = None
+    hard_filter_hits: List[str]
+    score_min: Optional[int] = Field(None, ge=0, le=100)
+    score_max: Optional[int] = Field(None, ge=0, le=100)
+    technical_fit: int = Field(ge=0, le=100)
+    acceptance_probability: int = Field(ge=0, le=100)
     recommendation: Literal["להגיש", "לא להגיש"]
     formatted_message: str = Field(min_length=1)
 
@@ -99,24 +114,135 @@ class AnalysisResult(BaseModel):
             return "להגיש"
         return v
 
+    @field_validator("hard_filter_hits")
+    @classmethod
+    def _drop_empty_hits(cls, v):
+        return [h.strip() for h in v if h.strip().strip(".").lower() not in _NO_HIT]
 
-# responseSchema של Gemini (structured output): מחייב את המודל למבנה הזה
+    @model_validator(mode="after")
+    def _swap_reversed_range(self):
+        if self.score_min and self.score_max and self.score_min > self.score_max:
+            self.score_min, self.score_max = self.score_max, self.score_min
+        return self
+
+
+_STRING, _STRINGS = {"type": "STRING"}, {"type": "ARRAY", "items": {"type": "STRING"}}
+_INTEGER = {"type": "INTEGER"}
+# responseSchema של Gemini (structured output): מחייב את המודל למבנה ולסדר האלה
 RESPONSE_SCHEMA = {
     "type": "OBJECT",
     "properties": {
-        "company": {"type": "STRING"},
-        "job_title": {"type": "STRING"},
-        "suitability_score": {"type": "INTEGER"},
-        "acceptance_probability": {"type": "INTEGER"},
-        "job_summary_hebrew": {"type": "STRING"},
-        "showstoppers": {"type": "ARRAY", "items": {"type": "STRING"}},
-        "gap_analysis": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "company": _STRING,
+        "job_title": _STRING,
+        "job_summary_hebrew": _STRING,
+        "mandatory_requirements": _STRINGS,
+        "required_years": {"type": "NUMBER", "nullable": True},
+        "showstoppers": _STRINGS,
+        "gap_analysis": _STRINGS,
+        "role_category": {**_STRING, "nullable": True},
+        "hard_filter_hits": _STRINGS,
+        "score_min": {**_INTEGER, "nullable": True},
+        "score_max": {**_INTEGER, "nullable": True},
+        "technical_fit": _INTEGER,
+        "acceptance_probability": _INTEGER,
         "recommendation": {"type": "STRING", "enum": list(RECOMMENDATIONS)},
-        "formatted_message": {"type": "STRING"},
+        "formatted_message": _STRING,
     },
-    "required": list(AnalysisResult.model_fields),
-    "propertyOrdering": list(AnalysisResult.model_fields),
+    "required": list(ModelAnswer.model_fields),
+    "propertyOrdering": list(ModelAnswer.model_fields),
 }
+
+
+# --- הציון הסופי (suitability_score): מחושב כאן בלבד, דטרמיניסטי ---
+#
+#   1. בסיס = 0.6 * technical_fit + 0.4 * acceptance_probability (מעוגל)
+#   2. כלל סינון קשיח הופר   -> min(בסיס, 59, score_max), בלי העלאה ל-score_min
+#   3. אחרת, טווח מההקשר     -> נחתך ל-[score_min, score_max]. ההעלאה ל-score_min רק כשההמלצה "להגיש"
+#      והטווח צוטט מההקשר (build_result), ונעצרת ב-READY_SCORE: טווח גבוה לא הופך לבדו משרה בינונית ל"מוכנה להגשה"
+#   4. המלצה "לא להגיש"      -> לכל היותר 79
+#   ציון מתחת ל-60 -> ההמלצה תמיד "לא להגיש" (build_result)
+
+FIT_WEIGHT = 60  # באחוזים. השאר: הסיכוי להתקבל
+HARD_FILTER_MAX_SCORE = 59
+NOT_RECOMMENDED_MAX_SCORE = 79
+# סוכן מגיש לבד רק מעל הציון הזה (is_ready_to_apply)
+READY_SCORE = 80
+# פער מותר בין שני הניתוחים של אותה משרה
+READY_MAX_GAP = 10
+
+
+def compute_score(
+    technical_fit: int,
+    acceptance_probability: int,
+    hard_filter_hits: Sequence[str] = (),
+    score_min: Optional[int] = None,
+    score_max: Optional[int] = None,
+    recommendation: str = "להגיש",
+) -> int:
+    """הציון הסופי, לפי הנוסחה שמעל."""
+    score = (FIT_WEIGHT * technical_fit + (100 - FIT_WEIGHT) * acceptance_probability + 50) // 100
+    low, high = score_min or 0, score_max or 100  # 0 בתור מקסימום = המודל התכוון ל"אין טווח"
+    if hard_filter_hits:
+        score = min(score, HARD_FILTER_MAX_SCORE)
+    elif recommendation == "להגיש":
+        score = max(score, min(low, READY_SCORE))
+    score = min(score, high)
+    if recommendation != "להגיש":
+        score = min(score, NOT_RECOMMENDED_MAX_SCORE)
+    return score
+
+
+def is_ready_to_apply(result: Dict[str, Any]) -> bool:
+    """
+    האם סוכן יכול להגיש לבד: ציון מעל READY_SCORE, המלצה להגיש, בלי כלל קשיח, ניתוח של המודל הראשי
+    (לא provisional), ובדיקה שנייה שהסכימה עד READY_MAX_GAP נקודות. ניתוח ישן בלי השדות האלה -> False.
+    """
+    second = result.get("second_check")
+    return bool(
+        (result.get("suitability_score") or 0) > READY_SCORE
+        and result.get("recommendation") == "להגיש"
+        and result.get("hard_filter_hits") == []
+        and result.get("provisional") is False
+        and second
+        and second["gap"] <= READY_MAX_GAP
+    )
+
+
+def _is_quoted(quote: Optional[str], source: str) -> bool:
+    """האם quote מופיע ב-source מילה במילה (בלי להקפיד על רישיות, פיסוק ורווחים)."""
+    quote, source = (" ".join(re.findall(r"\w+", t or "")).lower() for t in (quote, source))
+    return bool(quote) and f" {quote} " in f" {source} "
+
+
+def build_result(answer: ModelAnswer, context: str = "") -> Dict[str, Any]:
+    """
+    תשובת המודל + הציון הסופי ושדות החוזה, לפני בדיקה שנייה.
+    score_min מעלה ציון, ולכן נשמר רק אם role_category הוא ציטוט אמיתי מההקשר (המודל הצמיד לפעמים
+    לקטגוריה טווח של קטגוריה אחרת). score_max רק מוריד, ונשמר תמיד.
+    """
+    if not _is_quoted(answer.role_category, context):
+        answer = answer.model_copy(update={"score_min": None})
+    result = answer.model_dump()
+    result["suitability_score"] = score = compute_score(
+        answer.technical_fit, answer.acceptance_probability, answer.hard_filter_hits,
+        answer.score_min, answer.score_max, answer.recommendation,
+    )
+    if score <= HARD_FILTER_MAX_SCORE:
+        result["recommendation"] = "לא להגיש"
+    result.update(provisional=False, second_check=None, ready_to_apply=False)
+    return result
+
+
+def merge_second_check(first: Dict[str, Any], second: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    בדיקה שנייה (T52): נשמר הניתוח הנמוך מהשניים, עם התוכן שלו (המלצה, חוסמים), ו-second_check מתעד
+    מה נתן הניתוח השני ומה הפער.
+    """
+    a, b = first["suitability_score"], second["suitability_score"]
+    result = dict(second if b < a else first)
+    result["second_check"] = {"model": second.get("model"), "score": b, "gap": abs(a - b)}
+    result["ready_to_apply"] = is_ready_to_apply(result)
+    return result
 
 
 def _max_description_chars() -> int:
@@ -165,24 +291,40 @@ def build_prompt(resume: str, context: str, job_data: Dict[str, Any]) -> str:
 {description}
 {known_block}
 ### הוראות פורמט:
-החזר אך ורק אובייקט JSON תקין (ללא טקסט חופשי לפני או אחרי).
-המבנה חייב להיות:
+החזר אך ורק אובייקט JSON תקין, בסדר הזה: קודם עובדות, אחר כך כללים, ורק אז ציונים. קצר, בלי חזרות.
 {{
   "company": "שם החברה המעסיקה, כפי שמופיע בתיאור המשרה",
   "job_title": "שם התפקיד, כפי שמופיע בתיאור המשרה",
-  "suitability_score": 0-100,
-  "acceptance_probability": 0-100,
-  "job_summary_hebrew": "סיכום תמציתי של המשרה",
-  "showstoppers": ["חוסמים פוטנציאליים (למשל: דרישת שפות שאין למועמד)"],
+  "job_summary_hebrew": "סיכום המשרה, עד 2 משפטים",
+  "mandatory_requirements": ["דרישות החובה מהתיאור, כולל תואר ושנות ניסיון, ועל כל אחת: יש / אין למועמד"],
+  "required_years": מינימום שנות הניסיון שנדרש כחובה, או null,
+  "showstoppers": ["חוסמים: דרישות חובה שאין למועמד"],
   "gap_analysis": ["פערים מקצועיים שניתן לגשר עליהם"],
+  "role_category": "הקטגוריה בהקשר שהתפקיד שייך אליה, עם טווח הציון שכתוב לה שם, או null",
+  "hard_filter_hits": ["כללים פוסלים מההקשר שהמשרה נופלת בהם"],
+  "score_min": הגבול התחתון של הטווח ב-role_category, או null,
+  "score_max": הגבול העליון של הטווח ב-role_category, או null,
+  "technical_fit": 0-100,
+  "acceptance_probability": 0-100,
   "recommendation": "להגיש / לא להגיש",
-  "formatted_message": "הודעה אישית קצרה למועמד שמסכמת למה כדאי/לא כדאי להגיש. אם שם המועמד מופיע בקורות החיים או בהקשר - פנה אליו בשמו"
+  "formatted_message": "הודעה אישית למועמד, עד 3 משפטים, בלי מספרי ציון: למה כדאי/לא כדאי להגיש. אם שם המועמד מופיע בקורות החיים או בהקשר - פנה אליו בשמו"
 }}
 אם שם החברה לא כתוב במפורש אבל בתיאור יש כתובת מייל או אתר של המעסיק להגשה - גזור ממנה את השם
 (למשל jobs@acme-tech.com -> Acme Tech). אם זו חברת השמה / גיוס, כתוב "<הלקוח אם ידוע> (דרך <חברת ההשמה>)".
 אם שם החברה או שם התפקיד לא מופיעים בתיאור המשרה ולא בפרטים הידועים - החזר עבורם "לא צוין". אל תמציא.
-אם בהקשר/העדפות (סעיף 2) יש כללי סינון, ניקוד או המלצה - הם קובעים את suitability_score,
-acceptance_probability, showstoppers ו-recommendation, וגוברים על ההוראות הכלליות כאן.
+
+### כללים וציונים:
+הכללים שבהקשר/העדפות (סעיף 2) גוברים על ההוראות הכלליות כאן. עבור עליהם אחד אחד מול דרישות החובה
+("יתרון", "מועדף" או "מתאים במיוחד ל..." הם לא דרישת חובה):
+- role_category: אם ההקשר מחלק תפקידים לסוגים / דרגים, הסוג שמתאר בדיוק את התפקיד הזה ושכל תנאיו
+  מתקיימים, מצוטט עם הטווח שלו. אין סוג כזה: null. אל תבחר את הקרוב ביותר.
+- hard_filter_hits: כל כלל שלפיו משרה כזו נפסלת, או שלמועמד אין בה סיכוי, ושתנאיו מתקיימים בתיאור.
+  לכל כלל: הכלל בקצרה והציטוט מהתיאור. כלל שלא הופר, או שיש ספק אם הופר, לא נכנס. אין כאלה: [].
+- score_min / score_max: הטווח שההקשר כותב במפורש לסוג הזה. לא כתוב טווח: null. אל תסיק טווח.
+- technical_fit: כמה מהדרישות המקצועיות המועמד מכסה בפועל.
+- acceptance_probability: הסיכוי הריאלי להגיע לראיון, לפי דרישות החובה, שנות הניסיון והכללים שבהקשר.
+- אם ההקשר מדבר על suitability_score: הוא מחושב מחוץ אליך מהשדות האלה. אל תחזיר אותו.
+- recommendation: "לא להגיש" אם hard_filter_hits לא ריק או שהסיכוי נמוך.
 """
 
 
@@ -295,7 +437,7 @@ class JobAnalyzer:
         self, resume: str, context: str, job_data: Dict[str, Any]
     ) -> Dict[str, Any]:
         """
-        שולח את נתוני המשרה ל-AI ומחזיר ניתוח התאמה מאומת (AnalysisResult + url).
+        שולח את נתוני המשרה ל-AI ומחזיר ניתוח התאמה מאומת (ModelAnswer), עם הציון שמחושב בקוד.
         השדות company / job_title בתוצאה הם מה ש-Gemini חילץ מהתיאור.
         """
         payload = {
@@ -311,7 +453,7 @@ class JobAnalyzer:
         for attempt in range(1, VALIDATION_ATTEMPTS + 1):
             text = self._call(payload)  # 429 / 5xx / 4xx עולים ישר ל-worker
             try:
-                result = AnalysisResult.model_validate(json.loads(text)).model_dump()
+                result = build_result(ModelAnswer.model_validate(json.loads(text)), context)
                 result["url"] = job_data.get("url")
                 result["model"] = self.model_name  # ציונים של מודלים שונים לא בהכרח ברי-השוואה
                 return result
