@@ -272,7 +272,7 @@ class AgentJob(BaseModel):
             "FAILED_RESOLVE, FAILED_SCRAPE, FAILED_ANALYSIS, NO_DATA: failed, tell the user. "
             "DUPLICATE: the same job already exists under another id. "
             "Any other value (NEW, PENDING_RESOLVE, RESOLVING, WAITING_FOR_SCRAPE, SCRAPING, WAITING_FOR_AI, "
-            "ANALYZING): still in progress, usually a few minutes."
+            "ANALYZING): still in progress, can take up to about an hour."
         ),
     )
     score: Optional[int] = Field(None, description="Match score against the user's resume, 0-100. null until analyzed")
@@ -281,6 +281,30 @@ class AgentJob(BaseModel):
     )
     summary: Optional[str] = Field(
         None, description="Short Hebrew summary of the job from the analysis (max 300 characters). null until analyzed"
+    )
+    acceptance_probability: Optional[int] = Field(
+        None, description="Estimated chance (0-100) that the user gets invited to an interview. null until analyzed"
+    )
+    blockers: List[str] = Field(
+        ...,
+        description=(
+            "Requirements that may rule the user out, from the analysis (max 5, up to 200 characters each). "
+            "Empty if none were found or the job is not analyzed yet"
+        ),
+    )
+    provisional: Optional[bool] = Field(
+        None,
+        description=(
+            "True: a temporary score from a backup model, not a basis for applying on your own. null until analyzed"
+        ),
+    )
+    ready_to_apply: bool = Field(
+        ...,
+        description=(
+            "True only if the analysis cleared the job for applying, it is COMPLETED, and the user did not apply to it, "
+            "mark it as not relevant or archive it. Without it, never apply on your own by a standing rule: ask the user. "
+            "Always false for jobs that were analyzed before this field existed"
+        ),
     )
     applied: bool = Field(
         ..., description="True if the user applied (application_status is applied, phone_screen, interview, rejected or ghosted)"
