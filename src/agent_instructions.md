@@ -289,6 +289,8 @@ Response 200: the job, with the fields of endpoint 5 and also `previous_status`,
 
 - Do not confuse `status` in the response (the processing stage, as in endpoint 5) with `application_status`
   (the status you set).
+- `not_relevant`, `rejected` and `ghosted` move the job to the archive, and JobMatch permanently deletes archived jobs
+  after a retention period (90 days by default). After that the change cannot be undone (404).
 - `previous_status`: the status before your request. Keep it: to undo a mistake, send it back as `status`.
   Going back from `pending` does not restore the original application date.
 - If the job already has this status, the response is 200, `previous_status` equals `application_status` and nothing
@@ -390,6 +392,7 @@ Statuses from emails (a clear email is enough, no need to ask the user):
 
 - `rejected`: only for an explicit rejection.
 - `phone_screen` or `interview`: only when there is an actual invitation or a scheduled call or interview.
+- `ghosted`: only when the user asked for it, or 30+ days after `applied_at` with no reply from the company.
 - An automatic acknowledgement ("we received your application") does **not** change the status.
 - Do not move an application backwards (for example from `interview` to `applied`) because of an older email.
   Moving backwards is allowed only when the user asks for it, or to fix your own mistake (use `previous_status`).

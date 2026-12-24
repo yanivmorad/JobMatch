@@ -315,6 +315,6 @@ class AgentJobStatusResult(AgentJob):
             "already had this status. Send it back to undo a mistake."
         ),
     )
-    applied_at: Optional[datetime] = Field(None, description="When the user applied (ISO 8601); null if not applied")
+    applied_at: Optional[datetime] = Field(None, description="When the user applied (ISO 8601); null if never applied. Kept when an application moves to not_relevant, so use `applied` to check")
     agent_note: Optional[str] = Field(None, description="The note from the last agent update, if any")
     agent_updated_at: Optional[datetime] = Field(None, description="When an agent last updated the status")
