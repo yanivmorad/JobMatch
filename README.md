@@ -10,7 +10,7 @@ raw message text
    │  POST /api/jobs/raw   (link extraction: drops app-store / group / non-job links, utm, duplicates)
    ▼
 PENDING_RESOLVE ──resolver──▶ WAITING_FOR_SCRAPE ──scraper──▶ WAITING_FOR_AI ──AI──▶ COMPLETED
-   (HireMeTech → company site)   (ATS API / Jina / HTML / Playwright)   (Gemini, model chain)   score + analysis in the DB
+   (HireMeTech → company site)   (ATS API / HTML / Jina / Playwright)   (Gemini, model chain)   score + analysis in the DB
 ```
 
 The three workers run inside the API process and use the `jobs` table as a queue

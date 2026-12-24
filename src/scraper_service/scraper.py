@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 from scraper_service.hiremetech import is_hiremetech
 from scraper_service.html_extract import html_to_document
 from scraper_service.site_apis import fetch_from_site_api
-from scraper_service.utils import clean_text, playwright_allowed, validate_content
+from scraper_service.utils import clean_text, playwright_allowed, redirected_away, validate_content
 
 # ניסיון ייבוא שקט של Playwright
 try:
@@ -30,6 +30,14 @@ logger = logging.getLogger(__name__)
 SITE_SELECTORS = {
     "linkedin.com": ".top-card-layout, .description__text, .show-more-less-html__markup",
 }
+# אתרים שבהם ה-HTML הישיר חלקי או מטעה, ולכן Jina קודם (כל השאר: הישיר קודם)
+_JINA_FIRST_SITES = (
+    "linkedin.com",  # צריך את ה-selectors שלמעלה; ה-HTML לאורח הוא דף התחברות / "עבודות דומות"
+    "hiremetech.com",  # SPA; זיהוי "אין תיאור" והכותרת הציבורית נבנו מול הפלט של Jina (לא נמדד ישיר)
+)
+# תבנית שלא רונדרה ({{ position.name }}): טקסט של SPA לפני JavaScript, לא תשובה על המשרה
+_UNRENDERED = re.compile(r"\{\{[^{}\n]{1,100}\}\}")
+_MIN_UNRENDERED = 3
 _HIREMETECH_TITLE_SUFFIX = re.compile(r"\s+at\s+Company\s*\|\s*HireMe\b", re.IGNORECASE)
 
 # האתר כבר ענה שהמשרה לא קיימת - אין טעם להוריד את הדף שוב
@@ -45,6 +53,11 @@ _DIRECT_HEADERS = {
     "Accept": "text/html,application/xhtml+xml",
     "Accept-Language": "he-IL,he;q=0.9,en;q=0.8",
 }
+
+
+def _host_in(url: str, domains) -> Optional[str]:
+    host = (urlparse(url).hostname or "").lower()
+    return next((d for d in domains if host == d or host.endswith("." + d)), None)
 
 
 class Scraper:
@@ -70,7 +83,7 @@ class Scraper:
         trace: Optional[List[dict]] = None,
     ) -> Optional[dict]:
         """
-        API של מערכת הגיוס -> Jina -> ה-HTML הישיר -> Playwright.
+        API של מערכת הגיוס -> ה-HTML הישיר -> Jina -> Playwright (ב-_JINA_FIRST_SITES: Jina לפני הישיר).
         מחזיר {"source", "full_description"} (ולפעמים company / job_title) או None.
         trace (אופציונלי): רשימה שאליה נוסף תיעוד של כל ניסיון
         {method, status, length, valid, reason, seconds} - לדיבאג ולהודעות שגיאה ב-UI.
@@ -96,17 +109,19 @@ class Scraper:
         if api_result is not None:
             return api_result or None  # {} = המשרה סגורה (תשובה סופית, אין טעם לנסות סורק אחר)
 
-        # 1. ניסיון מהיר עם Jina AI (מקסימום 20 שניות)
-        jina_result = self._try_jina(target_url, id_tag, trace)
-        if jina_result:
-            return jina_result
-
-        # 2. ה-HTML עצמו, בלי Jina ובלי דפדפן: דפים שמגיעים מוכנים מהשרת ו-Jina חתך
-        # (MazeBolt). מדלגים כשהאתר כבר ענה שהמשרה לא קיימת.
-        if not any(a.get("reason") in _FINAL_REASONS for a in trace):
-            direct = self._try_direct_html(target_url, id_tag, trace)
-            if direct:
-                return direct
+        # 1-2. ה-HTML עצמו (מהיר ובלי מכסה: דפים שמגיעים מוכנים מהשרת), ואחריו Jina.
+        steps = [self._try_direct_html, self._try_jina]
+        if _host_in(target_url, _JINA_FIRST_SITES):
+            steps.reverse()
+        for step in steps:
+            # מדלגים על הישיר כשהאתר כבר ענה (דרך Jina) שהמשרה לא קיימת
+            if step == self._try_direct_html and any(a.get("reason") in _FINAL_REASONS for a in trace):
+                continue
+            result = step(target_url, id_tag, trace)
+            if result:
+                return result
+            if result == {}:  # הישיר: המשרה סגורה / הוסרה - תשובה סופית
+                return None
 
         # בדיקה כמה זמן נשאר (ה-worker עוצר את הסריקה אחרי SCRAPE_TIMEOUT_SECONDS=90;
         # Playwright לוקח עד ~45 שניות: טעינה 30 + המתנה לתוכן עד 14)
@@ -118,7 +133,7 @@ class Scraper:
             trace.append({"method": "playwright", "valid": False, "reason": "no_time_left"})
             return None
 
-        # 3. Fallback ל-Playwright אם Jina נכשל
+        # 3. Fallback ל-Playwright אם שניהם נכשלו
         if HAS_PLAYWRIGHT and playwright_allowed():
             logger.info(f"{id_tag}Scraper: Falling back to Local Playwright")
             t0 = time.time()
@@ -186,6 +201,7 @@ class Scraper:
         """
         GET רגיל לדף והמרה ל-markdown. כישלון "רך" (דף SPA ריק, חסימת בוטים) מסומן
         direct_<reason> - הוא לא מכריע ש"אין מידע", כי ייתכן שהתוכן נטען רק ב-JavaScript.
+        dict = תוצאה תקינה. None = כישלון רך, ממשיכים. {} = המשרה סגורה / הוסרה (סופי).
         """
         t0 = time.time()
         entry = {"method": "direct_html", "status": None, "length": 0, "valid": False, "reason": None}
@@ -194,7 +210,7 @@ class Scraper:
             entry["status"] = res.status_code
             if res.status_code in (404, 410):
                 entry["reason"] = f"http_error_{res.status_code}"
-                return None
+                return {}
             if res.status_code != 200:
                 entry["reason"] = f"direct_http_{res.status_code}"
                 return None
@@ -202,16 +218,20 @@ class Scraper:
             if content_type and "html" not in content_type:
                 entry["reason"] = "direct_not_html"
                 return None
-            text = html_to_document(res.text, url, final_url=getattr(res, "url", None))
+            final_url = getattr(res, "url", None)
+            text = html_to_document(res.text, url, final_url=final_url)
             entry["length"] = len(text)
             valid, reason = validate_content(text, url)
+            # הפניה לרשימת המשרות היא תשובה גם כשהדף עצמו תבנית
+            if len(_UNRENDERED.findall(text)) >= _MIN_UNRENDERED and not redirected_away(url, final_url):
+                valid, reason = False, "template"
             if valid:
                 entry.update(valid=True, reason="ok")
                 logger.info(f"{id_tag}Scraper: direct HTML success")
                 return {"source": "direct_html", "full_description": clean_text(text)}
             entry["reason"] = reason if reason in ("job_unavailable", "not_found") else f"direct_{reason}"
             logger.info(f"{id_tag}Scraper: direct HTML rejected ({reason})")
-            return None
+            return {} if reason in ("job_unavailable", "not_found") else None
         except Exception as e:
             entry["reason"] = f"direct_error: {type(e).__name__}"
             logger.info(f"{id_tag}Scraper: direct HTML failed: {e}")
@@ -221,10 +241,9 @@ class Scraper:
             trace.append(entry)
 
     def _headers_for(self, url: str) -> dict:
-        host = (urlparse(url).hostname or "").lower()
-        for domain, selector in SITE_SELECTORS.items():
-            if host == domain or host.endswith("." + domain):
-                return {**self.headers, "X-Target-Selector": selector}
+        domain = _host_in(url, SITE_SELECTORS)
+        if domain:
+            return {**self.headers, "X-Target-Selector": SITE_SELECTORS[domain]}
         return self.headers
 
     def _try_jina(self, url: str, id_tag: str, trace: List[dict]) -> Optional[dict]:
