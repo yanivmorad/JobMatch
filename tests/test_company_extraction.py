@@ -7,6 +7,7 @@ from db.jobs_repository import (
     finish_scrape,
     get_all_jobs,
     get_job_by_url,
+    requeue_job,
     update_manual_job,
 )
 
@@ -35,6 +36,7 @@ async def test_analysis_fills_company_and_title(db):
     job = await _scraped_job("https://jobs.example.com/2")
     await finish_scrape(job["id"], "תיאור")
 
+    await requeue_job(job["id"], "ANALYZING")  # finish_analysis כותב רק על משרה בניתוח
     await finish_analysis(
         job["id"],
         {"company": " Wix ", "job_title": "Backend Developer", "suitability_score": 80},
@@ -57,6 +59,7 @@ async def test_analysis_title_replaces_the_title_guessed_from_the_message(db):
     job = await fetch_next_job("PENDING_RESOLVE", "RESOLVING")
     await finish_scrape(job["id"], "תיאור")
 
+    await requeue_job(job["id"], "ANALYZING")  # finish_analysis כותב רק על משרה בניתוח
     await finish_analysis(
         job["id"], {"company": "GitLab", "job_title": "Customer Success Engineer, EMEA"}
     )
@@ -70,6 +73,7 @@ async def test_analysis_keeps_the_message_title_when_the_ai_finds_none(db):
     await add_new_job(url, source="web", manual_meta={"title": "QA Engineer"})
     job = await get_job_by_url(url)
 
+    await requeue_job(job["id"], "ANALYZING")  # finish_analysis כותב רק על משרה בניתוח
     await finish_analysis(job["id"], {"company": "Acme", "job_title": "לא צוין"})
 
     assert (await get_job_by_url(url))["job_title"] == "QA Engineer"
@@ -82,6 +86,7 @@ async def test_analysis_does_not_override_a_title_the_user_edited(db):
     await update_manual_job(url, "Monday", "QA Lead", "תיאור שהמשתמש הדביק")
     job = await get_job_by_url(url)
 
+    await requeue_job(job["id"], "ANALYZING")  # finish_analysis כותב רק על משרה בניתוח
     await finish_analysis(job["id"], {"company": "Other Co", "job_title": "Other"})
 
     row = await get_job_by_url(url)
@@ -96,6 +101,7 @@ async def test_analysis_does_not_override_manual_values(db):
     )
     job = await get_job_by_url(url)
 
+    await requeue_job(job["id"], "ANALYZING")  # finish_analysis כותב רק על משרה בניתוח
     await finish_analysis(job["id"], {"company": "Other Co", "job_title": "Other"})
 
     row = await get_job_by_url(url)
@@ -106,6 +112,7 @@ async def test_analysis_does_not_override_manual_values(db):
 async def test_analysis_placeholder_does_not_replace_value(db):
     """אם Gemini לא מצא ('לא צוין') - לא כותבים placeholder חדש על הקיים."""
     job = await _scraped_job("https://jobs.example.com/3")
+    await requeue_job(job["id"], "ANALYZING")  # finish_analysis כותב רק על משרה בניתוח
     await finish_analysis(job["id"], {"company": "לא צוין", "job_title": "Unknown"})
 
     row = await get_job_by_url("https://jobs.example.com/3")
@@ -121,6 +128,7 @@ async def test_get_all_jobs_uses_db_columns_over_analysis_json(db):
         url, source="manual", manual_text="t", manual_meta={"company": "Monday", "title": "QA"}
     )
     job = await get_job_by_url(url)
+    await requeue_job(job["id"], "ANALYZING")  # finish_analysis כותב רק על משרה בניתוח
     await finish_analysis(
         job["id"], {"company": "Other Co", "url": "x", "suitability_score": 70}
     )
@@ -139,6 +147,7 @@ async def test_unknown_company_becomes_not_specified_instead_of_the_url(db):
     url = "https://hiremetech.com/job/1"
     await add_new_job(url)
     job = await get_job_by_url(url)
+    await requeue_job(job["id"], "ANALYZING")  # finish_analysis כותב רק על משרה בניתוח
     await finish_analysis(job["id"], {"company": "Company | HireMe", "job_title": "RPA Developer"})
     row = await get_job_by_url(url)
     assert row["company"] == "לא צוין"

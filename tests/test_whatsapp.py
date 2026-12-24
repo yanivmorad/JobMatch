@@ -17,6 +17,7 @@ from db.jobs_repository import (
     get_job_by_url,
     mark_failed,
     pending_job_notifications,
+    requeue_job,
 )
 from services import notifier, whatsapp
 
@@ -248,6 +249,7 @@ async def test_score_is_sent_once_when_the_job_completes(db, wa_env, sent):
     await add_job_notification(job_id, "whatsapp", OWNER)
 
     assert await notifier.send_pending_notifications() is False  # עוד בצינור
+    await requeue_job(job_id, "ANALYZING")  # finish_analysis כותב רק על משרה בניתוח
     await finish_analysis(job_id, {"company": "Acme", "job_title": "QA", "suitability_score": 77,
                                    "recommendation": "להגיש"})
     assert await notifier.send_pending_notifications() is True
@@ -271,6 +273,7 @@ async def test_failed_send_stays_pending(db, wa_env, monkeypatch):
 @pytest.mark.db
 async def test_link_scanned_before_gets_the_existing_result(db, wa_env, sent):
     job_id = await add_new_job(JOB_URL)
+    await requeue_job(job_id, "ANALYZING")  # finish_analysis כותב רק על משרה בניתוח
     await finish_analysis(job_id, {"company": "Acme", "job_title": "QA", "suitability_score": 64})
 
     raw, headers = _signed(_payload())
@@ -344,6 +347,7 @@ async def test_link_sent_again_after_its_score_gets_the_score_again(db, wa_env, 
     """באג (סקירה): ON CONFLICT DO NOTHING - השורה כבר סומנה כנשלחה, והתוצאה המובטחת לא הגיעה."""
     job_id = await add_new_job(JOB_URL, source="whatsapp")
     await add_job_notification(job_id, "whatsapp", OWNER)
+    await requeue_job(job_id, "ANALYZING")  # finish_analysis כותב רק על משרה בניתוח
     await finish_analysis(job_id, {"company": "Acme", "job_title": "QA", "suitability_score": 55})
     await notifier.send_pending_notifications()
 
@@ -361,6 +365,7 @@ async def test_notification_outside_the_24h_window_is_dropped(db, wa_env, sent, 
     """מחוץ לחלון השירות Meta לא מקבלת הודעה חופשית: לא מנסים לשלוח (ולא שוב ושוב)."""
     job_id = await add_new_job(JOB_URL, source="whatsapp")
     await add_job_notification(job_id, "whatsapp", OWNER)
+    await requeue_job(job_id, "ANALYZING")  # finish_analysis כותב רק על משרה בניתוח
     await finish_analysis(job_id, {"company": "Acme", "job_title": "QA", "suitability_score": 50})
     await raw_conn.execute("UPDATE job_notifications SET created_at = NOW() - INTERVAL '25 hours'")
 
@@ -374,6 +379,7 @@ async def test_duplicate_job_hands_its_notification_to_the_original(db, wa_env, 
     from db.jobs_repository import move_job_notifications
 
     original = await add_new_job("https://jobs.lever.co/acme/orig")
+    await requeue_job(original, "ANALYZING")  # finish_analysis כותב רק על משרה בניתוח
     await finish_analysis(original, {"company": "Acme", "job_title": "QA", "suitability_score": 91})
     dup = await add_new_job("https://hiremetech.com/job/5", source="whatsapp")
     await add_job_notification(dup, "whatsapp", OWNER)

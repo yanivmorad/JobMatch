@@ -4,6 +4,7 @@
 תשובות של חברות ומעדכן את סטטוס ההגשה. נרשם ב-server.py תחת /agent/v1.
 אין כאן מחיקה, פרופיל או תיאור משרה. intake יש רק דרך POST /jobs (T43), עם scope נפרד ומכסה.
 GET /jobs (T45): מה קרה עם המשרות (שלב, ציון, המלצה קצרה), באותו scope, בשדות קבועים מ-list_agent_jobs.
+ready_to_apply (T51) הוא התנאי להגשה עצמאית של הסוכן, ומחושב רק בשרת.
 POST /jobs/{id}/applied (T46): סימון "הוגש" אחרי שההגשה נשלחה, ב-scope applications:write. לא דורס משרה
 שסומנה "לא רלוונטי" (409).
 POST /jobs/{id}/status (T47): הנתיב הכללי, כל משרה לכל סטטוס (כולל "לא רלוונטי" וחזרה ל-pending), באותו scope.
@@ -291,15 +292,22 @@ async def get_jobs(
     not_applied: bool = Query(
         False, description="true: only jobs the user did not apply to and did not mark as not relevant."
     ),
+    ready_to_apply: bool = Query(
+        False, description="true: only jobs that are ready to apply to (ready_to_apply is true). false: no filter."
+    ),
     limit: int = Query(
         AGENT_JOBS_DEFAULT_LIMIT, ge=1, le=AGENT_JOBS_MAX_LIMIT, description="Max jobs to return (default 50, max 200)."
     ),
 ):
     """
     See what happened with jobs in JobMatch: processing status, match score, short recommendation and summary,
-    and whether the user applied. Newest first. All filters combine.
+    chance, blockers, whether the job is ready to apply to, and whether the user applied. Newest first.
+    All filters combine.
     Use it after POST /agent/v1/jobs (with the returned ids, or sent_by_agent=true) to tell the user what happened.
-    Analysis takes a few minutes: status other than COMPLETED means still in progress, FAILED_* or NO_DATA means failed.
+    Analysis can take up to about an hour: check the ids every 10 minutes or so (this also keeps the service awake)
+    until the status is COMPLETED, DUPLICATE, NO_DATA or FAILED_*. Any other status means still in progress.
+    By a standing rule of the user, apply on your own only when ready_to_apply is true, even if the rule mentions
+    only the score.
     Requires the jobs:write scope (the same scope as POST /agent/v1/jobs covers reading jobs too).
     The job description and the full analysis are not available to agents.
     """
@@ -311,6 +319,7 @@ async def get_jobs(
         since=since,
         min_score=min_score,
         not_applied=not_applied,
+        ready_to_apply=ready_to_apply,
         limit=limit,
     )
 

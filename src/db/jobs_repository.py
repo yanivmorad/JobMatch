@@ -170,13 +170,15 @@ async def finish_scrape(
     )
 
 
-async def finish_analysis(job_id: int, result: dict):
+async def finish_analysis(job_id: int, result: dict) -> bool:
     """
     שומר את תוצאות הניתוח הסופיות של ה-LLM ומסמן את התהליך כהושלם (COMPLETED).
     company שה-AI חילץ נכתב רק במקום placeholder.
     job_title שה-AI חילץ נכתב במקום placeholder, וגם במקום כותרת שנוחשה מההודעה או מהסורק
     (source שאינו 'manual'): היא רק רמז, וה-AI קרא את שם המשרה מהדף עצמו.
     ערכים שהמשתמש הקליד (משרה ידנית, או עריכה ב-update_manual_job) לא נדרסים.
+    רק משרה שעדיין ANALYZING מתעדכנת: אם היא נערכה או נשלחה לניתוח מחדש באמצע, התוצאה שייכת לתיאור הישן
+    ונזרקת (T51). מחזיר אם המשרה עודכנה.
     """
     pool = await get_pool()
     if isinstance(result, dict):
@@ -189,7 +191,7 @@ async def finish_analysis(job_id: int, result: dict):
 
     company_cond = _IS_PLACEHOLDER_SQL.format(col="company")
     title_cond = _IS_PLACEHOLDER_SQL.format(col="job_title")
-    await pool.execute(
+    updated = await pool.execute(
         f"""
         UPDATE jobs SET
             status = 'COMPLETED', analysis_result = $2, analyzed_at = NOW(),
@@ -198,7 +200,7 @@ async def finish_analysis(job_id: int, result: dict):
                            WHEN {company_cond} THEN 'לא צוין' ELSE company END,
             job_title = CASE WHEN $4::text IS NOT NULL AND ({title_cond} OR source IS DISTINCT FROM 'manual') THEN $4
                              WHEN {title_cond} THEN 'לא צוין' ELSE job_title END
-        WHERE id = $1
+        WHERE id = $1 AND status = 'ANALYZING'
         """,
         job_id,
         json_result,
@@ -206,6 +208,7 @@ async def finish_analysis(job_id: int, result: dict):
         title,
         list(PLACEHOLDER_VALUES),
     )
+    return _affected(updated) > 0
 
 
 async def requeue_job(job_id: int, status: str, note: Optional[str] = None):
@@ -625,9 +628,12 @@ async def agent_mark_applied(job_id: int, note: Optional[str] = None) -> Optiona
 
 
 # GET /agent/v1/jobs (T45): מה קרה עם המשרות (שלב בצינור, ציון, המלצה), כדי שהסוכן יענה למשתמש.
-# רשימה קבועה: בלי תיאור, בלי הניתוח המלא (פערים, חוסמים, סיכוי קבלה, ההודעה המעוצבת), בלי manual_text,
-# בלי error_log ובלי agent_note. מתוך analysis_result נשלפים רק הציון, ההמלצה והסיכום, מקוצרים כבר ב-SQL.
+# רשימה קבועה: בלי תיאור, בלי הניתוח המלא (פערים, ההודעה המעוצבת), בלי manual_text, בלי error_log ובלי
+# agent_note. מתוך analysis_result: ציון, סיכוי, המלצה וסיכום (מקוצרים ב-SQL), חוסמים (_agent_job_row),
+# provisional ו-ready_to_apply (T51).
 AGENT_ANALYSIS_TEXT_MAX = 300
+AGENT_BLOCKERS_MAX = 5  # חוסמים למשרה בתשובה לסוכן (T51)
+AGENT_BLOCKER_TEXT_MAX = 200
 AGENT_SOURCE = "agent"  # jobs.source של משרה שסוכן שלח (POST /agent/v1/jobs)
 
 
@@ -640,22 +646,76 @@ def _agent_short_text_sql(key: str) -> str:
     )
 
 
-# ציון: רק מספר תקין מתוך ניתוח שהוא אובייקט (נתונים ישנים או פגומים -> NULL)
-_AGENT_SCORE_SQL = (
+def _agent_int_sql(key: str, low: int = -(2**31), high: int = 2**31 - 1) -> str:
+    """
+    מספר מתוך ניתוח שהוא אובייקט (נתונים ישנים, פגומים או מחוץ לטווח -> NULL). הטווח נבדק ב-CASE נפרד: רק
+    אחרי שידוע שזה מספר, וכדי שמספר ענק לא יפיל את השאילתה בהמרה ל-int.
+    """
+    value = f"(analysis_result ->> '{key}')::numeric"
+    return (
+        "(CASE WHEN jsonb_typeof(analysis_result) = 'object' "
+        f"AND jsonb_typeof(analysis_result -> '{key}') = 'number' "
+        f"THEN CASE WHEN {value} BETWEEN {low} AND {high} THEN round({value})::int END END)"
+    )
+
+
+_AGENT_SCORE_SQL = _agent_int_sql("suitability_score")
+_AGENT_CHANCE_SQL = _agent_int_sql("acceptance_probability", 0, 100)
+# provisional: NULL לפני ניתוח. בניתוח ישן השדה חסר -> FALSE
+_AGENT_PROVISIONAL_SQL = (
     "(CASE WHEN jsonb_typeof(analysis_result) = 'object' "
-    "AND jsonb_typeof(analysis_result -> 'suitability_score') = 'number' "
-    "THEN round((analysis_result ->> 'suitability_score')::numeric)::int END)"
+    "THEN COALESCE(analysis_result -> 'provisional' = 'true'::jsonb, FALSE) END)"
+)
+# מוכן להגשה (T51): הסוכן מגיש לבד רק לפי השדה הזה, ולכן הוא נכשל בצד הבטוח. TRUE רק כשהניתוח אמר true
+# בוליאני, המשרה COMPLETED (ולא בניתוח חוזר, כשהתוצאה הישנה עוד שמורה), ואין שום החלטה או ארכיון.
+# הגנה בעומק: גם שאר הניתוח חייב להסכים (לא זמני, בלי חוסם קשיח, ההמלצה "להגיש"). provisional ו-hard_filter_hits
+# יכולים להיות חסרים, אבל ערך מטיפוס אחר (גם null) -> FALSE. סף הציון נקבע רק בניתוח.
+# הניתוח חייב להיות מאוחר מהשמירה האחרונה של קורות החיים וההעדפות: אישור שניתן מול פרופיל ישן לא תקף.
+# שורת profile חסרה, או בלי updated_at (נוצרה לפני העמודה), לא חוסמת.
+_AGENT_READY_SQL = (
+    "COALESCE(status = 'COMPLETED' AND jsonb_typeof(analysis_result) = 'object' "
+    "AND analysis_result -> 'ready_to_apply' = 'true'::jsonb "
+    "AND COALESCE(analysis_result -> 'provisional', 'false'::jsonb) = 'false'::jsonb "
+    "AND COALESCE(analysis_result -> 'hard_filter_hits', '[]'::jsonb) = '[]'::jsonb "
+    "AND analysis_result -> 'recommendation' = to_jsonb('להגיש'::text) "
+    "AND COALESCE(application_status, 'pending') = 'pending' "
+    "AND COALESCE(user_action, 'none') = 'none' AND NOT COALESCE(is_archived, FALSE) "
+    "AND jobs.analyzed_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM profile p "
+    "WHERE p.key IN ('resume', 'context') AND p.updated_at >= jobs.analyzed_at), FALSE)"
 )
 _AGENT_JOB_COLUMNS = (
     "id, job_title AS title, company, url, status::text AS status, "
     f"{_AGENT_SCORE_SQL} AS score, "
     f"{_agent_short_text_sql('recommendation')} AS recommendation, "
     f"{_agent_short_text_sql('job_summary_hebrew')} AS summary, "
+    f"{_AGENT_CHANCE_SQL} AS acceptance_probability, "
+    "analysis_result -> 'showstoppers' AS showstoppers, analysis_result -> 'hard_filter_hits' AS hard_filter_hits, "
+    f"{_AGENT_PROVISIONAL_SQL} AS provisional, {_AGENT_READY_SQL} AS ready_to_apply, "
     "COALESCE(application_status = ANY($1::text[]), FALSE) AS applied, "
     "application_status, user_action, "
     f"(source IS NOT DISTINCT FROM '{AGENT_SOURCE}') AS sent_by_agent, "
     "agent_reason, created_at, analyzed_at"
 )
+
+
+def _agent_job_row(row) -> dict:
+    """
+    שורה של _AGENT_JOB_COLUMNS -> התשובה לסוכן. showstoppers ו-hard_filter_hits (JSONB גולמי) הופכים ל-blockers:
+    בלי כפילויות, עד AGENT_BLOCKERS_MAX פריטים של עד AGENT_BLOCKER_TEXT_MAX תווים. מה שאינו רשימה של טקסטים מדולג.
+    """
+    job = dict(row)
+    blockers = []
+    for key in ("showstoppers", "hard_filter_hits"):
+        raw = job.pop(key)
+        items = json.loads(raw) if raw else None
+        for item in items if isinstance(items, list) else []:
+            text = " ".join(item.split()) if isinstance(item, str) else ""
+            if len(text) > AGENT_BLOCKER_TEXT_MAX:
+                text = text[: AGENT_BLOCKER_TEXT_MAX - 1] + "…"
+            if text and text not in blockers:
+                blockers.append(text)
+    job["blockers"] = blockers[:AGENT_BLOCKERS_MAX]
+    return job
 
 
 async def list_agent_jobs(
@@ -664,13 +724,15 @@ async def list_agent_jobs(
     since=None,
     min_score: Optional[int] = None,
     not_applied: bool = False,
+    ready_to_apply: bool = False,
     limit: int = 50,
 ) -> List[dict]:
     """
     המשרות בשדות שהסוכן רשאי לראות (_AGENT_JOB_COLUMNS), החדשות קודם (created_at). כל הסינונים מצטברים:
     ids: רק המשרות האלה. sent_by_agent: True = רק משרות שסוכן שלח, False = רק משרות אחרות.
     since: נוצרו מהזמן הזה. min_score: ציון לפחות כזה (משרה בלי ציון לא עוברת).
-    not_applied: רק משרות שלא הוגשו וגם לא סומנו "לא רלוונטי". המערכת של משתמש יחיד: אין סינון לפי משתמש.
+    not_applied: רק משרות שלא הוגשו וגם לא סומנו "לא רלוונטי". ready_to_apply: רק משרות מוכנות להגשה
+    (_AGENT_READY_SQL). המערכת של משתמש יחיד: אין סינון לפי משתמש.
     """
     pool = await get_pool()
     rows = await pool.fetch(
@@ -683,8 +745,9 @@ async def list_agent_jobs(
           AND (NOT $6::bool OR (
                 COALESCE(application_status, 'pending') <> ALL($1::text[] || ARRAY['not_relevant'])
                 AND COALESCE(user_action, 'none') <> 'ignored'))
+          AND (NOT $7::bool OR {_AGENT_READY_SQL})
         ORDER BY created_at DESC NULLS LAST, id DESC
-        LIMIT $7
+        LIMIT $8
         """,
         list(APPLIED_STATUSES),
         ids,
@@ -692,9 +755,10 @@ async def list_agent_jobs(
         since,
         min_score,
         not_applied,
+        ready_to_apply,
         limit,
     )
-    return [dict(r) for r in rows]
+    return [_agent_job_row(r) for r in rows]
 
 
 async def agent_set_job_status(
@@ -751,7 +815,7 @@ async def agent_set_job_status(
             list(APPLIED_STATUSES),
             job_id,
         )
-    return {**dict(row), "application_status": status.value, "previous_status": previous}
+    return {**_agent_job_row(row), "application_status": status.value, "previous_status": previous}
 
 
 async def count_recent_jobs_by_source(source: str, hours: int = 24) -> int:
