@@ -224,17 +224,40 @@ async def test_an_old_outage_nobody_followed_up_is_not_continuous():
     assert (await pool.acquire())[1] is primary
 
 
-async def test_a_missing_model_is_skipped_at_once_and_the_next_one_is_primary():
+async def test_a_missing_primary_is_skipped_at_once_but_the_next_model_is_still_a_backup(caplog):
+    """404 לא הופך את המודל הבא לראשי: אחרת גיבוי שנותן ציונים גבוהים היה מסמן משרות כמוכנות להגשה."""
     clock = FakeClock(START)
     pool = _pool(clock, "a", "b", "c")
     pool.members[0][1].on_missing(6 * 3600, "404")
-    analyzer, limiter = await pool.acquire()
+    with caplog.at_level("WARNING"):
+        analyzer, limiter = await pool.acquire()
     assert analyzer.model_name == "b" and clock.now == START
-    assert pool.is_primary(limiter)
-    limiter.on_rate_limited(_err(per_day=True))
-    analyzer, limiter = await pool.acquire()
-    assert analyzer.model_name == "c" and clock.now - START == HOUR
     assert not pool.is_primary(limiter)
+    assert "GEMINI_MODELS" in caplog.text  # כתוב מה לעדכן
+    limiter.on_rate_limited(_err(per_day=True))
+    analyzer, _ = await pool.acquire()
+    assert analyzer.model_name == "c" and clock.now == START  # אין ראשי לחכות לו
+
+
+@pytest.mark.parametrize("fail", [
+    lambda limiter: limiter.on_overloaded(),
+    lambda limiter: limiter.on_rate_limited(_err(per_day=True)),
+])
+async def test_after_an_old_404_an_outage_of_the_primary_waits_the_full_hour(fail):
+    """המודל חזר אחרי 404, ואז 503 / 429: זו תקלה רגילה, לא דילוג מיידי ולא שעה שכבר עברה."""
+    clock = FakeClock(START)
+    pool = _pool(clock, "a", "b")
+    primary = pool.members[0][1]
+    primary.on_missing(6 * 3600, "404")
+    clock.now += timedelta(hours=6, seconds=1)
+    assert (await pool.acquire())[1] is primary
+    fail(primary)
+    failed_at = clock.now
+    assert not primary.missing
+    assert pool.next_available_at() == min(primary.available_at(), failed_at + HOUR)
+    analyzer, _ = await pool.acquire()
+    assert clock.now > failed_at
+    assert analyzer.model_name == "a" or clock.now - failed_at == HOUR
 
 
 async def test_a_single_model_chain_just_waits():

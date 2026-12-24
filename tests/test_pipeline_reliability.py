@@ -531,3 +531,31 @@ async def test_a_dedicated_second_model_checks_and_the_primary_covers_for_it(db,
     strong.outcome = ModelOverloadedError("503")
     await worker_manager.analyze_next(_clock_pool(_Clock(), main, strong))
     assert (await _analysis(url))["second_check"]["model"] == "main"
+
+
+# --- 404 של הראשי: כל תוצאה שמודל אחר השתתף בה היא provisional ---
+
+
+async def test_a_backup_after_404_of_the_primary_is_never_ready_to_apply(db):
+    from engine import ModelUnavailableError
+
+    url = await _ai_job()
+    clock = _Clock()
+    start = clock.now
+    main, backup = _Script("main", ModelUnavailableError("404")), _Script("backup", _scored(95))
+    result = await _run_until_done(url, _clock_pool(clock, main, backup))
+    assert clock.now == start  # הדילוג עצמו מיידי
+    assert result["suitability_score"] == 95
+    assert result["provisional"] is True and result["ready_to_apply"] is False
+    assert backup.calls == 1
+
+
+async def test_404_of_the_primary_before_the_second_check_is_provisional(db):
+    from engine import ModelUnavailableError
+
+    url = await _ai_job()
+    main = _Script("main", _scored(90), ModelUnavailableError("404"))
+    backup = _Script("backup", _scored(92))
+    result = await _run_until_done(url, _clock_pool(_Clock(), main, backup))
+    assert result["suitability_score"] == 90 and result["model"] == "main"
+    assert result["provisional"] is True and result["ready_to_apply"] is False
