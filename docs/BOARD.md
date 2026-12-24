@@ -23,11 +23,11 @@
 ההיסטוריה של מבנה הסשנים (S0/S-API/S-Pipeline/S-Infra): `docs/sessions/S-*.md`.
 
 ## מצב נוכחי (2026-12-24)
-- **פרודקשן:** Render (Docker, Free, Frankfurt) + Neon. `main` = הגרסה החיה (`7ef7822`, פריסה 2026-12-24). `/health` ok, 4 workers. CI ב-GitHub Actions.
+- **פרודקשן:** Render (Docker, Free, Frankfurt) + Neon. `main` = הגרסה החיה (T48–T53, פריסה 2026-12-24). `/health` ok, 4 workers. CI ב-GitHub Actions.
 - **מה עובד:** הדבקת הודעות וואטסאפ → חילוץ קישורים → סריקה → ניתוח Gemini → ציון, המלצה וחוסמים. דשבורד PWA לטלפון:
   דף משרה אחד מכל מסך, back כמו באפליקציה, פיד בלי משרות שטופלו, משרה בלי סימון 7 ימים → ארכיון, ארכיון נמחק אחרי 90 יום,
   ביטול אחרי "הגשתי"/"לא רלוונטי", "נסה שוב" ראשי למשרה שנכשלה (T33), סימון הגשה בלי עדכון 14+ יום (T34). לוגו תיק עם וי (T35), אנימציית יציאה ומשוב לחיצה (T36). חיבור Manus לעדכון סטטוס הגשות מהמייל (T37-T39, `docs/manus-setup.md`), ושליחת משרות מ-Manus: קישורים מהמשתמש או חיפוש יזום לפי קריטריונים (T43, `POST /agent/v1/jobs`, scope `jobs:write`, 20 לבקשה / 50 ליממה). ההסבר של Manus למה שלח משרה נשמר ב-`agent_reason` ולא מתאפס (T44). Manus רואה ציון, המלצה, סיכום ומצב של משרות (T45, `GET /agent/v1/jobs`, אותו scope), ומסמן "הוגש" אחרי שהמשתמש אמר ששלח (T46, `POST /agent/v1/jobs/{id}/applied`). הסוכן (המשתמש קורא לו גם Muse) מעביר כל משרה לכל סטטוס (T47, `POST /agent/v1/jobs/{id}/status`). ההוראות המלאות למשתמש: `data/manus-guide.html` (מקומי, לא בריפו). פיתוח דשבורד בלי שרת: `mock-api` + `dashboard-mock` ב-launch.json (B5). בוטים (וואטסאפ, טלגרם) מוכנים וכבויים עד שהמשתמש מגדיר אותם.
-- **בדיקות:** ~848 pytest (הרמטיות: בלי מפתחות, DB אמיתי ורשת), Node ל-`tests/js`, lint, build, docker build.
+- **בדיקות:** ~996 pytest (הרמטיות: בלי מפתחות, DB אמיתי ורשת), Node ל-`tests/js`, lint, build, docker build.
 - **היסטוריה:** משימות T0–T31 וממצאים F1–F26 שנסגרו: `docs/BOARD-archive.md`.
 
 ## משימות פתוחות
@@ -53,6 +53,11 @@
 | F23 | ב-resolver של HireMeTech (Playwright) ה-timeouts הפנימיים (~108 שנ') ארוכים מ-`RESOLVE_TIMEOUT_SECONDS` (60): Chromium יתום רץ במקביל למשרה הבאה, ו-`requests.Session` משותף. רלוונטי רק כש-Playwright פעיל. שינוי התנהגות: ממתין להחלטה | `src/scraper_service/resolvers.py` | — |
 | F24 | מכסת 50/יממה של `POST /agent/v1/jobs` מוגנת ב-`asyncio.Lock` בזיכרון: תקין בתהליך uvicorn אחד, נפרץ אם יהיו כמה workers/מופעים. אין בדיקה לבקשות מקבילות | `src/routes/agent_routes.py` | — |
 | F25 | ב-`POST /agent/v1/jobs` ההכנסה וכתיבת `agent_note` הן שני שלבים: שגיאת DB באמצע משאירה משרות בלי הערה. (החלק השני, מחיקת ההסבר בפעולה ידנית, נפתר ב-T44: `agent_reason`) | `src/routes/agent_routes.py`, `src/db/jobs_repository.py` | — |
+| F27 | תוצאת `provisional` (מודל גיבוי) לא מנותחת שוב לבד כשהמודל הראשי חוזר. גם שמירת פרופיל מבטלת `ready_to_apply` של כל המשרות, והוא חוזר רק בניתוח מחדש | `src/workers/worker_manager.py` | — |
+| F28 | פער בין שני ניתוחים של אותה משרה: יעד 5 לא הושג (נמדד עד 13). אפשרויות: `temperature: 0`, ביטול ההעלאה ל-`score_min`. מדידה נקייה: 20+ קריאות Gemini, דורשת אישור | `src/engine.py`, `scripts/compare_scoring.py` | — |
+| F29 | משרה 49 (Manual QA) קיבלה 85 בענן, ולא שוחזר עם ההקשר המקומי (65). לבדוק מול המשתמש אם ה-context בענן שונה | פרופיל בענן | — |
+| F30 | 404 מהקריאה הישירה סופי: אתר SPA שמחזיר 404 ומרנדר ב-JavaScript יסומן כמשרה שהוסרה | `src/scraper_service/scraper.py` | — |
+| F31 | `scripts/mock_api.py` לא מכיר את שדות T51 | `scripts/mock_api.py` | — |
 
 ## החלטות
 - 2026-12-08 משרה בפיד שלא סומנה 7 ימים עוברת לארכיון אוטומטית (`stale`). פתיחה בלבד לא נחשבת "נגיעה". "לא רלוונטי"/"הגשתי" לא מופיעות ברשימות של משרות חדשות.
@@ -92,6 +97,7 @@
 בארכיון: `docs/BOARD-archive.md`. רשומות חדשות מכאן:
 | תאריך | ענף | PR | הערות |
 |---|---|---|---|
+| 2026-12-24 | `pipeline/T48-direct-first`, `pipeline/T49-reliable-score`, `api/T51-ready-to-apply`, `dashboard/T53-pause-banner` | — | ציון אמין להגשה אוטומטית. T48: HTML ישיר לפני Jina (9 דפים: 5.6 שנ' מקומית מול 206 בענן קודם). T49: המודל כותב חוסמים לפני ציונים, `suitability_score` מחושב בקוד (60% התאמה, 40% סיכוי, תקרות). T50: עד שעה המתנה למודל הראשי, גיבוי = `provisional`. T52: ניתוח שני מ-70, הנמוך קובע. T51: `/agent/v1/jobs` מחזיר סיכוי, חוסמים ו-`ready_to_apply` (רק מודל ראשי, אחרי עדכון הפרופיל האחרון). T53: נוסח הבאנר לפי הסיבה. ביקורת: חוסם אחד (404 הפך גיבוי לראשי) ושניים נוספים, תוקנו. 40 קריאות Gemini להשוואה. pytest 996, מיזוג `bee19e3` |
 | 2026-12-24 | `api/T47-agent-any-status` | — | `POST /agent/v1/jobs/{id}/status` (scope `applications:write`, בלי סכמה): כל משרה לכל סטטוס, גם `pending`/`not_relevant` וגם על סימון של המשתמש (החלטת המשתמש), `previous_status` תחת FOR UPDATE. ההוראות: הגשה עצמית של הסוכן רק בהוראה מפורשת, ברירת מחדל הכנה בלבד. מיזוג `8b2de7e`. ביקורת: אין חוסם או חשוב, 3 הערות ניסוח תוקנו |
 | 2026-12-23 | `api/T46-agent-mark-applied` | — | `POST /agent/v1/jobs/{id}/applied` (scope `applications:write`, בלי סכמה): pending → הוגש ב-UPDATE מותנה, כבר הוגש → 200 בלי שינוי, לא רלוונטי → 409. מיזוג `30037c5`. ביקורת: אין חוסם או חשוב. הערה שלא תוקנה: אם המשתמש מחזיר משרה ל-pending בין ה-UPDATE ל-SELECT, מתקבל 409 בניסוח לא מדויק, בלי דריסת נתונים |
 | 2026-12-23 | `api/T45-agent-jobs-read` | — | `GET /agent/v1/jobs` (scope `jobs:write`, החלטה: בלי טוקן נוסף): שלב, ציון, המלצה וסיכום עד 300 תווים, applied, agent_reason. סינונים ids/sent_by_agent/since/min_score/not_applied/limit, רשימת שדות קבועה. ביקורת: אין חוסמים, סבב אחד (ids ארוך → 500, בדיקת טוקן ראשי). סיכון שנשאר: `job_summary_hebrew` הוא טקסט חופשי של Gemini. מדריך מלא: `data/manus-guide.html`. מיזוג `b657e7e` |
