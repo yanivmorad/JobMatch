@@ -3,7 +3,8 @@
 קריסה באמצע נספרת, 429 מחזיר לתור בלי כישלון, ו-worker שורד שגיאת DB.
 """
 import asyncio
-from datetime import datetime, timezone
+import json
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -25,7 +26,7 @@ from workers.rate_limiter import AIRateLimiter, ModelPool
 pytestmark = pytest.mark.db
 
 VALID = {
-    "company": "Acme", "job_title": "Analyst", "suitability_score": 80, "acceptance_probability": 60,
+    "company": "Acme", "job_title": "Analyst", "suitability_score": 65, "acceptance_probability": 60,
     "job_summary_hebrew": "x", "showstoppers": [], "gap_analysis": [], "recommendation": "להגיש",
     "formatted_message": "x", "url": None,
 }
@@ -240,18 +241,20 @@ async def test_removed_model_is_disabled_and_the_next_model_takes_the_job(db):
     assert gone.calls == 1 and good.calls == 1
 
 
-def test_ai_availability_reports_only_when_every_model_is_paused(monkeypatch):
+def test_ai_availability_reports_what_the_queue_waits_for(monkeypatch):
     a, b = _limiter(), _limiter()
     monkeypatch.setattr(worker_manager, "ai_pool", ModelPool([(_Analyzer(VALID), a), (_Analyzer(VALID), b)]))
     assert worker_manager.ai_availability()["paused_until"] is None
 
-    a.disable_for(3600, "daily quota")
-    assert worker_manager.ai_availability()["paused_until"] is None  # b עדיין זמין
-
-    b.disable_for(600, "Gemini 429")
+    a.on_overloaded()  # b פנוי, אבל התור מחכה למודל הראשי
     status = worker_manager.ai_availability()
-    assert status["paused_until"] == b.paused_until.isoformat()  # הראשון שמתפנה
-    assert status["reason"] == "Gemini 429"
+    assert status["paused_until"] == a.paused_until.isoformat()
+    assert "503" in status["reason"]
+
+    a.on_success()
+    a.paused_until = None
+    b.on_overloaded()  # מודל גיבוי בהפסקה לא עוצר כלום
+    assert worker_manager.ai_availability() == {"paused_until": None, "reason": None}
 
 
 async def test_retry_wakes_the_worker_when_the_backoff_ends(db, monkeypatch):
@@ -308,23 +311,83 @@ async def test_a_real_answer_is_still_no_data(db):
     assert row["status"] == "NO_DATA" and "סגורה" in row["error_log"]
 
 
-# --- Gemini 503 (עומס): עוברים למודל הבא, לא נכשלים ---
+# --- T50: המודל הראשי לא זמין - המשרה מחכה לו בתור, וגיבוי רק אחרי שעה ---
 
 
-async def test_overloaded_model_hands_the_job_to_the_next_model(db):
+class _Clock:
+    def __init__(self):
+        self.now = datetime.now(timezone.utc)
+        self.on_sleep = None
+
+    def __call__(self):
+        return self.now
+
+    async def sleep(self, seconds):
+        if self.on_sleep:
+            await self.on_sleep()
+        self.now += timedelta(seconds=seconds)
+
+
+def _named(name, outcome):
+    analyzer = _Analyzer(outcome)
+    analyzer.model_name = name
+    return analyzer
+
+
+def _clock_pool(clock, *analyzers):
+    return ModelPool(
+        [(a, AIRateLimiter(a.model_name, rpm=0, rpd=0, now=clock, sleep=clock.sleep)) for a in analyzers],
+        now=clock, sleep=clock.sleep,
+    )
+
+
+async def _analysis(url):
+    return json.loads((await get_job_by_url(url))["analysis_result"])
+
+
+async def test_overloaded_model_keeps_the_job_waiting_for_it(db):
     from engine import ModelOverloadedError
 
     url = await _ai_job()
-    busy = _Analyzer(ModelOverloadedError("Gemini HTTP 503"))
-    busy.model_name = "gemini-busy"
-    good = _Analyzer(VALID)
-    pool = ModelPool([(busy, AIRateLimiter("gemini-busy", rpm=0, rpd=0)), (good, _limiter())])
+    clock = _Clock()
+    main, backup = _named("main", ModelOverloadedError("Gemini HTTP 503")), _named("backup", VALID)
+    pool = _clock_pool(clock, main, backup)
 
     await worker_manager.analyze_next(pool)
     row = await get_job_by_url(url)
-    assert row["status"] == "WAITING_FOR_AI" and row["retry_count"] == 0
-    assert pool.members[0][1].available_at() is not None  # מושבת לזמן קצר
+    assert row["status"] == "WAITING_FOR_AI" and row["retry_count"] == 0  # לא נספר ככישלון
 
+    seen = []
+
+    async def record_status():
+        seen.append((await get_job_by_url(url))["status"])
+
+    clock.on_sleep = record_status
+    main.outcome = VALID  # המודל חזר
     await worker_manager.analyze_next(pool)
-    assert (await get_job_by_url(url))["status"] == "COMPLETED"
-    assert busy.calls == 1 and good.calls == 1
+    assert set(seen) == {"WAITING_FOR_AI"}  # בזמן ההמתנה המשרה לא תפוסה ב-ANALYZING
+    assert backup.calls == 0 and main.calls == 2
+    assert (await _analysis(url))["provisional"] is False
+
+
+async def test_after_an_hour_the_backup_model_gives_a_provisional_result(db):
+    from engine import ModelOverloadedError
+
+    url = await _ai_job()
+    clock = _Clock()
+    start = clock.now
+    main = _named("main", ModelOverloadedError("Gemini HTTP 503"))
+    backup = _named("backup", {**VALID, "suitability_score": 95})
+    pool = _clock_pool(clock, main, backup)
+
+    for _ in range(30):
+        if (await get_job_by_url(url))["status"] == "COMPLETED":
+            break
+        await worker_manager.analyze_next(pool)
+
+    assert clock.now - start >= timedelta(hours=1)
+    result = await _analysis(url)
+    assert result["provisional"] is True
+    assert result["ready_to_apply"] is False and result["second_check"] is None
+    assert backup.calls == 1  # תוצאה זמנית לא מקבלת בדיקה שנייה
+    assert (await get_job_by_url(url))["retry_count"] == 0

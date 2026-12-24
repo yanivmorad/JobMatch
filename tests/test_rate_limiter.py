@@ -147,32 +147,105 @@ async def test_pool_uses_the_first_model_while_it_is_available():
     assert analyzer.model_name == "a"
 
 
-async def test_pool_moves_to_the_next_model_when_the_daily_quota_is_hit_and_comes_back():
+HOUR = timedelta(hours=1)
+
+
+async def test_pool_waits_an_hour_for_the_primary_model_before_the_fallback():
+    """T50: מודל גיבוי נותן ציונים אחרים, ולכן מחכים למודל הראשי שעה לפני שעוברים אליו."""
     clock = FakeClock(START)
     pool = _pool(clock, "a", "b")
     pool.members[0][1].on_rate_limited(_err(per_day=True))
 
-    analyzer, _ = await pool.acquire()
+    analyzer, limiter = await pool.acquire()
     assert analyzer.model_name == "b"
-    assert clock.sleeps == []  # לא חיכה - עבר מיד למודל הבא
+    assert clock.now - START == HOUR
+    assert not pool.is_primary(limiter)
+    assert max(clock.sleeps) <= pool.max_idle_check  # בודק מחדש, לא שינה אחת ארוכה
 
     clock.now = next_pacific_midnight(START)  # אחרי האיפוס - חוזרים למודל הראשון
-    analyzer, _ = await pool.acquire()
-    assert analyzer.model_name == "a"
+    analyzer, limiter = await pool.acquire()
+    assert analyzer.model_name == "a" and pool.is_primary(limiter)
 
 
-async def test_pool_waits_when_every_model_is_paused():
+async def test_pool_waits_for_a_short_pause_of_the_primary_even_if_the_next_model_is_free():
     clock = FakeClock(START)
     pool = _pool(clock, "a", "b")
-    pool.members[0][1].on_rate_limited(_err(retry_after=120))
-    pool.members[1][1].on_rate_limited(_err(retry_after=60))
-
+    pool.members[0][1].on_overloaded()
     analyzer, _ = await pool.acquire()
-    assert analyzer.model_name == "b"  # זה שמתפנה ראשון
-    assert clock.now - START == timedelta(seconds=60)
+    assert analyzer.model_name == "a"
+    assert clock.now - START == timedelta(seconds=120)
 
 
-async def test_pool_respects_a_local_daily_cap_per_model():
+async def _outage(clock, pool, seconds):
+    """המודל הראשי מחזיר 503 בכל ניסיון, למשך seconds. מחזיר את המודלים שנבחרו."""
+    end, used = clock.now + timedelta(seconds=seconds), []
+    while clock.now < end:
+        analyzer, limiter = await pool.acquire()
+        used.append((analyzer.model_name, clock.now - START))
+        if analyzer.model_name == "a":
+            limiter.on_overloaded()
+        else:
+            clock.now += timedelta(seconds=30)
+    return used
+
+
+async def test_repeated_503_reaches_the_fallback_only_after_an_hour():
+    clock = FakeClock(START)
+    pool = _pool(clock, "a", "b")
+    used = await _outage(clock, pool, 3700)
+    assert min(t for name, t in used if name == "b") >= HOUR
+    # המרווח בין הניסיונות גדל: לא שורפים מכסה על עשרות 503 בשעה
+    assert len([1 for name, t in used if name == "a" and t < HOUR]) <= 10
+
+
+async def test_a_success_of_the_primary_resets_the_hour():
+    clock = FakeClock(START)
+    pool = _pool(clock, "a", "b")
+    primary = pool.members[0][1]
+    await _outage(clock, pool, 3000)
+    await primary.wait_until_allowed()
+    primary.on_success()
+    back = clock.now
+    primary.on_rate_limited(_err(per_day=True))
+    analyzer, _ = await pool.acquire()
+    assert analyzer.model_name == "b" and clock.now - back == HOUR
+
+
+async def test_an_old_outage_nobody_followed_up_is_not_continuous():
+    """503 בבוקר, התור ריק עד הערב, ושוב 503: השעה נספרת מהערב."""
+    clock = FakeClock(START)
+    pool = _pool(clock, "a", "b")
+    primary = pool.members[0][1]
+    primary.on_overloaded()
+    clock.now += timedelta(hours=8)
+    assert (await pool.acquire())[1] is primary
+    primary.on_overloaded()
+    assert primary.unavailable_since == clock.now
+    assert (await pool.acquire())[1] is primary
+
+
+async def test_a_missing_model_is_skipped_at_once_and_the_next_one_is_primary():
+    clock = FakeClock(START)
+    pool = _pool(clock, "a", "b", "c")
+    pool.members[0][1].on_missing(6 * 3600, "404")
+    analyzer, limiter = await pool.acquire()
+    assert analyzer.model_name == "b" and clock.now == START
+    assert pool.is_primary(limiter)
+    limiter.on_rate_limited(_err(per_day=True))
+    analyzer, limiter = await pool.acquire()
+    assert analyzer.model_name == "c" and clock.now - START == HOUR
+    assert not pool.is_primary(limiter)
+
+
+async def test_a_single_model_chain_just_waits():
+    clock = FakeClock(START)
+    pool = _pool(clock, "a")
+    pool.members[0][1].on_rate_limited(_err(per_day=True))
+    await pool.acquire()
+    assert clock.now == next_pacific_midnight(START)
+
+
+async def test_local_daily_cap_starts_the_hour_too():
     clock = FakeClock(START)
     pool = _pool(clock, "a", "b")
     pool.members[0][1].rpd = 1
@@ -180,6 +253,19 @@ async def test_pool_respects_a_local_daily_cap_per_model():
     await limiter.record_request()
     second, _ = await pool.acquire()
     assert (first.model_name, second.model_name) == ("a", "b")
+    assert clock.now - START == HOUR
+
+
+def test_next_available_at_is_what_the_queue_really_waits_for():
+    clock = FakeClock(START)
+    pool = _pool(clock, "a", "b")
+    assert pool.next_available_at() is None
+    pool.members[0][1].on_rate_limited(_err(per_day=True))
+    assert pool.next_available_at() == START + HOUR  # b פנוי, אבל רק אחרי שעה
+    pool.members[1][1].on_rate_limited(_err(per_day=True))
+    assert pool.next_available_at() == next_pacific_midnight(START)
+    clock.now = next_pacific_midnight(START)
+    assert pool.next_available_at() is None
 
 
 @pytest.mark.parametrize("value, expected", [("", 10), ("abc", 10), ("30", 30)])
