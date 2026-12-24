@@ -27,15 +27,16 @@ import { verdictOf, relativeTime, sortForReview } from '../utils/jobView';
 import { findJob } from '../utils/jobRoute';
 import { isInFeed } from '../utils/feed';
 import { DEV_SERVER_COMMAND, connectionErrorHint } from '../utils/screenView';
+import { aiPauseText } from '../utils/aiPause';
 
-// משרות שממתינות לניתוח בזמן שמכסת ה-AI נגמרה: בלי ההסבר הזה הן נראות "תקועות"
-const AiQuotaNotice = ({ pausedUntil, waiting }) => {
+// משרות שממתינות לניתוח בזמן שה-AI מושהה (מכסה או עומס): בלי ההסבר הזה הן נראות "תקועות"
+const AiPauseNotice = ({ pausedUntil, reason, waiting }) => {
   if (!pausedUntil || waiting === 0) return null;
   const until = new Date(pausedUntil).toLocaleString('he-IL', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
   return (
     <Notice tone="warn">
       <strong className="font-semibold">הניתוח מושהה עד {until}.</strong>{' '}
-      המכסה היומית של Gemini (תוכנית חינמית) נוצלה. {waiting} משרות ממתינות ויימשכו אוטומטית. שום משרה לא אבדה.
+      {aiPauseText(reason, waiting)}
     </Notice>
   );
 };
@@ -55,8 +56,9 @@ const Dashboard = () => {
   const { activeTab, openId, navigate: goTo, openJob, closeJob } = useNavigation();
   useKeyboardInset();
   const isDesktop = useIsDesktop();
-  // כל מודלי ה-AI בהפסקה (המכסה היומית החינמית של Gemini נוצלה) - עד מתי
+  // תור ה-AI מחכה למודל (מכסה / עומס) - עד מתי, ולמה
   const [aiPausedUntil, setAiPausedUntil] = useState(null);
+  const [aiPauseReason, setAiPauseReason] = useState(null);
   // "עכשיו" של הניטור החי. מתעדכן בכל טעינה / בדיקת תור, לא בזמן render
   const [now, setNow] = useState(() => Date.now());
   const [syncedAt, setSyncedAt] = useState(null);
@@ -135,6 +137,7 @@ const Dashboard = () => {
           const snapshot = await taskService.getQueueSnapshot();
           if (stopped) return;
           setAiPausedUntil(snapshot.ai?.paused_until || null);
+          setAiPauseReason(snapshot.ai?.reason || null);
           setNow(Date.now());
           setOffline(false);
           if (shouldRefetch(queueVersion.current, snapshot, jobsRef.current)) fetchJobsRef.current();
@@ -379,7 +382,7 @@ const Dashboard = () => {
             אין חיבור לשרת. מוצגים הנתונים האחרונים{syncedAt ? ` (${relativeTime(syncedAt, now)})` : ''}, והבדיקה חוזרת אוטומטית.
           </Notice>
         )}
-        <AiQuotaNotice pausedUntil={aiPausedUntil} waiting={jobs.filter((j) => j.status === 'WAITING_FOR_AI').length} />
+        <AiPauseNotice pausedUntil={aiPausedUntil} reason={aiPauseReason} waiting={jobs.filter((j) => j.status === 'WAITING_FOR_AI').length} />
 
         <main id="main" ref={mainRef} tabIndex={-1} className="flex-1 min-h-0 flex flex-col lg:overflow-y-auto focus:outline-none">
           {loadState === 'error' ? (
