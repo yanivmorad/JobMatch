@@ -197,11 +197,14 @@ quotas reset at midnight Pacific. Measured from Gemini's own 429:
 `GenerateRequestsPerDayPerProjectPerModel-FreeTier = 20` for `gemini-2.5-flash-lite`.
 `gemini-3.5-flash-lite` handled 40+ requests the same day without a 429. Free-tier prompts may
 be used by Google to improve its products. What JobMatch does about it:
-- a model chain: when a model's daily quota is used up, the next model takes over, and the
-  first one comes back after the reset; each analysis records its `model`, because different
-  models score differently (the same job got 60-88 across four models);
-- a 429 never fails a job: it goes back to the queue and the AI pauses (until midnight Pacific
-  for a daily quota); the dashboard shows a banner with the resume time;
+- one primary model (the first in the chain), because different models score differently (the same
+  job got 60-88 across four models). On 429 / 503 / a used-up quota the job goes back to the queue,
+  without counting as a failed attempt, and waits for the primary model for up to an hour of
+  continuous unavailability. Only then does the next model in the chain take over, and its result
+  is saved with `provisional: true`. A model that no longer exists (404) is skipped at once;
+- a score of 70 or more is analyzed a second time and the lower result is kept (`second_check`),
+  so a strong job costs two requests;
+- while the queue waits, the dashboard shows a banner with the resume time;
 - the job description is cleaned and cut to `MAX_DESCRIPTION_CHARS` (8000) - about half the
   tokens on real postings;
 - `GEMINI_RPM` (10) spaces the requests.
