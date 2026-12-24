@@ -43,7 +43,7 @@ class TransientAIError(AIError):
 
 
 class ModelOverloadedError(TransientAIError):
-    """503 (UNAVAILABLE / "model overloaded"): עומס אצל Google - עוברים למודל הבא בשרשרת."""
+    """503 (UNAVAILABLE / "model overloaded"): עומס אצל Google - המשרה מחכה בתור למודל."""
 
 
 class InvalidAIResponse(AIError):

@@ -11,8 +11,9 @@
   (קודם חריגה כזו הרגה את ה-worker בשקט, והצינור נעצר עד הפעלה מחדש)
 
 ניסיונות חוזרים: תקלה זמנית (timeout / 5xx / רשת) -> fail_or_retry: חוזרת לתור עם backoff
-עד MAX_JOB_ATTEMPTS (ברירת מחדל 3), ואז FAILED_*. 429 של Gemini -> המשרה חוזרת לתור בלי
-להיספר כניסיון, וה-AI worker ממתין (rate_limiter).
+עד MAX_JOB_ATTEMPTS (ברירת מחדל 3), ואז FAILED_*. 429 / 503 של Gemini -> המשרה חוזרת לתור בלי
+להיספר כניסיון, וה-AI worker מחכה למודל הראשי עד שעה לפני שהוא תופס משרה. אחרי שעה: מודל גיבוי,
+והתוצאה מסומנת provisional (ModelPool ב-rate_limiter).
 
 timeout של צעד (*_TIMEOUT_SECONDS): resolve / scrape / analyze רצים ב-thread (asyncio.to_thread),
 ו-asyncio.wait_for לא יכול לעצור thread. אחרי ה-timeout המשרה עוברת מיד למסלול ה-retry, וה-thread
@@ -92,8 +93,6 @@ AI_TIMEOUT_SECONDS = 150  # עד 2 בקשות (retry על סכמה) של עד 60
 LOOP_ERROR_MAX_BACKOFF = 60
 # מודל שהחזיר 404 (הוסר / לא קיים) מושבת לזמן הזה, והשרשרת ממשיכה לבא
 MODEL_UNAVAILABLE_SECONDS = 6 * 60 * 60
-# מודל שהחזיר 503 (עומס) מושבת לזמן קצר, והמשרה עוברת למודל הבא
-MODEL_OVERLOADED_SECONDS = 120
 
 
 def max_attempts() -> int:
@@ -117,17 +116,16 @@ def _touch(name: str, **fields) -> None:
 
 def ai_availability() -> dict:
     """
-    לדשבורד: אם *כל* מודלי ה-AI בהפסקה (מכסה / 429 / מודל שהוסר) - עד מתי, ולמה.
-    paused_until=None = יש מודל זמין (או שה-worker עוד לא עלה).
+    לדשבורד: אם תור ה-AI מחכה למודל (מכסה / 429 / 503) - עד מתי, ולמה. זה הזמן שבו התור ימשיך:
+    המודל הראשי חוזר, או שעוברים למודל גיבוי אחרי שעה.
+    paused_until=None = אפשר לנתח עכשיו (או שה-worker עוד לא עלה).
     """
     if not ai_pool:
         return {"paused_until": None, "reason": None}
-    limiters = [limiter for _, limiter in ai_pool.members]
-    times = [limiter.available_at() for limiter in limiters]
-    if not all(times):
+    until = ai_pool.next_available_at()
+    if not until:
         return {"paused_until": None, "reason": None}
-    soonest = min(range(len(times)), key=lambda i: times[i])
-    return {"paused_until": times[soonest].isoformat(), "reason": limiters[soonest].pause_reason}
+    return {"paused_until": until.isoformat(), "reason": ai_pool.primary()[1].pause_reason}
 
 
 def workers_status() -> dict:
@@ -261,6 +259,7 @@ async def scrape_next(scraper: Scraper) -> bool:
 async def analyze_next(pool: ModelPool) -> bool:
     # ממתינים לתור של המכסה *לפני* שלוקחים משרה, כדי שלא תישאר ב-ANALYZING בזמן ההמתנה
     analyzer, limiter = await pool.acquire()
+    provisional = not pool.is_primary(limiter)
     job = await fetch_next_job("WAITING_FOR_AI", "ANALYZING")
     if not job:
         return False
@@ -285,14 +284,13 @@ async def analyze_next(pool: ModelPool) -> bool:
         await requeue_job(job_id, "WAITING_FOR_AI")
         return True
     except ModelOverloadedError as e:
-        # 503 "model overloaded": עומס אצל Google, לא בעיה של המשרה - המודל מושבת לרגע
-        # והמשרה עוברת למודל הבא בשרשרת (קודם: 3 ניסיונות על אותו מודל ואז FAILED_ANALYSIS)
-        until = limiter.disable_for(MODEL_OVERLOADED_SECONDS, f"{analyzer.model_name} overloaded (503)")
+        # 503 "model overloaded": עומס אצל Google, לא בעיה של המשרה - היא מחכה בתור למודל
+        until = limiter.on_overloaded()
         logger.warning(f"⏸️ [ID {job_id}] AI: {e} - {analyzer.model_name} paused until {until.isoformat()}, job back in queue")
         await requeue_job(job_id, "WAITING_FOR_AI")
         return True
     except ModelUnavailableError as e:
-        until = limiter.disable_for(MODEL_UNAVAILABLE_SECONDS, f"model unavailable: {e}"[:200])
+        until = limiter.on_missing(MODEL_UNAVAILABLE_SECONDS, f"model unavailable: {e}"[:200])
         logger.error(f"🚫 [ID {job_id}] AI: {e} - model disabled until {until.isoformat()}, job back in queue")
         await requeue_job(job_id, "WAITING_FOR_AI")
         return True
@@ -307,6 +305,7 @@ async def analyze_next(pool: ModelPool) -> bool:
         return True
 
     limiter.on_success()
+    result = {**result, "provisional": provisional, "second_check": None, "ready_to_apply": False}
     await finish_analysis(job_id, result)
     logger.info(f"✨ [ID {job_id}] AI: {result.get('suitability_score')} - {result.get('job_title')} @ {result.get('company')}")
     return True
