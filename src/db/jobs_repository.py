@@ -697,6 +697,63 @@ async def list_agent_jobs(
     return [dict(r) for r in rows]
 
 
+async def agent_set_job_status(
+    job_id: int, status: ApplicationStatus, note: Optional[str] = None
+) -> Optional[dict]:
+    """
+    סוכן חיצוני מעביר משרה כלשהי לכל סטטוס (T47), גם אם המשתמש סימן אותה בעצמו. אותן השלכות כמו מהדשבורד
+    (_application_status_effects, _applied_at_sql). מחזיר את המשרה בשדות של list_agent_jobs, עם previous_status,
+    applied_at, agent_note ו-agent_updated_at, או None אם אינה קיימת.
+    - הסטטוס השתנה: agent_note = note. בלי note ההערה מתאפסת, כי היא שייכת לסטטוס הקודם.
+    - אותו סטטוס: שום עמודה לא משתנה (גם לא בחירת ארכיון ידנית). note שנשלח נשמר לבד.
+    - pending על משרה שכבר pending אבל לא בפיד (stale, ארכיון, ignored): חוזרת לפיד. NULL נחשב pending.
+    FOR UPDATE: previous_status נכון גם כשהמשתמש משנה את המשרה במקביל.
+    """
+    pool = await get_pool()
+    async with pool.acquire() as conn, conn.transaction():
+        current = await conn.fetchrow(
+            """
+            SELECT COALESCE(application_status, 'pending') AS application_status,
+                   COALESCE(user_action, 'none') = 'none' AND NOT COALESCE(is_archived, FALSE) AS in_feed
+            FROM jobs WHERE id = $1 FOR UPDATE
+            """,
+            job_id,
+        )
+        if current is None:
+            return None
+        previous = current["application_status"]
+        status_changed = previous != status.value
+        if status_changed or (status == ApplicationStatus.PENDING and not current["in_feed"]):
+            user_action, is_archived = _application_status_effects(status)
+            await conn.execute(
+                f"""
+                UPDATE jobs
+                SET application_status = $1, user_action = $2, is_archived = $3,
+                    applied_at = {_applied_at_sql("$1")},
+                    agent_note = CASE WHEN $7::bool THEN $6 ELSE COALESCE($6, agent_note) END,
+                    agent_updated_at = NOW(), updated_at = NOW()
+                WHERE id = $4
+                """,
+                status.value,
+                user_action,
+                is_archived,
+                job_id,
+                list(_APPLIED_STAGES),
+                note,
+                status_changed,
+            )
+        elif note:
+            await conn.execute(
+                "UPDATE jobs SET agent_note = $2, agent_updated_at = NOW() WHERE id = $1", job_id, note
+            )
+        row = await conn.fetchrow(
+            f"SELECT {_AGENT_JOB_COLUMNS}, applied_at, agent_note, agent_updated_at FROM jobs WHERE id = $2",
+            list(APPLIED_STATUSES),
+            job_id,
+        )
+    return {**dict(row), "application_status": status.value, "previous_status": previous}
+
+
 async def count_recent_jobs_by_source(source: str, hours: int = 24) -> int:
     """
     כמה משרות נוצרו מהמקור הזה ב-hours השעות האחרונות (חלון מתגלגל לפי created_at).

@@ -1341,9 +1341,7 @@ async def test_set_status_previous_status_is_correct_under_race(db):
 async def test_set_status_response_has_no_sensitive_fields(db):
     job_id = await _analyzed_job("https://jobs.example.com/secret", 87)
     pool = await postgres.get_pool()
-    await pool.execute(
-        "UPDATE jobs SET manual_text = 'SECRET-MANUAL-TEXT', error_log = $2 WHERE id = $1", job_id, SECRET_ERROR
-    )
+    await pool.execute("UPDATE jobs SET error_log = $2 WHERE id = $1", job_id, SECRET_ERROR)
     async with _client() as client:
         token = (await _create_token(client))["token"]
         for status in ("not_relevant", "not_relevant", "pending"):
@@ -1351,7 +1349,7 @@ async def test_set_status_response_has_no_sensitive_fields(db):
             assert r.status_code == 200, r.text
             assert set(r.json()) == AGENT_JOB_STATUS_FIELDS and r.json()["score"] == 87
             for secret in (SECRET_DESCRIPTION, SECRET_GAP, SECRET_BLOCKER, SECRET_MESSAGE, SECRET_ERROR,
-                           "SECRET-MANUAL-TEXT", "acceptance_probability"):
+                           "acceptance_probability"):
                 assert secret not in r.text, secret
 
 

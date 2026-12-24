@@ -146,6 +146,35 @@ class AgentMarkApplied(BaseModel):
     )
 
 
+# POST /agent/v1/jobs/{id}/status (T47): כל הסטטוסים של ApplicationStatus (בדיקה ב-tests/test_agent_api.py אוכפת)
+AgentJobStatusValue = Literal[
+    "pending", "not_relevant", "applied", "phone_screen", "interview", "rejected", "ghosted"
+]
+
+
+class AgentJobStatusUpdate(BaseModel):
+    status: AgentJobStatusValue = Field(
+        ...,
+        description=(
+            "New status of the job. pending: back to the feed without a decision (clears the application date). "
+            "not_relevant: the user does not want this job (archived). applied, phone_screen, interview, rejected, "
+            "ghosted: as in GET /agent/v1/application-statuses. rejected and ghosted are archived too."
+        ),
+    )
+    note: Optional[str] = Field(
+        None,
+        max_length=500,
+        description=(
+            "Short reason or evidence for the change, e.g. 'Rejection email from Acme HR'. Max 500 characters. "
+            "Replaces the previous note. If the status changes and no note is sent, the previous note is cleared."
+        ),
+    )
+    evidence_date: Optional[date] = Field(
+        None,
+        description="Date of the email or event that shows the new status (YYYY-MM-DD). Saved at the start of the note.",
+    )
+
+
 class AgentApplication(BaseModel):
     id: int = Field(..., description="Application id, used in POST /agent/v1/applications/{id}/status")
     title: Optional[str] = Field(None, description="Job title")
@@ -259,14 +288,14 @@ class AgentJob(BaseModel):
     application_status: Optional[str] = Field(
         None,
         description=(
-            "pending (no decision yet), not_relevant (the user marked it as not relevant), "
+            "pending (no decision yet), not_relevant (marked as not relevant), "
             "applied, phone_screen, interview, rejected, ghosted"
         ),
     )
     user_action: Optional[str] = Field(
         None,
         description=(
-            "The user's last action on the job in JobMatch: none, applied, ignored (not relevant), "
+            "The last action on the job in JobMatch: none, applied, ignored (not relevant, or rejected), "
             "archive (archived without a decision), stale (left the feed after a long time untouched)"
         ),
     )
@@ -274,3 +303,18 @@ class AgentJob(BaseModel):
     agent_reason: Optional[str] = Field(None, description="Why an agent sent this job (the note from POST /agent/v1/jobs); null if none")
     created_at: Optional[datetime] = Field(None, description="When the job was added to JobMatch (ISO 8601)")
     analyzed_at: Optional[datetime] = Field(None, description="When the analysis finished (ISO 8601); null until analyzed")
+
+
+class AgentJobStatusResult(AgentJob):
+    """התשובה של POST /agent/v1/jobs/{id}/status: שדות AgentJob, והסטטוס שלפני השינוי (כדי שהסוכן יוכל לתקן טעות)."""
+
+    previous_status: str = Field(
+        ...,
+        description=(
+            "The status before this request (pending if there was none). Equal to application_status when the job "
+            "already had this status. Send it back to undo a mistake."
+        ),
+    )
+    applied_at: Optional[datetime] = Field(None, description="When the user applied (ISO 8601); null if not applied")
+    agent_note: Optional[str] = Field(None, description="The note from the last agent update, if any")
+    agent_updated_at: Optional[datetime] = Field(None, description="When an agent last updated the status")
