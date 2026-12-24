@@ -201,7 +201,9 @@ be used by Google to improve its products. What JobMatch does about it:
   job got 60-88 across four models). On 429 / 503 / a used-up quota the job goes back to the queue,
   without counting as a failed attempt, and waits for the primary model for up to an hour of
   continuous unavailability. Only then does the next model in the chain take over, and its result
-  is saved with `provisional: true`. A model that no longer exists (404) is skipped at once;
+  is saved with `provisional: true`. If the primary model no longer exists (404) the next one takes over at
+  once, but its results are still `provisional`: no job is marked `ready_to_apply` until you put an
+  existing model first in the chain (`GEMINI_MODELS`). The log shows a warning for each such job;
 - a score of 70 or more is analyzed a second time and the lower result is kept (`second_check`),
   so a strong job costs two requests;
 - while the queue waits, the dashboard shows a banner with the resume time;

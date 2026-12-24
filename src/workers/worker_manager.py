@@ -12,7 +12,7 @@
 
 ניסיונות חוזרים: תקלה זמנית (timeout / 5xx / רשת) -> fail_or_retry: חוזרת לתור עם backoff
 עד MAX_JOB_ATTEMPTS (ברירת מחדל 3), ואז FAILED_*. 429 / 503 של Gemini -> המשרה חוזרת לתור בלי
-להיספר כניסיון, וה-AI worker מחכה למודל הראשי עד שעה לפני שהוא תופס משרה. אחרי שעה: מודל גיבוי,
+להיספר כניסיון, וה-AI worker מחכה למודל הראשי עד שעה לפני שהוא תופס משרה. אחרי שעה (או מיד ב-404): מודל גיבוי,
 והתוצאה מסומנת provisional (ModelPool ב-rate_limiter).
 ציון של 70 ומעלה מהמודל הראשי מקבל ניתוח שני, והנמוך מהשניים נשמר (analyze_next). מודל לא זמין
 בבדיקה השנייה -> המשרה מחכה בתור, והניתוח הראשון נשמר בזיכרון ולא נשלח שוב.
@@ -264,7 +264,9 @@ async def scrape_next(scraper: Scraper) -> bool:
 
 # ציון סופי מכאן ומעלה מקבל בדיקה שנייה (T52): ציון גבוה שגוי הוא הטעות היקרה
 SECOND_CHECK_MIN_SCORE = 70
-# המודל של הבדיקה השנייה (צריך להיות בשרשרת). None / לא זמין -> המודל הראשי
+# המודל של הבדיקה השנייה (צריך להיות בשרשרת). None / לא זמין -> המודל הראשי.
+# מודל שהוגדר כאן במפורש הוא בודק שני לגיטימי: התוצאה לא provisional, אם הניתוח הראשון של המודל הראשי.
+# מודל אחר מהשרשרת לעולם לא מחליף את הראשי בבדיקה השנייה
 SECOND_CHECK_MODEL: Optional[str] = None
 
 # ניתוח ראשון שמחכה לבדיקה שנייה: job_id -> (טביעת אצבע של הקלט, הניתוח). בזיכרון בלבד: אחרי הפעלה
@@ -347,7 +349,7 @@ async def analyze_next(pool: ModelPool) -> bool:
             first = await _run_analysis(analyzer, limiter, resume, context, job)
             first = {**first, "provisional": is_backup, "second_check": None, "ready_to_apply": False}
         elif is_backup:
-            # שעה בלי המודל הראשי: שומרים את הניתוח שלו כמו שהוא, בלי בדיקה שנייה
+            # שעה בלי המודל הראשי, או שהוא הוסר (404): שומרים את הניתוח שלו כמו שהוא, בלי בדיקה שנייה
             first["provisional"] = True
         result = first
         if not first["provisional"] and first["suitability_score"] >= SECOND_CHECK_MIN_SCORE:

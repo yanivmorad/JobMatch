@@ -183,13 +183,15 @@ class AIRateLimiter:
         return self.paused_until
 
     def on_missing(self, seconds: float, reason: str) -> datetime:
-        """404: המודל הוסר. לא משתמשים בו עד שיעבור הזמן, והבא בשרשרת נחשב ראשי."""
-        self._missing = True
+        """404: המודל הוסר. לא משתמשים בו עד שיעבור הזמן, ואין טעם לחכות לו (מעבר מיידי לגיבוי)."""
         self._pause(self._now() + timedelta(seconds=seconds), reason)
+        self._missing = True
+        self.unavailable_since = None  # תקלה (503 / 429) אחרי שהמודל חזר מתחילה שעה משלה
         return self.paused_until
 
     def _pause(self, until: datetime, reason: str) -> None:
         now = self._now()
+        self._missing = False  # 503 / 429 / מכסה: המודל קיים. on_missing מדליק אחרי הקריאה
         if (
             self.unavailable_since is None
             or (now - self._last_pause_end).total_seconds() > OUTAGE_GAP_SECONDS
@@ -216,11 +218,13 @@ class AIRateLimiter:
 
 class ModelPool:
     """
-    שרשרת מודלים של Gemini (GEMINI_MODELS="a,b,c"). המודל הראשי הוא הראשון שקיים (404 -> הבא אחריו).
+    שרשרת מודלים של Gemini (GEMINI_MODELS="a,b,c"). המודל הראשי הוא תמיד הראשון ברשימה.
 
     מודלים שונים נותנים לאותה משרה ציונים שונים, ולכן כשהראשי לא זמין (503 / 429 / מכסה) מחכים לו.
     רק אחרי FALLBACK_AFTER_SECONDS של אי-זמינות רצופה משתמשים בבא שזמין, וה-worker מסמן את התוצאה
     provisional. כל פעם שההפסקה של הראשי נגמרת מנסים קודם אותו, והצלחה שלו מאפסת את השעון.
+    ראשי שהוסר (404): עוברים לגיבוי מיד, אבל הוא נשאר גיבוי. כל התוצאות provisional, כלומר אף משרה
+    לא תסומן ready_to_apply, עד שמעדכנים את השרשרת (GEMINI_MODELS / DEFAULT_MODELS).
     המכסה היומית החינמית היא לכל מודל בנפרד, כך שהגיבוי עובד גם כשהמכסה של הראשי נגמרה.
     """
 
@@ -232,14 +236,16 @@ class ModelPool:
         self.max_idle_check = max_idle_check
 
     def primary(self):
-        """(analyzer, limiter) של המודל הראשון שקיים."""
-        return next((m for m in self.members if not m[1].missing), self.members[0])
+        """(analyzer, limiter) של המודל הראשון בשרשרת, גם כשהוא לא זמין."""
+        return self.members[0]
 
     def is_primary(self, limiter) -> bool:
         return limiter is self.primary()[1]
 
     def _fallback_at(self, limiter) -> datetime:
-        """מתי מותר לעבור למודל גיבוי במקום הראשי (limiter)."""
+        """מתי מותר לעבור למודל גיבוי במקום הראשי (limiter): אחרי שעה, או מיד אם הוא הוסר."""
+        if limiter.missing:
+            return self._now()
         return (limiter.unavailable_since or self._now()) + timedelta(seconds=FALLBACK_AFTER_SECONDS)
 
     def next_available_at(self) -> Optional[datetime]:
@@ -263,6 +269,12 @@ class ModelPool:
             if self._now() >= self._fallback_at(primary[1]):
                 for member in self.members:
                     if member is not primary and await member[1].try_acquire():
+                        if primary[1].missing:
+                            logger.warning(
+                                f"🚫 Primary model {primary[1].model} does not exist (404): using {member[1].model}. "
+                                "Results are provisional and no job will be ready to apply until the chain "
+                                "is updated (GEMINI_MODELS, or DEFAULT_MODELS in engine.py)"
+                            )
                         return member
             until = self.next_available_at() or self._now()
             wait = max((until - self._now()).total_seconds(), 1)
