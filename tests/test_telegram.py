@@ -14,6 +14,7 @@ from db.jobs_repository import (
     finish_analysis,
     get_job_by_url,
     pending_job_notifications,
+    requeue_job,
 )
 from services import notifier, telegram
 
@@ -218,6 +219,7 @@ async def test_failure_while_handling_tells_the_user(db, tg_env, sent, monkeypat
 async def test_score_is_sent_to_the_telegram_chat(db, tg_env, sent):
     job_id = await add_new_job(JOB_URL, source="telegram")
     await add_job_notification(job_id, "telegram", OWNER)
+    await requeue_job(job_id, "ANALYZING")  # finish_analysis כותב רק על משרה בניתוח
     await finish_analysis(job_id, {"company": "Acme", "job_title": "QA", "suitability_score": 73})
 
     assert await notifier.send_pending_notifications() is True
@@ -230,6 +232,7 @@ async def test_score_is_sent_to_the_telegram_chat(db, tg_env, sent):
 async def test_telegram_window_is_48_hours(db, tg_env, sent, raw_conn):
     job_id = await add_new_job(JOB_URL, source="telegram")
     await add_job_notification(job_id, "telegram", OWNER)
+    await requeue_job(job_id, "ANALYZING")  # finish_analysis כותב רק על משרה בניתוח
     await finish_analysis(job_id, {"company": "Acme", "job_title": "QA", "suitability_score": 73})
     await raw_conn.execute("UPDATE job_notifications SET created_at = NOW() - INTERVAL '30 hours'")
 
@@ -290,6 +293,7 @@ async def test_ack_is_sent_before_the_existing_score(db, tg_env, sent):
     from routes import telegram_routes
 
     job_id = await add_new_job(JOB_URL)
+    await requeue_job(job_id, "ANALYZING")  # finish_analysis כותב רק על משרה בניתוח
     await finish_analysis(job_id, {"company": "Acme", "job_title": "QA", "suitability_score": 64})
 
     order = []

@@ -7,6 +7,7 @@ import server
 from db.jobs_repository import (
     ApplicationStatus,
     add_new_job,
+    fetch_next_job,
     finish_analysis,
     finish_scrape,
     get_all_jobs,
@@ -576,6 +577,7 @@ ANALYSIS = {
 async def _completed_job(url: str) -> int:
     job_id = await add_new_job(url)
     await finish_scrape(job_id, LONG_DESCRIPTION)
+    await fetch_next_job("WAITING_FOR_AI", "ANALYZING")
     await finish_analysis(job_id, dict(ANALYSIS))
     return job_id
 
