@@ -80,8 +80,8 @@ def test_jina_success_is_traced(make_scraper):
     result = s.scrape("https://x.com/job", trace=trace)
 
     assert result["source"] == "jina"
-    assert [a["method"] for a in trace] == ["jina"]
-    assert trace[0]["valid"] is True and trace[0]["status"] == 200
+    assert [a["method"] for a in trace] == ["direct_html", "jina"]
+    assert trace[1]["valid"] is True and trace[1]["status"] == 200
 
 
 def test_login_page_from_jina_falls_back_to_playwright(make_scraper):
@@ -90,8 +90,8 @@ def test_login_page_from_jina_falls_back_to_playwright(make_scraper):
     result = s.scrape("https://x.com/job", trace=trace)
 
     assert result["source"] == "local_browser"
-    assert trace[0]["reason"] == "bad_title"
-    assert trace[1]["method"] == "direct_html" and trace[1]["reason"] == "direct_too_short"
+    assert trace[0]["method"] == "direct_html" and trace[0]["reason"] == "direct_too_short"
+    assert trace[1]["reason"] == "bad_title"
     assert trace[2] == {**trace[2], "method": "playwright", "valid": True, "reason": "ok"}
 
 
@@ -99,7 +99,7 @@ def test_both_methods_fail_with_reasons(make_scraper):
     s = make_scraper(_Resp(403, "Forbidden"), playwright_content=LOGIN_PAGE)
     trace = []
     assert s.scrape("https://x.com/job", trace=trace) is None
-    assert [a["reason"] for a in trace] == ["jina_http_403", "direct_too_short", "bad_title"]
+    assert [a["reason"] for a in trace] == ["direct_too_short", "jina_http_403", "bad_title"]
 
 
 def test_playwright_fetch_failure_is_traced(make_scraper):
@@ -138,8 +138,8 @@ def test_jina_selector_miss_retries_full_page(make_scraper):
     result = s.scrape("https://jobs.lever.co/x", trace=trace)
 
     assert result["source"] == "jina"
-    assert [a["method"] for a in trace] == ["jina", "jina_full_page"]
-    assert trace[0]["reason"] == "jina_selector_miss"
+    assert [a["method"] for a in trace] == ["direct_html", "jina", "jina_full_page"]
+    assert trace[1]["reason"] == "jina_selector_miss"
     assert "X-Target-Selector" in s.session.calls[0]
     assert "X-Target-Selector" not in s.session.calls[1]
 
@@ -151,7 +151,7 @@ def test_other_jina_errors_do_not_retry(make_scraper):
 
     s.scrape("https://x.com/job", trace=trace)
 
-    assert [a["method"] for a in trace] == ["jina", "direct_html", "playwright"]
+    assert [a["method"] for a in trace] == ["direct_html", "jina", "playwright"]
     assert len(s.session.calls) == 1  # Jina פעם אחת
 
 
@@ -242,8 +242,8 @@ def test_server_rendered_page_that_jina_truncated_is_read_directly(make_scraper)
     result = s.scrape(_MAZEBOLT, trace=trace)
 
     assert result["source"] == "direct_html"
-    assert [a["method"] for a in trace] == ["jina", "direct_html"]
-    assert trace[0]["reason"] == "no_job_content" and trace[1]["valid"] is True
+    assert [a["method"] for a in trace] == ["direct_html"]  # Jina לא נקרא בכלל
+    assert trace[0]["valid"] is True
     text = result["full_description"]
     assert "1-3 years in a customer-facing role" in text
     assert text.startswith("Title: Job opportunity: Junior Customer Success Manager")
@@ -252,9 +252,10 @@ def test_server_rendered_page_that_jina_truncated_is_read_directly(make_scraper)
 
 
 def test_no_direct_download_after_the_site_said_the_job_is_gone(make_scraper):
-    gone = _Resp(200, "Title: Drushim\nWarning: Target URL returned error 410: Gone\n\nMarkdown Content:\nx")
+    """באתר Jina-קודם (LinkedIn): תשובה סופית מ-Jina - לא מורידים את הדף שוב."""
+    gone = _Resp(200, "Title: Job\nWarning: Target URL returned error 410: Gone\n\nMarkdown Content:\nx")
     s = make_scraper(gone, playwright_content=None, direct_resp=SERVER_RENDERED)
-    assert s.scrape("https://www.drushim.co.il/job/1/a/", trace=[]) is None
+    assert s.scrape("https://www.linkedin.com/jobs/view/1", trace=[]) is None
     assert s.session.direct_calls == []
 
 
@@ -272,7 +273,7 @@ def test_spa_shell_after_a_jina_timeout_still_retries(make_scraper):
     trace = []
     assert s.scrape("https://acme.comeet.com/jobs/1", trace=trace) is None
     reasons = [a["reason"] for a in trace]
-    assert reasons[:2] == ["jina_error: TimeoutError", "direct_too_short"]
+    assert reasons[:2] == ["direct_too_short", "jina_error: TimeoutError"]
     assert is_transient_failure(reasons)
 
 
@@ -291,7 +292,7 @@ def test_direct_redirect_to_the_job_list_is_a_closed_job(make_scraper):
     s = make_scraper(_Resp(500, ""), playwright_content=None, direct_resp=listing)
     trace = []
     assert s.scrape("https://www.comeet.com/jobs/acme/46.00A/role/12.345", trace=trace) is None
-    assert trace[1]["method"] == "direct_html" and trace[1]["reason"] == "job_unavailable"
+    assert [a["reason"] for a in trace] == ["job_unavailable"]
 
 
 def test_direct_download_ignores_non_html(make_scraper):
@@ -299,4 +300,85 @@ def test_direct_download_ignores_non_html(make_scraper):
     s = make_scraper(_Resp(500, ""), playwright_content=None, direct_resp=pdf)
     trace = []
     s.scrape("https://acme.com/job.pdf", trace=trace)
-    assert trace[1]["reason"] == "direct_not_html"
+    assert trace[0]["reason"] == "direct_not_html"
+
+
+# --- T48: ה-HTML הישיר קודם, Jina רק כגיבוי ---
+
+
+class _Recorder(_Session):
+    """סופר קריאות ל-Jina; direct_resp יכול להיות חריגה."""
+
+    def __init__(self, resp, direct_resp):
+        super().__init__(resp, direct_resp)
+        self.jina_calls = []
+
+    def get(self, url, headers=None, timeout=None):
+        if url.startswith("https://r.jina.ai/"):
+            self.jina_calls.append(url)
+        elif isinstance(self.direct_resp, Exception):
+            self.direct_calls.append(url)
+            raise self.direct_resp
+        return super().get(url, headers, timeout)
+
+
+def _run(make_scraper, direct_resp, url="https://acme.com/careers/1", jina=_Resp(200, VALID_JOB), playwright=None):
+    s = make_scraper(jina, playwright_content=playwright)
+    s.session = _Recorder(jina, direct_resp)
+    trace = []
+    return s, s.scrape(url, trace=trace), trace
+
+
+def test_valid_direct_html_never_calls_jina(make_scraper):
+    s, result, _ = _run(make_scraper, SERVER_RENDERED)
+    assert result["source"] == "direct_html"
+    assert s.session.jina_calls == []
+
+
+@pytest.mark.parametrize("soft", [SPA_SHELL, _Resp(403, "Forbidden"), _Resp(503, ""), TimeoutError("slow")])
+def test_soft_direct_failure_continues_to_jina(make_scraper, soft):
+    s, result, trace = _run(make_scraper, soft)
+    assert result["source"] == "jina"
+    assert trace[0]["method"] == "direct_html" and trace[0]["reason"].startswith("direct_")
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_direct_gone_status_is_final(make_scraper, status):
+    s, result, trace = _run(make_scraper, _Resp(status, "gone"), playwright=VALID_JOB)
+    assert result is None
+    assert s.session.jina_calls == []
+    assert [a["method"] for a in trace] == ["direct_html"]
+    assert not is_transient_failure([a["reason"] for a in trace])
+    assert "הוסרה" in failure_message([a["reason"] for a in trace])
+
+
+_CLOSED = "<html><head><title>Job</title></head><body><main><p>This position is no longer available.</p></main></body></html>"
+
+
+def test_direct_closed_job_text_is_final(make_scraper):
+    s, result, trace = _run(make_scraper, _Resp(200, _CLOSED))
+    assert result is None and s.session.jina_calls == []
+    assert failure_message([a["reason"] for a in trace]) == "המשרה סגורה או אינה זמינה יותר"
+
+
+def test_unrendered_template_is_never_final_nor_accepted(make_scraper):
+    """תבנית שלא רונדרה (Angular): גם 'המשרה אינה זמינה' שבתוכה וגם 'דרישות' הן לא תשובה."""
+    html = (
+        "<html><body><main><h1>{{position.name}}</h1><p>{{position.location}}</p>"
+        "<p>This position is no longer available.</p><h4>Requirements</h4><p>{{requirements}} experience</p>"
+        + "<p>Responsibilities and benefits of the role.</p>" * 8
+        + "</main></body></html>"
+    )
+    s, result, trace = _run(make_scraper, _Resp(200, html))
+    assert result["source"] == "jina"
+    assert trace[0]["reason"] == "direct_template"
+
+
+@pytest.mark.parametrize(
+    "url", ["https://www.linkedin.com/jobs/view/1", "https://il.linkedin.com/jobs/view/1", "https://hiremetech.com/job/1"]
+)
+def test_sites_with_partial_direct_html_try_jina_first(make_scraper, monkeypatch, url):
+    monkeypatch.setattr(scraper_mod, "fetch_from_site_api", lambda *a: None)
+    s, result, trace = _run(make_scraper, SERVER_RENDERED, url=url)
+    assert result["source"] == "jina"
+    assert s.session.direct_calls == []
