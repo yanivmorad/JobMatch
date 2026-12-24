@@ -207,7 +207,8 @@ Response 200:
   the job is not analyzed yet.
 - `provisional`: `true` means a temporary score from a backup model. Do not apply on your own based on it.
   `null` until analyzed.
-- `ready_to_apply`: `true` only when the analysis cleared the job for applying **and** the job is `COMPLETED`, the user
+- `ready_to_apply`: `true` only when the analysis cleared the job for applying (recommended, not provisional, no hard
+  blocker) **and** the job is `COMPLETED`, the user
   did not apply to it, and it is not marked as not relevant and not in the archive. A high score alone does not make it
   `true`. Jobs that were analyzed before this field was added always return `false`.
   See "Submitting applications" below.

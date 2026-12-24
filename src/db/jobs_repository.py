@@ -665,9 +665,14 @@ _AGENT_PROVISIONAL_SQL = (
 )
 # מוכן להגשה (T51): הסוכן מגיש לבד רק לפי השדה הזה, ולכן הוא נכשל בצד הבטוח. TRUE רק כשהניתוח אמר true
 # בוליאני, המשרה COMPLETED (ולא בניתוח חוזר, כשהתוצאה הישנה עוד שמורה), ואין שום החלטה או ארכיון.
+# הגנה בעומק: גם שאר הניתוח חייב להסכים (לא זמני, בלי חוסם קשיח, ההמלצה "להגיש"). provisional ו-hard_filter_hits
+# יכולים להיות חסרים, אבל ערך מטיפוס אחר (גם null) -> FALSE. סף הציון נקבע רק בניתוח.
 _AGENT_READY_SQL = (
     "COALESCE(status = 'COMPLETED' AND jsonb_typeof(analysis_result) = 'object' "
     "AND analysis_result -> 'ready_to_apply' = 'true'::jsonb "
+    "AND COALESCE(analysis_result -> 'provisional', 'false'::jsonb) = 'false'::jsonb "
+    "AND COALESCE(analysis_result -> 'hard_filter_hits', '[]'::jsonb) = '[]'::jsonb "
+    "AND analysis_result -> 'recommendation' = to_jsonb('להגיש'::text) "
     "AND COALESCE(application_status, 'pending') = 'pending' "
     "AND COALESCE(user_action, 'none') = 'none' AND NOT COALESCE(is_archived, FALSE), FALSE)"
 )
