@@ -628,6 +628,8 @@ async def agent_mark_applied(job_id: int, note: Optional[str] = None) -> Optiona
 # רשימה קבועה: בלי תיאור, בלי הניתוח המלא (פערים, חוסמים, סיכוי קבלה, ההודעה המעוצבת), בלי manual_text,
 # בלי error_log ובלי agent_note. מתוך analysis_result נשלפים רק הציון, ההמלצה והסיכום, מקוצרים כבר ב-SQL.
 AGENT_ANALYSIS_TEXT_MAX = 300
+AGENT_BLOCKERS_MAX = 5  # חוסמים למשרה בתשובה לסוכן (T51)
+AGENT_BLOCKER_TEXT_MAX = 200
 AGENT_SOURCE = "agent"  # jobs.source של משרה שסוכן שלח (POST /agent/v1/jobs)
 
 

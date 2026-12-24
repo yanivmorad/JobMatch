@@ -5,6 +5,7 @@ T37: טוקנים מוגבלים לסוכן חיצוני (Manus) ונתיבי /a
 """
 import asyncio
 import hashlib
+import json
 from typing import get_args
 
 import httpx
@@ -14,6 +15,8 @@ import server
 from db import postgres
 from db.jobs_repository import (
     AGENT_ANALYSIS_TEXT_MAX,
+    AGENT_BLOCKER_TEXT_MAX,
+    AGENT_BLOCKERS_MAX,
     ApplicationStatus,
     add_new_job,
     finish_analysis,
@@ -410,6 +413,10 @@ async def test_instructions_are_public_markdown():
         "not_relevant",
         "found_by",
         "applied_at",
+        "acceptance_probability",
+        "blockers",
+        "provisional",
+        "jobs?ready_to_apply=true",
         "401",
         "403",
         "404",
@@ -746,11 +753,12 @@ async def test_submit_jobs_validation(db):
 AGENT_JOB_FIELDS = {
     "id", "title", "company", "url", "status", "score", "recommendation", "summary", "applied",
     "application_status", "user_action", "sent_by_agent", "agent_reason", "created_at", "analyzed_at",
+    "acceptance_probability", "blockers", "provisional", "ready_to_apply",
 }
 # ערכים שנשמרים במשרה ואסור שיופיעו בתשובה לסוכן (תיאור, ניתוח מלא, פערים, הודעה מעוצבת, שגיאה פנימית)
 SECRET_DESCRIPTION = "SECRET-DESCRIPTION-TEXT"
 SECRET_GAP = "SECRET-GAP-ITEM"
-SECRET_BLOCKER = "SECRET-SHOWSTOPPER"
+BLOCKER = "נדרש סיווג ביטחוני"  # חוסמים כן נשלחים לסוכן (T51)
 SECRET_MESSAGE = "SECRET-FORMATTED-MESSAGE"
 SECRET_ERROR = "SECRET-INTERNAL-ERROR"
 
@@ -758,7 +766,7 @@ SECRET_ERROR = "SECRET-INTERNAL-ERROR"
 def _analysis(score, recommendation="להגיש", summary="סיכום קצר של המשרה"):
     return {
         "company": "Acme", "job_title": "Backend Developer", "suitability_score": score,
-        "acceptance_probability": 55, "job_summary_hebrew": summary, "showstoppers": [SECRET_BLOCKER],
+        "acceptance_probability": 55, "job_summary_hebrew": summary, "showstoppers": [BLOCKER],
         "gap_analysis": [SECRET_GAP], "recommendation": recommendation, "formatted_message": SECRET_MESSAGE,
     }
 
@@ -808,8 +816,8 @@ async def test_get_jobs_returns_only_allowed_fields(db):
     assert set(jobs) == {analyzed, failed}
     for job in jobs.values():
         assert set(job) == AGENT_JOB_FIELDS
-    for secret in (SECRET_DESCRIPTION, SECRET_GAP, SECRET_BLOCKER, SECRET_MESSAGE, SECRET_ERROR,
-                   "SECRET-MANUAL-TEXT", "SECRET-AGENT-NOTE", "acceptance_probability"):
+    for secret in (SECRET_DESCRIPTION, SECRET_GAP, SECRET_MESSAGE, SECRET_ERROR,
+                   "SECRET-MANUAL-TEXT", "SECRET-AGENT-NOTE", "showstoppers"):
         assert secret not in r.text, secret
 
     a = jobs[analyzed]
@@ -985,6 +993,172 @@ async def test_get_jobs_after_submit_shows_pending_status(db):
     assert len(jobs) == 1
     assert jobs[0]["status"] != "COMPLETED" and jobs[0]["score"] is None
     assert jobs[0]["sent_by_agent"] is True and jobs[0]["agent_reason"] == "נמצאה ע״י הסוכן"
+
+
+# --- T51: סיכוי, חוסמים, provisional ו-ready_to_apply (GET /jobs ו-POST /jobs/{id}/status) ---
+
+
+async def _job_with_analysis(url, analysis, source="test"):
+    """משרה COMPLETED שהניתוח השמור שלה הוא בדיוק analysis (גם מטיפוס לא צפוי)."""
+    job_id = await _analyzed_job(url, 90, source=source)
+    pool = await postgres.get_pool()
+    await pool.execute("UPDATE jobs SET analysis_result = $2::jsonb WHERE id = $1", job_id, json.dumps(analysis))
+    return job_id
+
+
+def _new_analysis(**fields):
+    """ניתוח בפורמט החדש (T49/T50): מוכן להגשה, בלי חוסמים."""
+    return {
+        **_analysis(88), "showstoppers": [], "technical_fit": 90, "acceptance_probability": 72,
+        "hard_filter_hits": [], "provisional": False, "second_check": None, "ready_to_apply": True, **fields,
+    }
+
+
+async def _job(client, token, job_id):
+    r = await _get_jobs(client, token, ids=str(job_id))
+    assert r.status_code == 200, r.text
+    return r.json()[0]
+
+
+async def test_ready_job_in_get_jobs_and_in_status_response(db):
+    job_id = await _job_with_analysis("https://jobs.example.com/r/ok", _new_analysis())
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        listed = await _job(client, token, job_id)
+        applied = (await _set_status(client, token, job_id, "applied")).json()
+        undone = (await _set_status(client, token, job_id, "pending")).json()
+    for job in (listed, undone):
+        assert job["ready_to_apply"] is True and job["provisional"] is False
+        assert job["acceptance_probability"] == 72 and job["blockers"] == []
+    assert applied["ready_to_apply"] is False and applied["acceptance_probability"] == 72
+    assert "technical_fit" not in listed and "second_check" not in listed
+
+
+@pytest.mark.parametrize("value", [False, None, "true", 1, [True], {"a": 1}])
+async def test_ready_to_apply_needs_boolean_true(db, value):
+    job_id = await _job_with_analysis("https://jobs.example.com/r/v", _new_analysis(ready_to_apply=value))
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        assert (await _job(client, token, job_id))["ready_to_apply"] is False
+        assert (await _get_jobs(client, token, ready_to_apply="true")).json() == []
+
+
+@pytest.mark.parametrize("app_status", [s.value for s in ApplicationStatus if s != ApplicationStatus.PENDING])
+async def test_ready_to_apply_is_false_after_any_decision(db, app_status):
+    url = "https://jobs.example.com/r/decided"
+    job_id = await _job_with_analysis(url, _new_analysis())
+    await update_application_status(url, ApplicationStatus(app_status))
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        assert (await _job(client, token, job_id))["ready_to_apply"] is False
+        assert (await _get_jobs(client, token, ready_to_apply="true")).json() == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["is_archived = TRUE", "user_action = 'archive', is_archived = TRUE", "user_action = 'stale', is_archived = TRUE",
+     "user_action = 'ignored'", "status = 'WAITING_FOR_AI'", "status = 'ANALYZING'", "status = 'FAILED_ANALYSIS'",
+     "status = 'DUPLICATE'"],
+)
+async def test_ready_to_apply_is_false_when_archived_or_not_completed(db, change):
+    """כולל ניתוח חוזר: analysis_result הישן עוד שמור, אבל הסטטוס כבר לא COMPLETED."""
+    job_id = await _job_with_analysis("https://jobs.example.com/r/state", _new_analysis())
+    pool = await postgres.get_pool()
+    await pool.execute(f"UPDATE jobs SET {change} WHERE id = $1", job_id)
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        assert (await _job(client, token, job_id))["ready_to_apply"] is False
+        assert (await _get_jobs(client, token, ready_to_apply="true")).json() == []
+
+
+async def test_ready_to_apply_treats_null_decision_columns_as_undecided(db):
+    job_id = await _job_with_analysis("https://jobs.example.com/r/null", _new_analysis())
+    pool = await postgres.get_pool()
+    await pool.execute(
+        "UPDATE jobs SET application_status = NULL, user_action = NULL, is_archived = NULL WHERE id = $1", job_id
+    )
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        assert (await _job(client, token, job_id))["ready_to_apply"] is True
+
+
+async def test_old_analysis_and_not_analyzed_job(db):
+    """ניתוח ישן (בלי השדות החדשים), גם עם ציון גבוה: לא מוכן להגשה. לפני ניתוח: provisional הוא null."""
+    old = await _analyzed_job("https://jobs.example.com/r/old", 95)
+    new = await add_new_job("https://jobs.example.com/r/new", source="web")
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        o, n = await _job(client, token, old), await _job(client, token, new)
+    assert o["score"] == 95 and o["acceptance_probability"] == 55 and o["blockers"] == [BLOCKER]
+    assert o["provisional"] is False and o["ready_to_apply"] is False
+    assert n["acceptance_probability"] is None and n["blockers"] == []
+    assert n["provisional"] is None and n["ready_to_apply"] is False
+
+
+async def test_provisional_is_returned(db):
+    job_id = await _job_with_analysis(
+        "https://jobs.example.com/r/prov", _new_analysis(provisional=True, ready_to_apply=False)
+    )
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        job = await _job(client, token, job_id)
+    assert job["provisional"] is True and job["ready_to_apply"] is False
+
+
+async def test_blockers_merged_without_duplicates_and_limited(db):
+    job_id = await _job_with_analysis("https://jobs.example.com/r/block", _new_analysis(
+        showstoppers=["אנגלית שפת אם", " סיווג  ביטחוני ", "", 7, None, {"a": 1}, "א" * 500],
+        hard_filter_hits=["סיווג ביטחוני", "6+ שנים", "רילוקיישן", "מחוץ לרשימה"],
+    ))
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        listed = (await _job(client, token, job_id))["blockers"]
+        from_status = (await _set_status(client, token, job_id, "pending")).json()["blockers"]
+    long = "א" * (AGENT_BLOCKER_TEXT_MAX - 1) + "…"
+    assert listed == ["אנגלית שפת אם", "סיווג ביטחוני", long, "6+ שנים", "רילוקיישן"]
+    assert from_status == listed
+    assert len(listed) == AGENT_BLOCKERS_MAX == 5 and AGENT_BLOCKER_TEXT_MAX == 200
+
+
+@pytest.mark.parametrize(
+    "analysis",
+    [None, "not an object", 5, True, [], [{"ready_to_apply": True}], {},
+     {"showstoppers": "text", "hard_filter_hits": {"a": 1}, "acceptance_probability": "72", "provisional": "yes",
+      "suitability_score": "88", "ready_to_apply": "yes"},
+     {"showstoppers": None, "hard_filter_hits": 3, "acceptance_probability": 1e30, "suitability_score": 1e30},
+     {"acceptance_probability": -5, "suitability_score": None, "showstoppers": [[], {}]}],
+)
+async def test_unexpected_analysis_does_not_break_agent_routes(db, analysis):
+    job_id = await _job_with_analysis("https://jobs.example.com/r/bad", analysis)
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        listed = await _job(client, token, job_id)
+        for params in ({"min_score": 0}, {"ready_to_apply": "true"}):
+            r = await _get_jobs(client, token, **params)
+            assert r.status_code == 200 and r.json() == [], r.text
+        status = await _set_status(client, token, job_id, "pending")
+    assert status.status_code == 200, status.text
+    for job in (listed, status.json()):
+        assert job["score"] is None and job["acceptance_probability"] is None
+        assert job["blockers"] == [] and job["ready_to_apply"] is False
+        assert job["provisional"] is (False if isinstance(analysis, dict) else None)
+
+
+async def test_get_jobs_filter_ready_to_apply_with_limit(db):
+    """הסינון ב-SQL, לפני ה-limit: משרות חדשות שאינן מוכנות לא תופסות את המקום של המוכנות."""
+    ready = [await _job_with_analysis(f"https://jobs.example.com/rl/{i}", _new_analysis(), source="agent")
+             for i in range(3)]
+    for i in range(4):
+        await _job_with_analysis(f"https://jobs.example.com/rl/no{i}", _new_analysis(ready_to_apply=False))
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        limited = (await _get_jobs(client, token, ready_to_apply="true", limit=2)).json()
+        combined = (await _get_jobs(client, token, ready_to_apply="true", min_score=80, sent_by_agent="true")).json()
+        everything = (await _get_jobs(client, token, ready_to_apply="false")).json()
+        bad = await _get_jobs(client, token, ready_to_apply="maybe")
+    assert [j["id"] for j in limited] == [ready[2], ready[1]]
+    assert {j["id"] for j in combined} == set(ready)
+    assert len(everything) == 7 and bad.status_code == 422
 
 
 # --- T46: POST /agent/v1/jobs/{id}/applied (הסוכן מסמן "הוגש" אחרי שהמשתמש אמר ששלח) ---
@@ -1348,8 +1522,8 @@ async def test_set_status_response_has_no_sensitive_fields(db):
             r = await _set_status(client, token, job_id, status)
             assert r.status_code == 200, r.text
             assert set(r.json()) == AGENT_JOB_STATUS_FIELDS and r.json()["score"] == 87
-            for secret in (SECRET_DESCRIPTION, SECRET_GAP, SECRET_BLOCKER, SECRET_MESSAGE, SECRET_ERROR,
-                           "acceptance_probability"):
+            for secret in (SECRET_DESCRIPTION, SECRET_GAP, SECRET_MESSAGE, SECRET_ERROR,
+                           "showstoppers"):
                 assert secret not in r.text, secret
 
 
