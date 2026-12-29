@@ -63,7 +63,8 @@ def _iso(dt: Optional[datetime]) -> Optional[str]:
     return dt.isoformat() if dt else None
 
 
-def _analysis(score: int, prob: int, rec: str, summary: str, blockers: List[str], gaps: List[str]) -> dict:
+def _analysis(score: int, prob: int, rec: str, summary: str, blockers: List[str], gaps: List[str], **market) -> dict:
+    """market: השדות של T64 (salary_quote, conditions, career_step, career_step_reason). בלעדיהם: ברירות המחדל."""
     return {
         "suitability_score": score,
         "acceptance_probability": prob,
@@ -72,6 +73,8 @@ def _analysis(score: int, prob: int, rec: str, summary: str, blockers: List[str]
         "gap_analysis": gaps,
         "job_summary_hebrew": summary,
         "formatted_message": f"*{summary}*\nציון התאמה: {score}\nסיכוי קבלה: {prob}%",
+        "salary_quote": None, "conditions": [], "career_step": "unclear", "career_step_reason": None,
+        **market,
     }
 
 
@@ -143,8 +146,12 @@ def _seed() -> None:
     AGENT_TOKENS.clear()
     global _next_id
     _next_id = 1
-    good = _analysis(88, 72, "להגיש", "משרת פיתוח Backend בחברת מוצר, התאמה גבוהה לניסיון.", [], ["ניסיון ב-Kubernetes"])
-    mid = _analysis(61, 40, "להגיש", "תפקיד מעורב: חצי פיתוח וחצי תמיכה.", [], ["ניסיון ניהולי", "Go"])
+    good = _analysis(88, 72, "להגיש", "משרת פיתוח Backend בחברת מוצר, התאמה גבוהה לניסיון.", [], ["ניסיון ב-Kubernetes"],
+                     salary_quote="28,000-34,000 ₪", conditions=["היברידי, 3 ימים במשרד", "קרן השתלמות", "אופציות"],
+                     career_step="upgrade", career_step_reason="אחריות על צוות קטן, לעומת תפקיד בלי ניהול היום.")
+    mid = _analysis(61, 40, "להגיש", "תפקיד מעורב: חצי פיתוח וחצי תמיכה.", [], ["ניסיון ניהולי", "Go"],
+                    conditions=["משרה מלאה מהמשרד"],
+                    career_step="parallel", career_step_reason="אותו דרג ותחומי אחריות דומים.")
     bad = _analysis(32, 8, "לא להגיש", "דורש 8 שנות ניסיון ותואר שני.", ["8 שנות ניסיון"], ["תואר שני", "ניסיון ניהולי"])
     # מנותחות, ממתינות להחלטה
     _add("https://example-jobs.test/jobs/1001", "COMPLETED", "אלפא טק", "מפתח/ת Backend", days_ago=1, analysis=good)

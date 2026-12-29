@@ -276,7 +276,8 @@ def test_long_description_is_condensed_before_sending(analyzer, monkeypatch):
     prompt = calls[0]["contents"][0]["parts"][0]["text"]
     assert "experience with tool 39" in prompt
     assert "https://site/" not in prompt
-    assert len(prompt) < 3000 + 3000  # תיאור מקוצר + תבנית הפרומפט
+    template = build_prompt("cv", "ctx", {"full_description": ""})
+    assert len(prompt) < len(template) + 3000 + 50  # תבנית הפרומפט + תיאור מקוצר + הסימון שהוא קוצר
 
 
 def test_removed_model_404_is_its_own_error(analyzer, monkeypatch):
@@ -463,3 +464,129 @@ def test_merge_second_check_keeps_the_lower_analysis(first, second, expected, ga
     assert result["showstoppers"] == (["b"] if second < first else ["a"])
     assert result["second_check"] == {"model": "m2", "score": second, "gap": gap}
     assert result["ready_to_apply"] is True
+
+
+# --- T64: השכר, התנאים והצעד בקריירה, לעומת מה שיש למועמד היום ---
+
+MARKET = {
+    "salary_quote": "20,000-25,000 ₪", "conditions": ["היברידי", "רכב"],
+    "career_step": "upgrade", "career_step_reason": "ניהול צוות, לעומת תפקיד בלי ניהול היום",
+}
+NO_MARKET = {"salary_quote": None, "conditions": [], "career_step": "unclear", "career_step_reason": None}
+PAID_JOB = {"url": "u", "full_description": 'דרוש/ה מנהל/ת לקוחות. שכר: 20,000-25,000 ₪ לחודש. היברידי, רכב.'}
+
+
+def _market(result):
+    return {k: result[k] for k in NO_MARKET}
+
+
+def test_market_fields_are_returned_with_the_analysis(analyzer, monkeypatch):
+    calls = _sequence(monkeypatch, _Resp(200, _gemini_body({**VALID, **MARKET})))
+    assert _market(analyzer.analyze("cv", "ctx", PAID_JOB)) == MARKET
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("description, quote", [
+    ("Salary: 20,000 - 25,000 ₪ per month", "20,000-25,000 ₪"),  # רווחים וסוג המקף לא חשובים
+    ("שכר 15–18 אלף ₪ + בונוס", "15-18 אלף ₪"),
+    ("Base salary $120K–$150K plus equity", "$120K-$150K"),
+    ("השכר: עד 18.5K ברוטו", "עד 18.5K"),
+    ('שכר של 45 ש"ח לשעה', "45 ש״ח לשעה"),
+    ("**€60.000** per year", "€60.000 per year"),
+])
+def test_salary_written_in_the_job_is_kept(description, quote):
+    assert engine.verified_salary(quote, description) == quote
+
+
+@pytest.mark.parametrize("description, quote", [
+    ("דרוש/ה מנהל/ת לקוחות. שכר תחרותי.", "20,000-25,000 ₪"),  # הערכה של המודל
+    ("דרוש/ה מנהל/ת לקוחות. שכר תחרותי.", "שכר תחרותי"),  # כתוב, אבל אין מספר
+    ("שכר 20,000-25,000 ₪", "20,000-30,000 ₪"),  # קצה הטווח הומצא
+    ("שכר עד 18,500 ₪", "עד 18"),  # מספר שנחתך
+    ("Raised $15,000,000 last year", "$15,000"),
+    ("Salary: 120K ₪", "$120K"),  # מטבע אחר
+    ("שכר 15K", "שכר 15"),  # בלי ה-K
+    ("שכר 15-18 אלף", "15,000-18,000"),  # המודל חישב במקום לצטט
+    ("", "20,000 ₪"),
+    ("שכר 20,000 ₪", None),
+    ("שכר 20,000 ₪", ""),
+])
+def test_salary_that_is_not_written_like_that_is_dropped(description, quote):
+    assert engine.verified_salary(quote, description) is None
+
+
+def test_salary_is_checked_against_the_description_that_was_sent(analyzer, monkeypatch):
+    """שכר מרעש שנחתך לפני השליחה (באנר, משרות דומות) לא הגיע למודל, ולכן הוא לא ציטוט."""
+    monkeypatch.setenv("MAX_DESCRIPTION_CHARS", "3000")
+    noise = "משרה אחרת בשכר 20,000-25,000 ₪\n" + "\n".join(f"תפריט {i} " + "א" * 60 for i in range(200))
+    body = "\n".join(f"Requirements: {i} years of experience" for i in range(1, 40))
+    job = {"url": "u", "full_description": f"{noise}\n{body}"}
+    assert "20,000-25,000 ₪" not in engine.sent_description(job)
+    _sequence(monkeypatch, _Resp(200, _gemini_body({**VALID, **MARKET})))
+    assert analyzer.analyze("cv", "ctx", job)["salary_quote"] is None
+
+
+@pytest.mark.parametrize("broken, expected", [
+    ({"salary_quote": 25000}, {"salary_quote": None}),
+    ({"salary_quote": "לא רלוונטי"}, {"salary_quote": None}),
+    ({"conditions": "היברידי"}, {"conditions": []}),
+    ({"conditions": None}, {"conditions": []}),
+    ({"conditions": ["רכב", 5, None, "", "אין", "רכב"]}, {"conditions": ["רכב"]}),
+    ({"conditions": [f"תנאי {i}" for i in range(9)]}, {"conditions": [f"תנאי {i}" for i in range(6)]}),
+    ({"career_step": "promotion"}, {"career_step": "unclear"}),
+    ({"career_step": None}, {"career_step": "unclear"}),
+    ({"career_step": ["upgrade"]}, {"career_step": "unclear"}),
+    ({"career_step": " Step-Down "}, {"career_step": "step_down"}),
+    ({"career_step_reason": {"a": 1}}, {"career_step_reason": None}),
+])
+def test_a_broken_market_field_does_not_fail_or_repeat_the_analysis(analyzer, monkeypatch, broken, expected):
+    calls = _sequence(monkeypatch, _Resp(200, _gemini_body({**VALID, **MARKET, **broken})))
+    result = analyzer.analyze("cv", "ctx", PAID_JOB)
+    assert _market(result) == {**MARKET, **expected}
+    assert {k: result[k] for k in VALID} == VALID
+    assert len(calls) == 1
+
+
+SCORE_CASES = [
+    {},
+    {"technical_fit": 95, "acceptance_probability": 90},
+    {"hard_filter_hits": ["תואר חובה"], "technical_fit": 90},
+    {"score_min": 60, "score_max": 74, "technical_fit": 90, "acceptance_probability": 90},
+    {"recommendation": "לא להגיש", "technical_fit": 95, "acceptance_probability": 95},
+    {"technical_fit": 10, "acceptance_probability": 5},
+]
+
+
+@pytest.mark.parametrize("case", SCORE_CASES)
+@pytest.mark.parametrize("step", engine.CAREER_STEPS)
+def test_market_fields_do_not_change_the_score_or_anything_else(case, step):
+    """אותה תשובת מודל, עם השדות החדשים ובלעדיהם."""
+    def built(**fields):
+        return engine.build_result(engine.ModelAnswer.model_validate({**VALID, **case, **fields}), "ctx", "d")
+
+    old, new = built(), built(**{**MARKET, "career_step": step})
+    assert new["suitability_score"] == old["suitability_score"]
+    assert {k: v for k, v in new.items() if k not in MARKET} == {k: v for k, v in old.items() if k not in MARKET}
+    assert _market(old) == NO_MARKET
+
+
+def test_market_fields_come_after_everything_else_in_the_answer():
+    order = engine.RESPONSE_SCHEMA["propertyOrdering"]
+    assert order[-4:] == list(MARKET)
+    assert max(map(order.index, ("technical_fit", "acceptance_probability", "recommendation"))) < len(order) - 4
+
+
+def test_old_analysis_without_market_fields_still_works():
+    """ניתוח מלפני T64 ששמור ב-DB."""
+    old = {k: v for k, v in READY.items() if k != "second_check"}
+    assert engine.is_ready_to_apply({**READY, **MARKET}) is engine.is_ready_to_apply(READY) is True
+    merged = engine.merge_second_check({**old, "model": "m1"}, {**old, **MARKET, "suitability_score": 90, "model": "m2"})
+    assert merged["suitability_score"] == 85 and "career_step" not in merged
+
+
+@pytest.mark.parametrize("first, second, step", [(90, 85, "parallel"), (85, 90, "upgrade")])
+def test_second_check_keeps_the_market_fields_of_the_analysis_it_keeps(first, second, step):
+    a = {**READY, **MARKET, "suitability_score": first}
+    b = {**READY, **MARKET, "suitability_score": second, "career_step": "parallel", "salary_quote": None, "conditions": []}
+    kept = b if step == "parallel" else a
+    assert _market(engine.merge_second_check(a, b)) == _market(kept)
