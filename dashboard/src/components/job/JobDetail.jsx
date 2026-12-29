@@ -58,7 +58,7 @@ const VerdictBlock = ({ job }) => {
     <div className="grid grid-cols-[1.3fr_1fr_1fr] max-md:grid-cols-2 rounded-lg shadow-[0_0_0_1px_var(--line)] overflow-hidden">
       <div className="p-5 max-sm:p-4 max-md:col-span-2 max-md:border-b border-line"><HeroScore score={job.suitability_score} /></div>
       <div className="p-5 max-sm:p-4 flex flex-col gap-2 md:border-s border-line">
-        <span className="text-xs font-semibold text-ink-2">סיכוי קבלה</span>
+        <span className="text-xs font-semibold text-ink-2">סיכוי לראיון</span>
         <span className="flex items-baseline gap-0.5">
           <span className="num text-[32px] max-sm:text-[28px] font-semibold leading-none">{p ?? '—'}</span>
           {p !== null && p !== undefined && <span className="text-ink-3">%</span>}

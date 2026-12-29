@@ -36,7 +36,7 @@ export const pickView = (pick, jobs = []) => {
     step: careerStep(analyzed && job.career_step ? job.career_step : pick.career_step),
     chance: (analyzed ? job.acceptance_probability : null) ?? pick.chance,
     interest: pick.interest,
-    reason: pick.reason,
+    reason: job ? pick.reason : null, // משרה שהוסרה: רק השורה שאומרת את זה
     analyzed,
     salary: facts?.salary || null,
     conditions: facts?.conditions || [],
@@ -56,7 +56,7 @@ export const matchesPickFilter = (view, filter) => filter === 'all' || view.step
 export const isOpenPick = (job) => Boolean(job?.is_discovery) && job.status === 'COMPLETED' && !job.is_archived
   && !isApplication(job) && (!job.application_status || job.application_status === 'pending');
 
-// השורות של המסך. משרה שעוד מחכה להחלטה ואין לה pick (החברה הוסרה מהמעקב, או שנבחרה לפני יותר מ-30 יום)
+// השורות של המסך, ומשרות שהוסרו מהרשימה בסוף. משרה שעוד מחכה להחלטה ואין לה pick (החברה הוסרה מהמעקב, או שנבחרה לפני יותר מ-30 יום)
 // נשארת כאן: היא לא בפיד כשההמלצה "לא להגיש", ובלי זה היא לא הייתה בשום מקום
 export const pickViews = (picks, jobs = []) => {
   const known = new Set(picks.map((p) => p.job?.id));
@@ -64,7 +64,9 @@ export const pickViews = (picks, jobs = []) => {
     const { title, sub } = jobHeading(j);
     return pickView({ id: `job-${j.id}`, title, company: sub, url: j.url, first_seen_at: j.created_at, chance: j.acceptance_probability, job: j }, jobs);
   });
-  return [...picks.map((p) => pickView(p, jobs)), ...rest];
+  const views = [...picks.map((p) => pickView(p, jobs)), ...rest];
+  const removed = (v) => v.state?.kind === 'removed';
+  return [...views.filter((v) => !removed(v)), ...views.filter(removed)];
 };
 
 // --- למה לא נבחרה ---

@@ -84,6 +84,14 @@ def test_every_region_is_known_to_the_scanner():
         assert not all(job_boards.matches(posting, ["CSM"], [], [o], False)[0] for o in others), region
 
 
+def test_one_name_for_the_chance_of_an_interview():
+    """acceptance_probability מוגדר בפרומפט כסיכוי לראיון. "סיכוי קבלה" הבטיח יותר ממה שהמספר אומר."""
+    old = [p.name for p in DASHBOARD_SRC.rglob("*.js*") if "סיכוי קבלה" in p.read_text(encoding="utf-8")]
+    assert old == []
+    for rel in ("components/job/JobDetail.jsx", "utils/jobView.js", "components/discovery/PickCard.jsx"):
+        assert "סיכוי לראיון" in _read(rel), rel
+
+
 # --- אישור לסוכן ---
 
 

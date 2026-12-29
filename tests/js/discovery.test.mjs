@@ -78,6 +78,15 @@ test('pickViews: an open job without a pick (its company was removed) stays, wit
   assert.deepEqual([views[1].title, views[1].company, views[1].chance, views[1].interest ?? null], ['TAM', 'ב', 40, null]);
 });
 
+test('removed job: one line says it (no reason next to it), last in the list, and counted where it is shown', () => {
+  const gone = pick({ id: 2, job: null, career_step: 'upgrade', reason: 'ניסיון מתאים' });
+  const views = d.pickViews([gone, pick()], [job({ id: 30, is_discovery: true })]);
+  assert.deepEqual(views.map((v) => v.state?.kind ?? null), [null, null, 'removed']);
+  assert.equal(views[2].reason, null);
+  assert.equal(views[0].reason, 'ניסיון');
+  assert.equal(views.filter((v) => d.matchesPickFilter(v, 'upgrade')).at(-1).state.kind, 'removed');
+});
+
 test('filters: all / upgrade / parallel. "not to apply" stays for comparison', () => {
   const views = [
     d.pickView(pick()),
