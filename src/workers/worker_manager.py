@@ -26,6 +26,9 @@ timeout של requests מגביל כל פעולת socket ולא את הקריאה
 
 בוטים: notifier_worker רץ רק כשבוט מוגדר (services/notifier.py). כל צעד שעבד בצינור מעיר
 אותו (NOTIFY_SIGNAL), והוא שולח ציון למי ששלח את המשרה מהבוט כשהמשרה מגיעה למצב סופי.
+
+משרות נבחרות (T61): discovery_worker סורק פעם ביום לוחות של חברות במעקב (services/discovery.py) ומכניס מעט
+משרות לצינור עם source='discovery'. כאן הן מטופלות כמו כל משרה, אחרי המשרות של המשתמש (fetch_next_job).
 """
 import asyncio
 import logging
@@ -33,6 +36,7 @@ import os
 import time
 from typing import Callable, Dict, Optional, Tuple
 
+from db.discovery_repository import prune_postings, seconds_until_due
 from db.jobs_repository import (
     auto_archive_old_applications,
     auto_archive_stale_feed_jobs,
@@ -60,6 +64,7 @@ from scraper_service.resolvers import (
     is_hiremetech,
 )
 from scraper_service.utils import failure_message, is_transient_failure
+from services import discovery
 from services.profile_service import get_profile
 from services.link_extractor import normalize_job_url
 from services.notifier import NOTIFY_SIGNAL, enabled_channels, send_pending_notifications
@@ -137,7 +142,7 @@ def ai_availability() -> dict:
 def workers_status() -> dict:
     """לכל worker: האם המשימה חיה, כמה משרות טופלו, מתי לאחרונה, שגיאה אחרונה."""
     out = {}
-    names = ["resolver_worker", "scrape_worker", "ai_worker", "maintenance_worker"]
+    names = ["resolver_worker", "scrape_worker", "ai_worker", "discovery_worker", "maintenance_worker"]
     if "notifier_worker" in _tasks:  # רק כשבוט מוגדר
         names.append("notifier_worker")
     for name in names:
@@ -437,6 +442,14 @@ def build_model_pool() -> ModelPool:
     return ModelPool(members)
 
 
+def shared_ai_pool() -> ModelPool:
+    """ה-pool של ai_worker, גם לקריאות של משרות נבחרות (T61): מכסה אחת, והפסקה אחת לכולם."""
+    global ai_pool
+    if not ai_pool:  # ה-worker עוד לא עלה
+        ai_pool = build_model_pool()
+    return ai_pool
+
+
 async def ai_worker():
     global ai_pool
     logger.info("🤖 AI Worker started")
@@ -447,6 +460,32 @@ async def ai_worker():
         f"GEMINI_RPD={first.rpd or 'no local cap'}"
     )
     await _run_loop("ai_worker", "WAITING_FOR_AI", lambda: analyze_next(ai_pool))
+
+
+DISCOVERY_MAX_SLEEP_SECONDS = 24 * 60 * 60  # רשת ביטחון. כל שינוי מגיע דרך ה-API ומעיר מיד
+
+
+async def discovery_worker():
+    """
+    משרות נבחרות (T61): בהפעלה, אם הגיע הזמן, ואז ישן עד המועד הבא או עד notify(discovery.SIGNAL). שאילתות
+    רק בהתעוררות, כדי ש-Neon יוכל להירדם. בשירות שנרדם ההרצה קורית בהפעלה הראשונה אחרי שעבר הזמן.
+    """
+    logger.info("🧭 Discovery Worker started")
+    name, error_backoff = "discovery_worker", 1.0
+    while True:
+        try:
+            if await discovery.run_discovery(shared_ai_pool):
+                _touch(name, jobs=_state.get(name, {}).get("jobs", 0) + 1, last_job_at=time.time(), last_error=None)
+            wait = await seconds_until_due()
+            error_backoff = 1.0
+        except Exception as e:
+            logger.exception(f"❌ {name}: loop error, retrying in {error_backoff:.0f}s: {type(e).__name__}")
+            _touch(name, last_error=f"{type(e).__name__}: {e}"[:300])
+            await asyncio.sleep(error_backoff)
+            error_backoff = min(error_backoff * 2, LOOP_ERROR_MAX_BACKOFF)
+            continue
+        wait = DISCOVERY_MAX_SLEEP_SECONDS if wait is None else min(max(wait, 1.0), DISCOVERY_MAX_SLEEP_SECONDS)
+        await IdleWaiter(discovery.SIGNAL, wait, wait).wait()
 
 
 async def notifier_worker():
@@ -522,6 +561,13 @@ async def maintenance_worker(interval_seconds: float = MAINTENANCE_INTERVAL_SECO
             except Exception as e:
                 logger.error(f"❌ Maintenance: archive retention failed: {e}")
                 _touch("maintenance_worker", last_error=str(e)[:300])
+            try:
+                forgotten = await prune_postings()
+                if forgotten:
+                    logger.info(f"🧭 Maintenance: {forgotten} postings that left the boards deleted")
+            except Exception as e:
+                logger.error(f"❌ Maintenance: discovery cleanup failed: {e}")
+                _touch("maintenance_worker", last_error=str(e)[:300])
             await prune_inbound_messages()
             _touch("maintenance_worker", last_job_at=time.time())
         except Exception as e:
@@ -545,7 +591,7 @@ async def start_background_workers():
     if stuck:
         logger.warning(f"🧹 Jobs left in progress by the previous run: {stuck}")
 
-    workers = [resolver_worker, scrape_worker, ai_worker, maintenance_worker]
+    workers = [resolver_worker, scrape_worker, ai_worker, discovery_worker, maintenance_worker]
     if enabled_channels():
         workers.append(notifier_worker)
     for worker in workers:
@@ -559,7 +605,7 @@ async def start_background_workers():
     for status, due in (await pending_retry_times()).items():
         notify_at(status, due)
 
-    logger.info("🚀 כל ה-Workers באוויר (Resolver, Scraper, AI, Maintenance)")
+    logger.info("🚀 כל ה-Workers באוויר (Resolver, Scraper, AI, Discovery, Maintenance)")
 
 
 def _log_worker_exit(task: asyncio.Task) -> None:

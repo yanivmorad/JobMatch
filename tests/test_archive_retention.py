@@ -264,6 +264,7 @@ async def test_deletion_error_does_not_stop_the_rest_of_the_round(monkeypatch):
     monkeypatch.setattr(worker_manager, "auto_archive_stale_feed_jobs", lambda _days: _zero())
     monkeypatch.setattr(worker_manager, "delete_archived_older_than", failing_delete)
     monkeypatch.setattr(worker_manager, "prune_inbound_messages", fake_prune)
+    monkeypatch.setattr(worker_manager, "prune_postings", zero)
     monkeypatch.setattr(worker_manager.asyncio, "sleep", stop)
     monkeypatch.setattr(worker_manager, "_state", {})
 

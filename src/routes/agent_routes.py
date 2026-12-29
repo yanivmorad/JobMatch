@@ -52,6 +52,7 @@ from models.job_models import (
     AgentApplication,
     AgentApplicationStatusValue,
     AgentJob,
+    AgentJobOrigin,
     AgentJobsResult,
     AgentJobsSubmit,
     AgentJobStatusResult,
@@ -302,6 +303,13 @@ async def get_jobs(
     ready_to_apply: bool = Query(
         False, description="true: only jobs that are ready to apply to (ready_to_apply is true). false: no filter."
     ),
+    origin: Optional[AgentJobOrigin] = Query(
+        None,
+        description=(
+            "Only jobs from this origin. discovery: jobs that JobMatch found on its own, agent: jobs an agent sent, "
+            "user: all the others."
+        ),
+    ),
     limit: int = Query(
         AGENT_JOBS_DEFAULT_LIMIT, ge=1, le=AGENT_JOBS_MAX_LIMIT, description="Max jobs to return (default 50, max 200)."
     ),
@@ -316,6 +324,8 @@ async def get_jobs(
     is only a temporary score, not final. failed or duplicate: say what happened, with the link. in_progress: no score yet.
     By a standing rule of the user, apply on your own only when ready_to_apply is true, even if the rule mentions
     only the score.
+    Jobs with origin discovery were found by JobMatch and not by the user: do not apply to them unless approved_by_user is
+    true (only the user can approve, in JobMatch). At most once a day, you may tell the user about new ones.
     Requires the jobs:write scope (the same scope as POST /agent/v1/jobs covers reading jobs too).
     The job description and the full analysis are not available to agents.
     """
@@ -328,6 +338,7 @@ async def get_jobs(
         min_score=min_score,
         not_applied=not_applied,
         ready_to_apply=ready_to_apply,
+        origin=origin,
         limit=limit,
     )
 
