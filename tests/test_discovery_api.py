@@ -8,11 +8,19 @@ import pytest
 
 import server
 from db import discovery_repository as repo
-from db.jobs_repository import add_new_job, agent_queue, list_application_history, update_manual_job, update_user_action
+from db.jobs_repository import (
+    add_new_job,
+    agent_queue,
+    claim_for_user,
+    list_application_history,
+    update_manual_job,
+    update_user_action,
+)
 from discovery_helpers import Boards, Triage, ai_pool, pass_time, posting, ready, states, track
 from engine import InvalidAIResponse, RateLimitError
 from routes import discovery_routes
 from services import discovery
+from services.bot_intake import ingest_for_bot
 from services.job_boards import parse_board_url
 from services.profile_service import set_profile
 from services.role_match import RoleSuggestion, RoleSuggestions
@@ -505,6 +513,96 @@ async def test_agent_submission_waits_for_a_pick_that_is_being_saved(client, raw
     await _run()
     assert await sending[0] is None
     assert await raw_conn.fetchval("SELECT array_agg(is_discovery) FROM jobs") == [True]
+
+
+# --- המשתמש שולח משרה שהמערכת כבר מצאה: מעכשיו היא בקשה שלו ---
+
+
+async def _user_sends(client, how, link):
+    if how == "dashboard":
+        return await client.post("/api/jobs/raw", json={"text": link})
+    if how == "extension":
+        return await client.post("/api/jobs/url", json={"urls": [link]})
+    if how == "manual":
+        return await client.post("/api/jobs/text", json={"text": "תיאור אחר", "title": "CSM", "url": link})
+    return await ingest_for_bot("telegram", "1", link)
+
+
+@pytest.mark.parametrize("how, source", [
+    ("dashboard", "web"), ("extension", "extension"), ("manual", "web"), ("telegram", "telegram"),
+])
+@pytest.mark.parametrize("link", [f"{ACME}/{POSTING}", SITE_LINK])
+async def test_pick_that_the_user_sends_becomes_their_job(client, raw_conn, monkeypatch, how, source, link):
+    pick, headers = await _picked(client, raw_conn, monkeypatch)
+    await add_new_job("https://user.test/1")
+    assert (await agent_queue([pick]))["jobs_ahead"] == 1  # סוף התור
+    await raw_conn.execute(
+        "UPDATE jobs SET analysis_result = '{\"suitability_score\": 80}', application_status = 'phone_screen', user_action = 'applied', "
+        "applied_at = NOW() WHERE id = $1", pick)
+    keep = "SELECT to_jsonb(jobs) - '{is_discovery,source,updated_at}'::text[] FROM jobs WHERE id = $1"  # כל השאר לא משתנה
+    before = await raw_conn.fetchval(keep, pick)
+    card = (await client.get("/api/discovery/picks")).json()
+
+    response = await _user_sends(client, how, link)
+    if how in ("extension", "manual"):
+        assert response.status_code == 409 and response.json()["detail"]["url"] == link
+
+    row = await raw_conn.fetchrow("SELECT is_discovery, source FROM jobs WHERE id = $1", pick)
+    assert tuple(row) == (False, source)
+    assert await raw_conn.fetchval(keep, pick) == before
+    assert await raw_conn.fetchval("SELECT COUNT(*) FROM jobs") == 2
+    assert (await client.get("/api/discovery/picks")).json() == card
+    assert (await agent_queue([pick]))["jobs_ahead"] == 0
+    await raw_conn.execute("UPDATE jobs SET application_status = 'pending', user_action = 'none', applied_at = NULL")
+    assert (await _agent_view(client, raw_conn, headers))[pick] == ("user", None, True)
+
+
+async def test_pick_that_the_user_sends_as_a_short_link_becomes_their_job(client, raw_conn, monkeypatch):
+    pick, headers = await _picked(client, raw_conn, monkeypatch)
+    await raw_conn.execute("UPDATE jobs SET status = 'COMPLETED', application_status = 'phone_screen', user_action = 'applied'")
+    # הסוכן שלח קודם את אותו קישור מקוצר: המשרה נשארת כמו שהיא
+    await _send(client, headers, "https://short.test/1")
+    await _resolve_to(SITE_LINK)
+    assert await raw_conn.fetchval("SELECT is_discovery FROM jobs WHERE id = $1", pick) is True
+
+    await ingest_for_bot("whatsapp", "1", "https://short.test/2")
+    await _resolve_to(SITE_LINK)
+    row = await raw_conn.fetchrow("SELECT is_discovery, source, status::text, application_status, user_action FROM jobs WHERE id = $1", pick)
+    assert tuple(row) == (False, "whatsapp", "COMPLETED", "phone_screen", "applied")
+    assert await raw_conn.fetchval("SELECT job_id FROM job_notifications") == pick
+
+
+async def test_short_link_the_agent_already_sent_still_leads_to_the_pick(client, raw_conn, monkeypatch):
+    """הקישור כבר בטבלה, בשורת DUPLICATE של הסוכן. מה שהמשתמש ביקש הוא המשרה שהיא כפילות שלה."""
+    pick, headers = await _picked(client, raw_conn, monkeypatch)
+    await raw_conn.execute("UPDATE jobs SET status = 'COMPLETED'")
+    await _send(client, headers, "https://short.test/1")
+    await _resolve_to(SITE_LINK)
+    await client.post("/api/jobs/raw", json={"text": "https://short.test/1"})
+    assert await raw_conn.fetchval("SELECT is_discovery FROM jobs WHERE id = $1", pick) is False
+
+
+async def test_deleted_pick_that_the_user_sends_is_their_job(client, raw_conn, monkeypatch):
+    """סריקה מחדש: מחיקה ואז הוספה. הכרטיס בנבחרות מצביע על המשרה החדשה."""
+    _, headers = await _picked(client, raw_conn, monkeypatch)
+    link = f"{ACME}/{POSTING}"
+    assert (await client.delete("/api/jobs", params={"url": link})).status_code == 200
+    [added] = (await client.post("/api/jobs/url", json={"urls": [link]})).json()["added_jobs"]
+    [card] = (await client.get("/api/discovery/picks")).json()
+    assert card["job"]["id"] == added["id"]
+    assert await _send(client, headers, SITE_LINK) == ([], [added["id"]])
+    assert (await _agent_view(client, raw_conn, headers))[added["id"]] == ("user", None, True)
+
+
+async def test_only_a_user_source_makes_a_pick_theirs(client, raw_conn, monkeypatch):
+    pick, headers = await _picked(client, raw_conn, monkeypatch)
+    for source in ("agent", "discovery", None, ""):
+        await claim_for_user(pick, source)
+    assert await raw_conn.fetchval("SELECT is_discovery FROM jobs") is True
+    # משרה שהמשתמש ערך ידנית כבר רשומה כ-manual, וניסיון חוזר שלה לא סורק מחדש על חשבון הטקסט שלו
+    await update_manual_job(f"{ACME}/{POSTING}", "Acme", "CSM", "תיאור")
+    await claim_for_user(pick, "web")
+    assert tuple(await raw_conn.fetchrow("SELECT is_discovery, source FROM jobs")) == (False, "manual")
 
 
 async def test_agent_queue_counts_discovery_jobs_as_last(client, raw_conn, monkeypatch):

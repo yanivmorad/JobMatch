@@ -181,6 +181,33 @@ async def insert_job(
     )
 
 
+_DUPLICATE_NOTE = "Exists as ID: "  # error_log של משרה בסטטוס DUPLICATE: של מי היא כפילות
+
+
+async def _claim_for_user(conn, job_id: int, source: Optional[str]) -> None:
+    if not source or source in (AGENT_SOURCE, DISCOVERY_SOURCE):
+        return
+    await conn.execute(
+        rf"""
+        UPDATE jobs SET is_discovery = FALSE,
+            source = CASE WHEN source IN ('{DISCOVERY_SOURCE}', '{AGENT_SOURCE}') THEN $2 ELSE source END
+        WHERE is_discovery AND id IN ($1, (
+            SELECT substring(error_log FROM '^{_DUPLICATE_NOTE}(\d+)$')::int FROM jobs WHERE id = $1 AND status = 'DUPLICATE'))
+        """,
+        job_id,
+        source,
+    )
+
+
+async def claim_for_user(job_id: int, source: Optional[str]) -> None:
+    """
+    המשתמש שלח קישור של משרה קיימת. אם המערכת מצאה אותה (T61), מעכשיו היא בקשה שלו: לא מחכה לאישור עבור הסוכן,
+    ויוצאת מסוף התור. שום דבר אחר לא משתנה, והכרטיס בנבחרות נשאר. במשרה אחרת, או כשהמקור הוא הסוכן: לא קורה כלום.
+    משרה בסטטוס DUPLICATE (קישור מקוצר שכבר נשלח): הכוונה למשרה שהיא כפילות שלה.
+    """
+    await _claim_for_user(await get_pool(), job_id, source)
+
+
 async def add_new_job(
     url: str, source: str = "web", manual_text: str = None, manual_meta: dict = None
 ) -> Optional[int]:
@@ -256,17 +283,20 @@ async def update_job_after_resolution(
 async def save_resolved_link(job_id: int, url: str) -> Optional[int]:
     """
     הפענוח הוביל לקישור אחר. None = המשרה ממשיכה לסריקה עם הקישור החדש. אחרת - המזהה של המשרה הקיימת שהיא
-    כפילות שלה: היא מסומנת DUPLICATE, ומי שחיכה לציון מבוט יקבל את הציון של הקיימת ולא "נכשל".
+    כפילות שלה: היא מסומנת DUPLICATE, ומי שחיכה לציון מבוט יקבל את הציון של הקיימת ולא "נכשל". אם המשתמש שלח
+    את הקישור, הקיימת היא מעכשיו בקשה שלו (claim_for_user).
     רק כאן מתגלה שקישור מקוצר מהסוכן הוא משרה שהמערכת בחרה ונמחקה: כמו ב-add_new_job, היא מחכה לאישור.
     """
     async with _link_change() as conn:
         existing, posting_id = await _match_link(conn, url, job_id)
         if existing:
-            await conn.execute(
-                "UPDATE jobs SET status = 'DUPLICATE', error_log = $2, updated_at = NOW() WHERE id = $1",
+            job = await conn.fetchrow(
+                "UPDATE jobs SET status = 'DUPLICATE', error_log = $2, updated_at = NOW() WHERE id = $1 RETURNING source, is_discovery",
                 job_id,
-                f"Exists as ID: {existing['id']}",
+                f"{_DUPLICATE_NOTE}{existing['id']}",
             )
+            if job and not job["is_discovery"]:
+                await _claim_for_user(conn, existing["id"], job["source"])
             await _move_notifications(conn, job_id, existing["id"])
             return existing["id"]
         await conn.execute(
