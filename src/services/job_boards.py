@@ -16,16 +16,18 @@ import json
 import re
 import time
 import unicodedata
+from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Callable, Iterable, List, Optional, Tuple
-from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit, urlunsplit
 
 import requests
 
 from scraper_service.site_apis import _WORKDAY_LOCALE, _document, fetch_from_site_api
+from services.link_extractor import normalize_job_url
 
 TIMEOUT = 15  # חיבור, והמתנה לכל קטע של התשובה
 MAX_TOTAL_SECONDS = 60  # תשובה שמטפטפת לאט לא מחזיקה את ה-worker
@@ -251,12 +253,39 @@ def _collect(items: list, parse: Callable[[dict], Optional[Posting]], text=None,
 
 def _posting(external_id, title, url, location=None, country=None, is_remote=None, published_at=None) -> Posting:
     title = " ".join((title or "").split())
-    if not external_id or not title or not str(url or "").startswith(("https://", "http://")):
+    if not external_id or not title or not _link_key(url).startswith(("https://", "http://")):
         raise ValueError("posting without id / title / url")
     location = location or None
     if is_remote is None and location and _is_remote_text(_norm(location)):
         is_remote = True
     return Posting(str(external_id), title, location, _country_code(country), is_remote, url, published_at)
+
+
+def _link_key(url) -> str:
+    """הקישור כמו שבדיקת הכפילות של המשרות רואה אותו. ריק = לא קישור תקין."""
+    try:
+        return normalize_job_url(url) if isinstance(url, str) else ""
+    except ValueError:
+        return ""
+
+
+def _distinct(postings: List[Posting]) -> List[Posting]:
+    """
+    כל משרה פעם אחת, ולכל משרה קישור משלה.
+
+    משרות עם אותו קישור (דף קריירה כללי) מקבלות posting_id=<מזהה>: הדף נפתח כרגיל, ובדיקת הכפילות לא
+    בולעת אותן. לא מדלגים עליהן ולא מכשילים את הלוח, כי המשרות אמיתיות והתיאור מגיע ממילא מה-API.
+    """
+    unique: dict = {}
+    for posting in postings:
+        unique.setdefault(posting.external_id, posting)  # משרה חדשה באמצע הדפדוף מזיזה את הדפים, ומשרה חוזרת
+    shared = Counter(_link_key(p.url) for p in unique.values())
+    for posting in unique.values():
+        if shared[_link_key(posting.url)] > 1:
+            parts = urlsplit(posting.url)
+            query = "&".join(filter(None, (parts.query, urlencode({"posting_id": posting.external_id}))))
+            posting.url = urlunsplit(parts._replace(query=query))
+    return list(unique.values())
 
 
 def _join(values: Iterable, sep: str) -> str:
@@ -473,10 +502,19 @@ def _comeet_json(ref, session, path: str):
     return call()
 
 
-def _comeet_posting(job: dict) -> Posting:
+def _names_posting(url: str, uid: str) -> bool:
+    """האם ה-uid של המשרה מופיע בקישור, בכל רישיות ומפריד: 8C.C6B = 8c-c6b."""
+    pattern = "[^0-9a-z]?".join(re.escape(part) for part in uid.lower().split("."))
+    return re.search(rf"(?<![0-9a-z]){pattern}(?![0-9a-z])", unquote(url).lower()) is not None
+
+
+def _comeet_posting(job: dict, active_links: Counter) -> Posting:
+    # url_active_page הוא הדף באתר החברה, אבל יש חברות שבהן הוא דף הקריירה הכללי, זהה לכל המשרות
+    active, hosted = job.get("url_active_page"), job.get("url_comeet_hosted_page")
+    own_page = active_links[_link_key(active)] == 1 and _names_posting(active, job["uid"])
     loc = job.get("location") or {}
     return _posting(
-        job["uid"], job["name"], job.get("url_active_page") or job["url_comeet_hosted_page"],
+        job["uid"], job["name"], active if own_page else hosted or active,
         location=_join([loc.get("name"), loc.get("city")], ", "),
         country=loc.get("country"),
         is_remote=True if loc.get("is_remote") else _workplace_remote(job.get("workplace_type")),
@@ -491,8 +529,10 @@ def _comeet_text(posting, job) -> Optional[str]:
 
 
 def _fetch_comeet(ref, session, country, keep):
-    data = _comeet_json(ref, session, "positions")
-    return _collect(_items(data), _comeet_posting, _comeet_text, keep), False
+    items = _items(_comeet_json(ref, session, "positions"))
+    active_links = Counter(_link_key(job.get("url_active_page")) for job in items if isinstance(job, dict))
+    active_links.pop("", None)
+    return _collect(items, lambda job: _comeet_posting(job, active_links), _comeet_text, keep), False
 
 
 def _describe_comeet(ref, posting, session):
@@ -566,18 +606,16 @@ def _fetch_workday(ref, session, country, keep):
         )
 
     total = _total(data, "total")  # רק מהדף הראשון: יש tenants שמחזירים 0 בדפים הבאים
-    out: dict = {}
-    seen = 0
+    out, seen = [], 0
     for number in range(WORKDAY_MAX_PAGES):
         if number:
             data = page(seen, applied)
         items = data["jobPostings"]
-        for posting in _collect(items, parse):
-            out.setdefault(posting.external_id, posting)  # משרה חדשה באמצע הדפדוף מזיזה את הדפים
+        out += _collect(items, parse)
         seen += len(items)
         if not items or seen >= total:
             break
-    return list(out.values()), partial or seen < total
+    return out, partial or seen < total
 
 
 def _describe_workday(ref, posting, session):
@@ -614,6 +652,7 @@ def fetch_board(
     """
     try:
         postings, truncated = _PLATFORMS[ref.platform][0](ref, session, country, keep_description)
+        postings = _distinct(postings)
     except _BoardError as e:
         return BoardResult(False, [], e.reason)
     except Exception as e:  # מבנה שלא צפינו. בלי טקסט החריגה: הוא יכול להכיל URL עם טוקן
