@@ -159,18 +159,69 @@ def test_history_is_optional_capped_and_marked_as_data(gemini):
 # --- triage: בחירה ומיון ---
 
 
-def test_triage_sorts_and_selects_in_code(gemini):
+def test_triage_sorts_by_chance_and_interest_in_code(gemini):
     prompts = gemini(_answer("postings", [
-        _verdict("j1", 45, 90), _verdict("j2", 80, 20, blocker="אין"), _verdict("j3", 80, 60),
-        _verdict("j4", 39, 100, blocker="נדרש רישיון"),
+        _verdict("j1", 45, 90),  # 63
+        _verdict("j2", 80, 45),  # 66
+        _verdict("j3", 70, 60),  # 66, תיקו עם j2: הסיכוי הגבוה קודם
+        _verdict("j4", 60, 100),  # 76
+        _verdict("j5", 60, 100),  # תיקו מלא: סדר הקלט
     ]))
-    results = triage(RESUME, CONTEXT, [_posting(10), _posting("ext-b"), _posting(30), _posting(40)])
-    assert [(r.id, r.status) for r in results] == [
-        (30, "selected"), ("ext-b", "selected"), (10, "selected"), (40, "not_selected"),
-    ]
-    assert results[1].blocker is None and results[3].blocker == "נדרש רישיון"
+    results = triage(RESUME, CONTEXT, [_posting(10), _posting("ext-b"), _posting(30), _posting(40), _posting(50)])
+    assert [r.id for r in results] == [40, 50, "ext-b", 30, 10]
+    assert {(r.status, r.skip_reason) for r in results} == {("selected", None)}
     assert results[0].model == engine.DEFAULT_MODEL
     assert len(prompts) == 1
+
+
+def test_a_blocker_caps_the_chance_and_the_posting_is_never_selected(gemini):
+    gemini(_answer("postings", [
+        _verdict("j1", 95, 95, blocker="נדרש רישיון עריכת דין"), _verdict("j2", 50), _verdict("j3", 12, blocker="אין תואר"),
+    ]))
+    results = triage(RESUME, CONTEXT, [_posting(1), _posting(2), _posting(3)])
+    assert [(r.id, r.status, r.skip_reason, r.chance) for r in results] == [
+        (2, "selected", None, 50),
+        (1, "not_selected", "blocker", role_match.BLOCKED_MAX_CHANCE),
+        (3, "not_selected", "blocker", 12),  # סיכוי נמוך יותר לא עולה לתקרה
+    ]
+    assert results[1].blocker == "נדרש רישיון עריכת דין"
+    assert role_match.BLOCKED_MAX_CHANCE < role_match.MIN_CHANCE
+
+
+@pytest.mark.parametrize("empty", [None, "", " ", "אין", "אין.", "none", "None", "NULL", "n/a", "-", "—", "...", "אין חסם", "ללא"])
+def test_no_blocker_written_in_words_does_not_block(gemini, empty):
+    gemini(_answer("postings", [_verdict("j1", 80, blocker=empty)]))
+    (result,) = triage(RESUME, CONTEXT, [_posting(1)])
+    assert (result.status, result.chance, result.blocker) == ("selected", 80, None)
+
+
+def test_low_interest_is_not_selected_even_with_a_high_chance(gemini):
+    gemini(_answer("postings", [
+        _verdict("j1", 100, role_match.MIN_INTEREST - 1), _verdict("j2", role_match.MIN_CHANCE, role_match.MIN_INTEREST),
+    ]))
+    results = triage(RESUME, CONTEXT, [_posting(1), _posting(2)])
+    assert [(r.id, r.skip_reason) for r in results] == [(2, None), (1, "low_interest")]
+
+
+@pytest.mark.parametrize("context", ["", " \n", None])
+def test_without_context_interest_does_not_count(gemini, context):
+    gemini(_answer("postings", [_verdict("j1", 50, 100), _verdict("j2", 60, 0), _verdict("j3", 39, 100)]))
+    results = triage(RESUME, context, [_posting(1), _posting(2), _posting(3)])
+    assert [(r.id, r.skip_reason, r.interest) for r in results] == [
+        (2, None, None), (1, None, None), (3, "low_chance", None),
+    ]
+
+
+def test_every_posting_that_was_not_selected_says_why(gemini):
+    gemini(_answer("postings", [
+        _verdict("j1", 90, 10), _verdict("j2", 50), _verdict("j3", 20, 5), _verdict("j4", 80),
+        _verdict("j5", 80, 5, blocker="נדרש תואר"),
+    ]))
+    results = triage(RESUME, CONTEXT, [_posting(i) for i in range(1, 7)], limit=1)
+    assert {r.id: r.skip_reason for r in results} == {
+        4: None, 2: "over_limit", 1: "low_interest", 3: "low_chance", 5: "blocker", 6: "unranked",
+    }
+    assert all((r.skip_reason is None) == (r.status == "selected") for r in results)
 
 
 def test_fewer_than_limit_when_not_enough_are_good(gemini):
@@ -220,6 +271,11 @@ def test_duplicate_id_in_the_answer_keeps_the_lower_rank(gemini, order):
     gemini(_answer("postings", [_verdict("j1", 95), _verdict("j1", 20)][::order]))
     results = triage(RESUME, CONTEXT, [_posting(1)])
     assert [(r.id, r.chance, r.status) for r in results] == [(1, 20, "not_selected")]
+
+
+def test_duplicate_id_keeps_the_entry_with_the_lower_combined_rank(gemini):
+    gemini(_answer("postings", [_verdict("j1", 50, 90), _verdict("j1", 60, 10)]))
+    assert [r.skip_reason for r in triage(RESUME, CONTEXT, [_posting(1)])] == ["low_interest"]
 
 
 def test_duplicate_id_in_the_input_is_sent_and_returned_once(gemini):
@@ -390,8 +446,31 @@ def test_empty_resume_is_a_clear_error_without_a_call(gemini, name, resume):
     assert prompts == []
 
 
+@both
+@pytest.mark.parametrize("responses, sent, error", [
+    ([None], 1, None),  # None = תשובה טובה
+    ([_text("{not json"), None], 2, None),
+    ([_text("{not json")] * 2, 2, InvalidAIResponse),
+    ([_Resp(429, {})], 1, RateLimitError),
+    ([_text("{not json"), _Resp(429, {})], 2, RateLimitError),
+    ([requests.Timeout("slow")], 1, TransientAIError),
+])
+def test_actual_number_of_requests_is_exposed_also_after_an_error(gemini, name, responses, sent, error):
+    prompts = gemini(*[r or GOOD[name] for r in responses])
+    count = role_match.RequestCount()
+    if error:
+        with pytest.raises(error):
+            CALLS[name](requests=count)
+    else:
+        CALLS[name](requests=count)
+    assert count.sent == len(prompts) == sent
+
+
 def test_nothing_to_choose_makes_no_call(gemini):
     prompts = gemini()
+    count = role_match.RequestCount()
+    triage(RESUME, CONTEXT, [_posting(1)], limit=0, requests=count)
+    assert count.sent == 0
     assert triage(RESUME, CONTEXT, []) == []
     assert [r.status for r in triage(RESUME, CONTEXT, [_posting(1)], limit=0)] == ["unranked"]
     assert prompts == []
