@@ -391,7 +391,7 @@ async def manual_update_job_content(job_id: int, manual_description: str) -> boo
 _LIST_COLUMNS = (
     "id, url, source_url, status, company, job_title, source, user_action, application_status, "
     "applied_at, is_archived, error_log, retry_count, not_before, created_at, updated_at, "
-    "scraped_at, analyzed_at, agent_note, agent_updated_at, agent_reason"
+    "scraped_at, analyzed_at, agent_note, agent_updated_at, agent_reason, agent_apply_approved, is_discovery"
 )
 # מפתחות ב-analysis_result שלא נשלחים ברשימה. נשארים: ציון, סיכוי, המלצה, חוסמים ופערים (שורת הרשימה והספירות)
 _LIST_OMITTED_ANALYSIS_KEYS = ["formatted_message", "job_summary_hebrew"]
