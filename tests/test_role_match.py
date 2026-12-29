@@ -247,6 +247,39 @@ def test_order_does_not_depend_on_the_order_of_the_answer(gemini):
     assert [r.id for r in first] == [1, 3, 5, 7, 2, 4, 6, 8]  # בתיקו: הסדר שבו נשלחו
 
 
+# --- triage: הצעד בקריירה (T64) ---
+
+
+def test_career_step_is_returned_and_does_not_select_or_sort_in_code(gemini):
+    steps = ["parallel", "step_down", "unclear", "upgrade"]
+    gemini(_answer("postings", [_verdict(f"j{i}", career_step=step) for i, step in enumerate(steps, 1)]))
+    results = triage(RESUME, CONTEXT, [_posting(i) for i in range(1, 6)])
+    assert [(r.id, r.status, r.career_step) for r in results] == [
+        (1, "selected", "parallel"), (2, "selected", "step_down"), (3, "selected", "unclear"),
+        (4, "selected", "upgrade"), (5, "unranked", None),
+    ]
+
+
+@pytest.mark.parametrize("extra, expected", [
+    ({}, "unclear"), ({"career_step": None}, "unclear"), ({"career_step": "promotion"}, "unclear"),
+    ({"career_step": 3}, "unclear"), ({"career_step": "Step down"}, "step_down"),
+])
+def test_missing_or_broken_career_step_does_not_drop_the_posting(gemini, extra, expected):
+    prompts = gemini(_answer("postings", [_verdict("j1", **extra)]))
+    (result,) = triage(RESUME, CONTEXT, [_posting(1)])
+    assert (result.status, result.career_step) == ("selected", expected)
+    assert len(prompts) == 1
+
+
+def test_only_a_step_down_lowers_the_interest_in_the_prompt(gemini):
+    prompts = gemini(GOOD["triage"])
+    triage(RESUME, CONTEXT, [_posting(1)])
+    rule = prompts[0].split("- interest:")[1]
+    assert "step_down מוריד" in rule and re.search(r"parallel לא\s+מוריד", rule)
+    order = role_match.TRIAGE_SCHEMA["properties"]["postings"]["items"]["propertyOrdering"]
+    assert order.index("career_step") < order.index("interest")
+
+
 # --- triage: אימות ה-ids ---
 
 
