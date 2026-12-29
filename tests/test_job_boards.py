@@ -10,6 +10,7 @@ import requests
 
 from services import job_boards as jb
 from services.job_boards import BoardRef, Posting, fetch_board, fetch_description, matches, parse_board_url
+from services.link_extractor import normalize_job_url
 
 UTC = timezone.utc
 
@@ -168,7 +169,7 @@ def _greenhouse_job(**over):
 
 def test_greenhouse():
     session = _Session({
-        GREENHOUSE: _Resp({"jobs": [_greenhouse_job(), _greenhouse_job(id=2, location=None, first_published=None)], "meta": {"total": 2}}),
+        GREENHOUSE: _Resp({"jobs": [_greenhouse_job(), _greenhouse_job(id=2, absolute_url="https://job-boards.greenhouse.io/acme/jobs/2", location=None, first_published=None)], "meta": {"total": 2}}),
         f"{GREENHOUSE}/8203750": _Resp(_greenhouse_job(content="&lt;p&gt;Test &amp;amp; automate&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Python&lt;/li&gt;&lt;/ul&gt;")),
     })
     result = fetch_board(REFS["greenhouse"], session)
@@ -327,6 +328,66 @@ def test_comeet_takes_the_token_from_the_page_once():
     text = fetch_description(ref, first, session)
     assert text.index("Build apps") < text.index("Kotlin")  # לפי order
     assert [u.startswith(COMEET_PAGE) for u in session.urls] == [True, False, False]  # הדף נקרא פעם אחת
+
+
+def _comeet_urls(*jobs):
+    result = fetch_board(_comeet_ref(token=SANDBOX_TOKEN), _Session({COMEET: _Resp(list(jobs))}))
+    return [p.url for p in result.postings]
+
+
+def _hosted(uid):
+    return f"{COMEET_PAGE}/some-title/{uid}"
+
+
+@pytest.mark.parametrize(
+    "active, own",
+    [
+        ("https://acme.example/careers/", False),  # באג חי: דף קריירה כללי, זהה לכל המשרות של החברה
+        ("https://acme.example/careers/qa-engineer", False),
+        ("https://acme.example/careers/qa-engineer-8c-c6b", True),
+        ("https://acme.example/careers/8C.C6B/", True),
+        ("https://acme.example/careers?comeet_pos=8c%2Ec6b", True),
+        ("https://acme.example/careers/8c_c6b?utm_source=x", True),
+        ("https://acme.example/careers/qa-18c-c6b", False),  # uid של משרה אחרת שמסתיים אותו דבר
+        ("https://acme.example/careers/qa-8c-c6b1", False),
+        ("http://[bad-8c-c6b", False), (None, False), ("", False), (7, False),
+    ],
+)
+def test_comeet_active_page_is_used_only_when_it_names_the_posting(active, own):
+    job = _comeet_job(uid="8C.C6B", url_active_page=active, url_comeet_hosted_page=_hosted("8C.C6B"))
+    assert _comeet_urls(job) == [active if own else _hosted("8C.C6B")]
+
+
+def test_comeet_active_page_shared_by_two_postings_is_not_used():
+    shared = "https://acme.example/careers/8c-c6b/11-22a"
+    jobs = [_comeet_job(uid=uid, url_active_page=shared, url_comeet_hosted_page=_hosted(uid)) for uid in ("8C.C6B", "11.22A")]
+    assert _comeet_urls(*jobs) == [_hosted("8C.C6B"), _hosted("11.22A")]
+
+
+@pytest.mark.parametrize(
+    "links, expected",
+    [
+        # אותו דף לשתי משרות: הדף עדיין נפתח, אבל הקישורים שונים
+        (["https://acme.example/careers", "https://acme.example/careers?utm_source=x"],
+         ["https://acme.example/careers?posting_id=1", "https://acme.example/careers?utm_source=x&posting_id=2"]),
+        # הנרמול מוריד #fragment, ולכן גם אלה זהים. ה-fragment נשאר: הוא מוביל למשרה
+        (["https://acme.example/jobs?a=1#qa", "https://acme.example/jobs?a=1#dev"],
+         ["https://acme.example/jobs?a=1&posting_id=1#qa", "https://acme.example/jobs?a=1&posting_id=2#dev"]),
+        (["https://acme.example/careers?gh_jid=1", "https://acme.example/careers?gh_jid=2"],
+         ["https://acme.example/careers?gh_jid=1", "https://acme.example/careers?gh_jid=2"]),
+    ],
+)
+def test_postings_of_one_board_never_share_a_link(links, expected):
+    jobs = [_greenhouse_job(id=i, absolute_url=url) for i, url in enumerate(links, 1)]
+    postings = fetch_board(REFS["greenhouse"], _Session({GREENHOUSE: _Resp({"jobs": jobs})})).postings
+    assert [p.url for p in postings] == expected
+    assert len({normalize_job_url(p.url) for p in postings}) == len(postings)
+
+
+def test_the_same_posting_twice_is_returned_once():
+    pages = [_Resp({"totalFound": 3, "content": [_smart_job(1), _smart_job(2)]}), _Resp({"totalFound": 3, "content": [_smart_job(2)]})]
+    result = fetch_board(REFS["smartrecruiters"], _Session({SMART: pages}))
+    assert [(p.external_id, p.url[-2:]) for p in result.postings] == [("1", "/1"), ("2", "/2")]
 
 
 def test_comeet_stored_token_that_was_rejected_is_replaced():
@@ -565,7 +626,6 @@ def _title(title, include, exclude=()):
         ("Data Science Analyst", "data analyst", False),
         ("מפתח/ת תוכנה", "מפתח", True),
         ("דרוש/ה אנליסט/ית נתונים", "אנליסט", True),
-        ("מנהלת פרויקטים", "מנהל", False),
         ("מנהל/ת מו״פ", 'מו"פ', True),
         ("בודק תוכנה QA", "בודק תוכנה", True),
         ("\u200fבודק\u200f תוכנה", "בודק תוכנה", True),
@@ -573,6 +633,43 @@ def _title(title, include, exclude=()):
 )
 def test_matches_title_terms(title, term, expected):
     assert _title(title, [term]) is expected
+
+
+_MANAGER = ("מנהל", "מנהלת", "מנהל/ת", "מנהל.ת", "מנהל /ת", "מנהל(ת)")
+
+
+@pytest.mark.parametrize("term", _MANAGER)
+@pytest.mark.parametrize("form", [*_MANAGER, "המנהל", "למנהלת", "ומנהל/ת"])
+def test_hebrew_gender_forms_and_prefixes_are_one_word(form, term):
+    assert _title(f"דרוש/ה {form} לקוחות", [f"{term} לקוחות"])
+    assert not _title(f"QA {form}", ["QA"], [term])  # אותו כלל גם ב-exclude
+
+
+@pytest.mark.parametrize(
+    "title, term",
+    [
+        ("נציגה לשירות לקוחות", "נציג"), ("נציג.ה", "נציגה"), ("נציג/ת שירות", "נציג"), ("רכזת גיוס", "רכז"), ("רכז/ת גיוס", "רכזת"),
+        ("יועצת הטמעה", "יועץ"), ("יועץ/ת", "יועצת"), ("סוכנת מכירות", "סוכן"), ("מתאמת פגישות", "מתאם"), ("מדריכה", "מדריך"),
+        ("אנליסטית", "אנליסט"), ("אנליסט/ית נתונים", "אנליסטית"), ("סטודנטית", "סטודנט"), ("מתכנתת", "מתכנת"), ("מתכנת/ת", "מתכנתת"),
+        ("אחראית משמרת", "אחראי"), ("יועצת משפטית", "יועץ משפטי"), ("מנהל המכירות", "מנהל מכירות"), ("נציג לשירות ומכירות", "מכירות"),
+        ("מנהלת מערכת", "מערכת"), ("ניהול המערכת", "מערכת"), ("מפתח תוכנה", "תוכנה"), ("לרכז", "רכז"),
+    ],
+)
+def test_hebrew_title_matches(title, term):
+    assert _title(title, [term])
+
+
+@pytest.mark.parametrize(
+    "title, term",
+    [
+        ("עובד/ת מנהלה", "מנהל"), ("עוזרת מנהלית", "מנהל"), ("עוזר/ת מנהלי/ת", "מנהל"), ("מנהלים", "מנהל"), ("ניהול", "מנהל"),
+        ("מנהל מרכז שירות", "רכז"), ("מחשב", "חשב"), ("מבקרת פנים", "בקר"), ("מכתב", "כתב"),  # מ' לפני מילה קצרה
+        ("מנהל מערכת", "מערך"), ("מנהל המערכת", "מערך"), ("מנהל תוכן", "תוכנה"), ("מפתח תוכנה", "תוכן"), ("חברת הייטק", "חבר"),
+        ("מכירות", "מכירה"), ("לקוחות", "לקוח"), ("ושלמנהל", "מנהל"),  # אות שימוש אחת בלבד
+    ],
+)
+def test_hebrew_title_false_friends(title, term):
+    assert not _title(title, [term])
 
 
 def test_matches_exclude_wins_and_empty_include_never_matches():
@@ -612,6 +709,59 @@ def test_matches_city():
     assert ok and "העיר לא צוינה" in why
     assert go("Berlin", "DE", "Germany")[0] and go("Berlin", None, "berlin")[0]
     assert go("עומר", None, "עומר")[0]  # יישוב שלא ברשימה
+
+
+@pytest.mark.parametrize(
+    "region, inside, outside",
+    [
+        ("מרכז", ("Tel Aviv-Yafo, Israel", "פתח תקווה", "Herzliya", "Rishon LeZion"), ("Haifa", "Netanya, Israel", "באר שבע")),
+        ("אזור המרכז", ("Ramat Gan",), ("Jerusalem",)),
+        ("center", ("גבעתיים",), ("Yokneam",)),
+        ("שרון", ("Ra'anana", "הרצליה", "Kfar Saba", "נתניה"), ("Tel Aviv", "Rehovot")),
+        ("השרון", ("Hod HaSharon",), ("Holon",)),
+        ("שפלה", ("Rehovot", "יבנה", "Lod"), ("Tel Aviv", "Haifa")),
+        ("ירושלים", ("Jerusalem, Israel", "בית שמש"), ("Tel Aviv",)),
+        ("צפון", ("Haifa", "Migdal Ha'emek, Israel", "יקנעם"), ("Tel Aviv", "Ashdod")),
+        ("צפון הארץ", ("כרמיאל",), ("אילת",)),
+        ("North", ("Caesarea",), ("Beer Sheva",)),
+        ("דרום", ("Be'er Sheva, Israel", "אשדוד"), ("Haifa", "Tel Aviv")),
+        ("south", ("Kiryat Gat",), ("Netanya",)),
+    ],
+)
+def test_matches_region(region, inside, outside):
+    for location in inside:
+        assert matches(_p(location=location), ["QA"], [], [region], False)[0], location
+        assert matches(_p(location=location, country=None), ["QA"], [], [region], False)[0], location
+    for location in outside:
+        assert not matches(_p(location=location), ["QA"], [], [region], False)[0], location
+    assert not matches(_p(location="Berlin", country="DE"), ["QA"], [], [region], False)[0]
+    ok, why = matches(_p(location="Kfar Blum, Israel"), ["QA"], [], [region], False)
+    assert ok and "האזור לא ידוע" in why
+
+
+def test_city_with_a_region_word_in_its_name_is_still_a_city():
+    assert not matches(_p(location="Netanya"), ["QA"], [], ["הוד השרון"], False)[0]
+    assert not matches(_p(location="Netanya"), ["QA"], [], ["רמת השרון"], False)[0]
+
+
+@pytest.mark.parametrize("wanted", ["מרכז", "חיפה", "ישראל"])
+@pytest.mark.parametrize(
+    "location, country, expected",
+    [
+        ("Kfar Blum", "IL", True), ("Kfar Blum, Israel", None, True), ("כפר בלום", None, True), ("Berlin / Kfar Blum, Israel", "DE", True),
+        ("Kfar Blum", None, False),  # באנגלית ובלי מדינה אין סימן שזה בארץ; הסיבה מציגה את המיקום
+        ("ברלין, גרמניה", None, False), ("ברלין", "DE", False),
+    ],
+)
+def test_unknown_place_in_israel_is_not_rejected_silently(wanted, location, country, expected):
+    ok, why = matches(_p(location=location, country=country), ["QA"], [], [wanted], False)
+    assert ok is expected
+    assert location in why or "לא ידוע" in why or "תואם" in why
+
+
+def test_hebrew_remote_is_not_a_place():
+    assert not matches(_p(location="עבודה מרחוק", country=None), ["QA"], [], ["מרכז"], False)[0]
+    assert matches(_p(location="עבודה מרחוק", country=None), ["QA"], [], ["מרכז"], True)[0]
 
 
 def test_matches_unknown_location_passes_and_says_so():
