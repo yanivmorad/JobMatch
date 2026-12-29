@@ -282,8 +282,8 @@ class AgentJob(BaseModel):
     score_status: AgentScoreStatus = Field(
         ...,
         description=(
-            "Whether the score can be reported. final: the analysis is done, report the score. "
-            "provisional: done, but a temporary score from a backup model; do not report the number as a score. It does "
+            "Whether there is a score to report. final: the analysis is done, report the score. "
+            "provisional: done, but there is only a temporary score, which is not returned. It does "
             "not become final on its own, only if the user re-analyzes the job in JobMatch. "
             "in_progress: not done yet, no score. failed: processing stopped without a score. "
             "duplicate: the same job already exists under another id"
@@ -292,36 +292,37 @@ class AgentJob(BaseModel):
     score: Optional[int] = Field(
         None,
         description=(
-            "Match score against the user's resume, 0-100. null unless the analysis is done (status COMPLETED), also "
-            "while a job is analyzed again. Report it only when score_status is final"
+            "Final match score against the user's resume, 0-100. null unless score_status is final, also while a job is "
+            "analyzed again"
         ),
     )
     recommendation: Optional[str] = Field(
-        None, description="The analysis recommendation in Hebrew: 'להגיש' (apply) or 'לא להגיש' (don't apply). null until analyzed"
+        None, description="The analysis recommendation in Hebrew: 'להגיש' (apply) or 'לא להגיש' (don't apply). null unless score_status is final"
     )
     summary: Optional[str] = Field(
-        None, description="Short Hebrew summary of the job from the analysis (max 300 characters). null until analyzed"
+        None, description="Short Hebrew summary of the job from the analysis (max 300 characters). null unless score_status is final"
     )
     acceptance_probability: Optional[int] = Field(
-        None, description="Estimated chance (0-100) that the user gets invited to an interview. null until analyzed"
+        None, description="Estimated chance (0-100) that the user gets invited to an interview. null unless score_status is final"
     )
     blockers: List[str] = Field(
         ...,
         description=(
             "Requirements that may rule the user out, from the analysis (max 5, up to 200 characters each). "
-            "Empty if none were found or the job is not analyzed yet"
+            "Empty if none were found, and also when score_status is not final (then the blockers are not known)"
         ),
     )
     provisional: Optional[bool] = Field(
         None,
         description=(
-            "True: a temporary score from a backup model, not a basis for applying on your own. null until analyzed"
+            "True: the job has only a temporary score (not returned), not a basis for applying on your own. "
+            "null until analyzed"
         ),
     )
     ready_to_apply: bool = Field(
         ...,
         description=(
-            "True only if the analysis cleared the job for applying (recommended, not provisional, no hard blocker), it is COMPLETED, and the user did not apply to it, "
+            "True only if the analysis cleared the job for applying (recommended, not provisional, no hard blocker), score_status is final, and the user did not apply to it, "
             "mark it as not relevant or archive it. Without it, never apply on your own by a standing rule: ask the user. "
             "Always false for jobs that were analyzed before this field existed, or before the user's last change to "
             "their resume or preferences"

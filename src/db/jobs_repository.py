@@ -630,8 +630,8 @@ async def agent_mark_applied(job_id: int, note: Optional[str] = None) -> Optiona
 # GET /agent/v1/jobs (T45): מה קרה עם המשרות (שלב בצינור, ציון, המלצה), כדי שהסוכן יענה למשתמש.
 # רשימה קבועה: בלי תיאור, בלי הניתוח המלא (פערים, ההודעה המעוצבת), בלי manual_text, בלי error_log ובלי
 # agent_note. מתוך analysis_result: ציון, סיכוי, המלצה וסיכום (מקוצרים ב-SQL), חוסמים (_agent_job_row),
-# provisional ו-ready_to_apply (T51). תוצאות הניתוח נשלחות רק כשהמשרה COMPLETED (T54): בניתוח חוזר, ובכישלון
-# אחריו, analysis_result הישן עוד שמור ב-DB (הדשבורד מציג אותו), ואסור שיגיע לסוכן כציון נוכחי.
+# provisional ו-ready_to_apply (T51). תוצאות הניתוח נשלחות רק עם ציון סופי (T54, _when_final_sql): בניתוח
+# חוזר, ובכישלון אחריו, analysis_result הישן עוד שמור ב-DB (הדשבורד מציג אותו), ואסור שיגיע לסוכן. גם ציון זמני לא.
 AGENT_ANALYSIS_TEXT_MAX = 300
 AGENT_BLOCKERS_MAX = 5  # חוסמים למשרה בתשובה לסוכן (T51)
 AGENT_BLOCKER_TEXT_MAX = 200
@@ -669,8 +669,8 @@ _AGENT_PROVISIONAL_SQL = (
 )
 
 # score_status (T54): מה אפשר לומר על הציון של המשרה. המקור היחיד להגדרה, גם ל-GET /jobs וגם ל-GET /queue (T55).
-#   final       - COMPLETED עם ציון של המודל הראשי. רק את זה מדווחים כציון.
-#   provisional - COMPLETED עם ציון ממודל גיבוי. לא ישתנה לבד, רק בניתוח מחדש.
+#   final       - COMPLETED עם ציון של המודל הראשי. רק כאן הסוכן מקבל ציון ותוצאות ניתוח.
+#   provisional - COMPLETED עם ציון זמני. לא ישתנה לבד, רק בניתוח מחדש. הסוכן יודע שיש כזה, בלי המספר.
 #   failed      - הצינור נעצר בלי ציון. גם COMPLETED בלי ציון תקין (נתונים ישנים או פגומים).
 #   duplicate   - אותה משרה כבר קיימת תחת id אחר.
 #   in_progress - כל סטטוס אחר. סטטוס חדש ב-JOB_STATUSES חייב להתווסף גם לבדיקה test_score_status_of_every_job_status.
@@ -687,18 +687,23 @@ _AGENT_SCORE_STATUS_SQL = (
 
 
 def _when_completed_sql(value: str) -> str:
-    """תוצאה של הניתוח, רק כשהוא הסתיים. בכל סטטוס אחר NULL: הערך השמור שייך לניתוח קודם."""
+    """פרט על הניתוח (מתי, האם זמני), רק כשהוא הסתיים. בכל סטטוס אחר NULL: הערך השמור שייך לניתוח קודם."""
     return f"(CASE WHEN status = 'COMPLETED' THEN {value} END)"
 
 
+def _when_final_sql(value: str) -> str:
+    """תוצאה של הניתוח (ציון, המלצה, חוסמים), רק עם ציון סופי. אחרת NULL, גם בציון זמני."""
+    return f"(CASE WHEN {_AGENT_SCORE_STATUS_SQL} = 'final' THEN {value} END)"
+
+
 # מוכן להגשה (T51): הסוכן מגיש לבד רק לפי השדה הזה, ולכן הוא נכשל בצד הבטוח. TRUE רק כשהניתוח אמר true
-# בוליאני, המשרה COMPLETED (ולא בניתוח חוזר, כשהתוצאה הישנה עוד שמורה), ואין שום החלטה או ארכיון.
+# בוליאני, הציון סופי (score_status: COMPLETED ולא בניתוח חוזר, ציון תקין), ואין שום החלטה או ארכיון.
 # הגנה בעומק: גם שאר הניתוח חייב להסכים (לא זמני, בלי חוסם קשיח, ההמלצה "להגיש"). provisional ו-hard_filter_hits
 # יכולים להיות חסרים, אבל ערך מטיפוס אחר (גם null) -> FALSE. סף הציון נקבע רק בניתוח.
 # הניתוח חייב להיות מאוחר מהשמירה האחרונה של קורות החיים וההעדפות: אישור שניתן מול פרופיל ישן לא תקף.
 # שורת profile חסרה, או בלי updated_at (נוצרה לפני העמודה), לא חוסמת.
 _AGENT_READY_SQL = (
-    "COALESCE(status = 'COMPLETED' AND jsonb_typeof(analysis_result) = 'object' "
+    f"COALESCE({_AGENT_SCORE_STATUS_SQL} = 'final' AND jsonb_typeof(analysis_result) = 'object' "
     "AND analysis_result -> 'ready_to_apply' = 'true'::jsonb "
     "AND COALESCE(analysis_result -> 'provisional', 'false'::jsonb) = 'false'::jsonb "
     "AND COALESCE(analysis_result -> 'hard_filter_hits', '[]'::jsonb) = '[]'::jsonb "
@@ -711,12 +716,12 @@ _AGENT_READY_SQL = (
 _AGENT_JOB_COLUMNS = (
     "id, job_title AS title, company, url, status::text AS status, "
     f"{_AGENT_SCORE_STATUS_SQL} AS score_status, "
-    f"{_when_completed_sql(_AGENT_SCORE_SQL)} AS score, "
-    f"{_when_completed_sql(_agent_short_text_sql('recommendation'))} AS recommendation, "
-    f"{_when_completed_sql(_agent_short_text_sql('job_summary_hebrew'))} AS summary, "
-    f"{_when_completed_sql(_AGENT_CHANCE_SQL)} AS acceptance_probability, "
-    f"""{_when_completed_sql("analysis_result -> 'showstoppers'")} AS showstoppers, """
-    f"""{_when_completed_sql("analysis_result -> 'hard_filter_hits'")} AS hard_filter_hits, """
+    f"{_when_final_sql(_AGENT_SCORE_SQL)} AS score, "
+    f"{_when_final_sql(_agent_short_text_sql('recommendation'))} AS recommendation, "
+    f"{_when_final_sql(_agent_short_text_sql('job_summary_hebrew'))} AS summary, "
+    f"{_when_final_sql(_AGENT_CHANCE_SQL)} AS acceptance_probability, "
+    f"""{_when_final_sql("analysis_result -> 'showstoppers'")} AS showstoppers, """
+    f"""{_when_final_sql("analysis_result -> 'hard_filter_hits'")} AS hard_filter_hits, """
     f"{_when_completed_sql(_AGENT_PROVISIONAL_SQL)} AS provisional, {_AGENT_READY_SQL} AS ready_to_apply, "
     "COALESCE(application_status = ANY($1::text[]), FALSE) AS applied, "
     "application_status, user_action, "

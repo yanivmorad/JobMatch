@@ -285,7 +285,7 @@ def _parse_ids(raw: Optional[str]) -> Optional[List[int]]:
 async def get_jobs(
     ids: Optional[str] = Query(
         None,
-        description="Comma-separated job ids, e.g. the ids from POST /agent/v1/jobs (max 50). 422 if invalid.",
+        description="Comma-separated job ids, e.g. the ids from POST /agent/v1/jobs (max 50, split more ids into several requests). 422 if invalid.",
     ),
     sent_by_agent: Optional[bool] = Query(
         None, description="true: only jobs an agent sent with POST /agent/v1/jobs. false: only other jobs."
@@ -312,8 +312,8 @@ async def get_jobs(
     All filters combine.
     After POST /agent/v1/jobs, first call GET /agent/v1/queue with the returned ids until all_done is true. Then call
     this once with the same ids, and send the user one report on all the jobs.
-    Report a score only when score_status is final. provisional: say that there is only a temporary score, without the
-    number. failed or duplicate: say what happened, with the link. in_progress: no score yet.
+    The score and the other analysis fields are returned only when score_status is final. provisional: say that there
+    is only a temporary score, not final. failed or duplicate: say what happened, with the link. in_progress: no score yet.
     By a standing rule of the user, apply on your own only when ready_to_apply is true, even if the rule mentions
     only the score.
     Requires the jobs:write scope (the same scope as POST /agent/v1/jobs covers reading jobs too).
@@ -368,7 +368,8 @@ async def get_queue(
     ids: Optional[str] = Query(
         None,
         description=(
-            "Comma-separated job ids: the added and existing ids from POST /agent/v1/jobs (max 50). 422 if invalid. "
+            "Comma-separated job ids: the added and existing ids from POST /agent/v1/jobs (max 50, split more ids into several "
+            "requests). 422 if invalid. "
             "Omit for the whole queue."
         ),
     ),
