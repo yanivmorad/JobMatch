@@ -425,6 +425,12 @@ async def test_instructions_are_public_markdown():
         "blockers",
         "provisional",
         "jobs?ready_to_apply=true",
+        "http://test/agent/v1/queue",
+        "score_status",
+        "all_done",
+        "next_check_in_seconds",
+        "next_check_at",
+        "24 hours after",
         "401",
         "403",
         "404",
@@ -433,6 +439,8 @@ async def test_instructions_are_public_markdown():
         "429",
     ):
         assert needle in body, needle
+    # T56: כלל התזמון הישן הוחלף ב-queue. שום עותק שלו לא נשאר
+    assert "90 minutes" not in body and "every 10 minutes" not in body
     assert "jmag_" + "x" * 10 not in body  # אין טוקן אמיתי בדף (ולא דוגמה שנראית כמו אחד)
 
 

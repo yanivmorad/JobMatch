@@ -77,7 +77,7 @@ def test_fraction_of_a_second_is_rounded_up():
     assert next_check_seconds(1, pause, True, NOW) == 7201 + AFTER_LONG_PAUSE_SECONDS
 
 
-# --- HTTP ---
+# --- HTTP (דורש DB) ---
 
 
 @pytest.fixture
@@ -122,6 +122,7 @@ async def _queue(client, *ids):
     return r.json()
 
 
+@pytest.mark.db
 async def test_queue_auth(client, monkeypatch):
     assert (await client.get("/agent/v1/queue", headers={"Authorization": ""})).status_code == 401
     assert (await client.get("/agent/v1/queue", headers={"Authorization": "Bearer jmag_wrong"})).status_code == 401
@@ -131,11 +132,13 @@ async def test_queue_auth(client, monkeypatch):
     assert r.status_code == 403 and "jobs:write" in r.json()["detail"]
 
 
+@pytest.mark.db
 @pytest.mark.parametrize("ids", ["", "abc", "1,,2", "0", "-3", "2147483648", ",".join(map(str, range(1, 52)))])
 async def test_queue_invalid_ids_is_422(client, ids):
     assert (await client.get("/agent/v1/queue", params={"ids": ids})).status_code == 422
 
 
+@pytest.mark.db
 async def test_everything_done(client):
     """provisional, failed ו-duplicate לא ישתנו לבד: נחשבים גמורים. משרות אחרות בתור לא משנות."""
     ids = [
@@ -152,6 +155,7 @@ async def test_everything_done(client):
     }
 
 
+@pytest.mark.db
 @pytest.mark.parametrize("status", AGENT_IN_PROGRESS_STATUSES)
 async def test_job_in_any_stage_is_not_done(client, status):
     """כולל ניתוח חוזר, כשציון ישן עוד שמור."""
@@ -165,6 +169,7 @@ async def test_job_in_any_stage_is_not_done(client, status):
     assert before + timedelta(seconds=119) <= at <= datetime.now(timezone.utc) + timedelta(seconds=121)
 
 
+@pytest.mark.db
 async def test_missing_ids(client):
     job = await _job("exists")
     q = await _queue(client, 999999, job, 888888, 999999)
@@ -173,6 +178,7 @@ async def test_missing_ids(client):
     assert only_missing["all_done"] is True and only_missing["missing_ids"] == [999999]
 
 
+@pytest.mark.db
 async def test_jobs_ahead_counts_only_older_jobs_in_progress(client):
     for i in range(3):
         await _job(f"older{i}", ["PENDING_RESOLVE", "SCRAPING", "WAITING_FOR_AI"][i], age_minutes=60 + i)
@@ -191,6 +197,7 @@ async def test_jobs_ahead_counts_only_older_jobs_in_progress(client):
     assert (await _queue(client, first))["jobs_ahead"] == 3
 
 
+@pytest.mark.db
 async def test_whole_queue_without_ids(client):
     assert (await _queue(client))["all_done"] is True
     await _job("done", "COMPLETED", score=80)
@@ -201,6 +208,7 @@ async def test_whole_queue_without_ids(client):
     assert q["jobs_ahead"] == 0 and q["missing_ids"] == [] and q["next_check_in_seconds"] == MAX_CHECK_SECONDS
 
 
+@pytest.mark.db
 async def test_short_and_long_ai_pause(client, ai):
     waiting, scraping = await _job("waiting"), await _job("scraping", "WAITING_FOR_SCRAPE")
     done = await _job("done", "COMPLETED", score=80)

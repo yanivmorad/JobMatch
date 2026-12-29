@@ -8,6 +8,7 @@ JobMatch tracks the user's job applications. With this API you:
   (endpoint 4). JobMatch scans each new job and scores it against the user's resume on its own, and
 - check what happened with jobs: processing status, match score, a short recommendation, blockers, and whether the job
   is ready to apply to (endpoint 5), and
+- check whether the analysis of the jobs you sent is done, and when to check again (endpoint 8), and
 - mark a job as applied, only after the application was really submitted (endpoint 6), and
 - change the status of any job to any status, including "not relevant" and back to "no decision yet" (endpoint 7).
 
@@ -114,7 +115,8 @@ Every move between the five statuses is accepted, forward and backward; "When to
 
 Send job links to JobMatch: one link, several links, or a whole message (for example a forwarded WhatsApp
 message). JobMatch extracts the job links, filters out links that are not job postings, skips jobs that
-already exist, and scans and scores the new ones.
+already exist, and scans and scores the new ones. The response comes before the analysis: use endpoint 8 to know when
+the scores are ready.
 
 ```
 curl -X POST -H "Authorization: Bearer $JOBMATCH_AGENT_TOKEN" -H "Content-Type: application/json" \
@@ -161,10 +163,10 @@ curl -H "Authorization: Bearer $JOBMATCH_AGENT_TOKEN" "{{BASE_URL}}/agent/v1/job
 
 Optional filters (they combine):
 
-- `ids`: comma-separated job ids, for example the `added` ids from endpoint 4. Max 50. Invalid -> 422.
+- `ids`: comma-separated job ids, for example the `added` and `existing` ids from endpoint 4. Max 50. Invalid -> 422.
 - `sent_by_agent`: `true` only jobs an agent sent with endpoint 4, `false` only other jobs.
 - `since`: only jobs added at or after this date, `YYYY-MM-DD` or an ISO date-time.
-- `min_score`: only jobs with a score of at least this value (0-100). Jobs without a score are left out.
+- `min_score`: only jobs with a **final** score (`score_status: "final"`) of at least this value (0-100).
 - `not_applied`: `true` only jobs the user did not apply to and did not mark as not relevant.
 - `ready_to_apply`: `true` only jobs whose `ready_to_apply` is `true`. `false` is the same as leaving it out.
 - `limit`: max jobs to return, default 50, max 200.
@@ -179,6 +181,7 @@ Response 200:
     "company": "Acme",
     "url": "https://acme.example/careers/jobs/123",
     "status": "COMPLETED",
+    "score_status": "final",
     "score": 86,
     "recommendation": "להגיש",
     "summary": "משרת Backend בחברת מוצר, Python ו-AWS ...",
@@ -197,11 +200,17 @@ Response 200:
 ]
 ```
 
-- `status`: `COMPLETED` means analyzed and `score` is ready. `FAILED_RESOLVE`, `FAILED_SCRAPE`, `FAILED_ANALYSIS`
+- `status`: the processing stage. `COMPLETED` means analyzed. `FAILED_RESOLVE`, `FAILED_SCRAPE`, `FAILED_ANALYSIS`
   or `NO_DATA` means it failed. `DUPLICATE` means the same job already exists under another id.
   Any other value means it is still in progress.
+- `score_status`: whether you can report the score. **Report a score only when it is `final`.**
+  - `final`: the analysis is done.
+  - `provisional`: done, but `score` is a temporary score from a backup model. It does not become final on its own, only
+    if the user re-analyzes the job in JobMatch.
+  - `in_progress`: not done yet. `failed`: stopped without a score. `duplicate`: the same job already exists under another id.
 - `score` (0-100), `recommendation` (`להגיש` = apply, `לא להגיש` = don't apply) and `summary` (max 300 characters)
-  are `null` until the job is analyzed.
+  are `null` until the job is analyzed. When a job is sent to analysis again, all the analysis fields are empty until
+  the new analysis is done.
 - `acceptance_probability` (0-100): the estimated chance that the user gets invited to an interview. `null` until analyzed.
 - `blockers`: requirements that may rule the user out (max 5, in Hebrew). An empty list means none were found, or that
   the job is not analyzed yet.
@@ -288,6 +297,7 @@ Response 200: the job, with the fields of endpoint 5 and also `previous_status`,
   "company": "Acme",
   "url": "https://acme.example/careers/jobs/123",
   "status": "COMPLETED",
+  "score_status": "final",
   "score": 75,
   "recommendation": "להגיש",
   "summary": "משרת Backend בחברת מוצר, Python ו-AWS ...",
@@ -318,13 +328,56 @@ Response 200: the job, with the fields of endpoint 5 and also `previous_status`,
 - If the job already has this status, the response is 200, `previous_status` equals `application_status` and nothing
   changes, except a new `note` if you sent one.
 
+### 8. GET `{{BASE_URL}}/agent/v1/queue`
+
+Is the analysis done, and when to check again. No scores here: read them from endpoint 5 when `all_done` is `true`.
+Uses the same token permission as endpoint 4 (`jobs:write`).
+
+```
+curl -H "Authorization: Bearer $JOBMATCH_AGENT_TOKEN" "{{BASE_URL}}/agent/v1/queue?ids=57,58,31,999"
+```
+
+- `ids` (optional): the `added` and `existing` ids from endpoint 4, comma-separated, max 50. Invalid -> 422. Without it
+  the answer is about the whole queue.
+
+Response 200:
+
+```json
+{
+  "all_done": false,
+  "in_progress": 2,
+  "final": 1,
+  "provisional": 0,
+  "failed": 0,
+  "duplicate": 0,
+  "in_progress_ids": [57, 58],
+  "missing_ids": [999],
+  "jobs_ahead": 4,
+  "ai_paused_until": null,
+  "next_check_in_seconds": 360,
+  "next_check_at": "2026-12-20T09:06:00+00:00"
+}
+```
+
+- `all_done`: `true` when none of these jobs is in progress. `provisional`, `failed` and `duplicate` jobs count as done,
+  because they do not change on their own.
+- `in_progress`, `final`, `provisional`, `failed`, `duplicate`: how many of these jobs have each `score_status`
+  (see endpoint 5). Without `ids` only `in_progress` is counted, and the others are `null`.
+- `in_progress_ids`: the jobs that are not done yet (max 50). `missing_ids`: ids that do not exist in JobMatch.
+- `jobs_ahead`: about how many other jobs will be handled before the last of yours. Always 0 without `ids`.
+- `ai_paused_until`: when the analysis continues, if it is waiting now for the AI model. `null` when it is not waiting.
+- `next_check_in_seconds`, `next_check_at`: when to call this endpoint again. **Do not check earlier.** Usually 2 to 10
+  minutes; it can be many hours when the daily AI quota is used up. `null` when `all_done` is `true`.
+
+See "Checking what happened" below for the full procedure.
+
 ## Workflow A: the user sends you a link or a job message
 
 1. POST the link or the whole message to `jobs` with `found_by: "user"`. Do not edit or shorten the message:
    JobMatch reads the job title next to each link.
 2. Add a `note` only if the user asked you to say something about the job.
-3. Tell the user what was added, what already existed and what was ignored. Then follow the new jobs until they are
-   analyzed: see "Checking what happened" below.
+3. Tell the user in one short message what was added, what already existed and what was ignored, and that the scores
+   will come in one report when the analysis is done. Then follow "Checking what happened" below.
 
 ## Workflow B: search for jobs on your own, by the user's criteria
 
@@ -339,37 +392,59 @@ The user gives you the criteria in the task (role, seniority, location, keywords
    or several jobs with a shared note.
 5. Write `note` in Hebrew, one short line: why the job matches (for example "Python ו-AWS, תל אביב, 2-4 שנות ניסיון").
 6. Respect the limits: stop when `remaining_today` is 0 or you get 429, and continue in the next run.
-7. Tell the user in the summary which jobs you sent and why.
+7. Follow "Checking what happened" below, and tell the user in the report which jobs you sent and why.
 
 ## Checking what happened
 
-The user may ask you "what happened with the jobs I sent?" or "what score did they get?".
+Goal: **one report, after the analysis of all the jobs is done, with final scores only.** There is no rush: wait until it
+is done instead of sending a partial result.
+
+How JobMatch works on a job: it resolves the link to the real job page, reads the page, and then an AI model scores the
+job against the user's resume. A high score is checked a second time before it is saved. Jobs are handled in order of
+arrival, together with everything else in the queue, and under load or when a daily quota is used up JobMatch waits for
+its main model instead of settling for a weaker one. So it can take minutes, about an hour, or sometimes until the next
+day. This is normal, not an error.
 
 1. After every POST to `jobs`, keep the `id`s from `added` and `existing` together with the links.
-2. When the user asks, GET `jobs?ids=<the ids>`. If you do not have the ids, use `jobs?sent_by_agent=true`
-   (jobs you found yourself) or `jobs?since=<date>`.
-3. **Analysis can take up to about an hour** (under load, JobMatch waits for its main model instead of settling for a
-   weaker one). After you send links, GET `jobs?ids=<the ids>` about every 10 minutes until every job has a final
-   `status`: `COMPLETED`, `DUPLICATE`, `NO_DATA` or `FAILED_*`. Any other value means "still in progress".
-   - Stop after 90 minutes at most, and tell the user which jobs are still in progress.
-   - Do not wait an hour and check once: the service falls asleep after 15 minutes without requests, and the analysis
-     stops with it. Your regular checks keep it awake.
-   - `FAILED_*` or `NO_DATA` means "failed": tell the user, with the link.
-4. Report in Hebrew, one line per job: title, company, score, recommendation, and one short line why
-   (from `summary`). A job with a high score (75 or more) that the user did not apply to (`applied: false` and not
-   `not_relevant`): mark it "שווה להגיש". If it has `blockers`, list them next to it, and if it is `provisional`, say
-   that the score is temporary.
-5. Applying is done outside JobMatch: JobMatch itself never submits an application. By default the user submits, and
-   you may do it only with the user's explicit permission (see "Submitting applications" below).
-   After the application was submitted, use "Marking a job as applied" below.
+2. GET `queue?ids=<the ids>` (endpoint 8). While `all_done` is `false`, wait `next_check_in_seconds` and call it again.
+   Do not check earlier than that, and do not skip checks: when the wait is short, your checks also keep the service
+   awake, and without them the analysis stops.
+3. If you cannot wait inside this run, schedule a follow-up task for `next_check_at` with the same ids, if you are able
+   to. If you are not, tell the user how many jobs are in progress and when to ask you again (`next_check_at`, in the
+   user's local time).
+4. When `all_done` is `true`, GET `jobs?ids=<the ids>` once, and send **one** report on all the jobs (format below).
+5. Until then do not report scores, not even for the jobs that are already done, unless the user asks. If the user asks
+   in the middle, say how many jobs are done and how many are in progress, and report only scores that are final.
+6. If `all_done` is still `false` 24 hours after you sent the links: stop checking, report the jobs that are done, and
+   tell the user which ones are still in progress.
 
-Example:
+If the user asks later ("what happened with the jobs I sent?", "what score did they get?"), start from step 2. If you do
+not have the ids, find them with `jobs?sent_by_agent=true` or `jobs?since=<date>`.
+
+What to say about each job, by `score_status`:
+
+- `final`: title, company, score, recommendation, and one short line why (from `summary`). A score of 75 or more that
+  the user did not apply to (`applied: false` and not `not_relevant`): mark it "שווה להגיש". If it has `blockers`, list
+  them next to it. **This is the only case in which you report a score.**
+- `provisional`: say that there is only a temporary score, which does not count as final. Do not show the number as a
+  score. It will not become final on its own, so do not wait for it: the user can re-analyze the job in JobMatch.
+- `failed`: say that JobMatch could not analyze the job (`status` shows at which stage), with the link.
+- `duplicate`: say that the same job is already in JobMatch, with the link.
+- An id in `missing_ids`: the job no longer exists in JobMatch.
+
+Report in Hebrew, one line per job. Applying is done outside JobMatch: JobMatch itself never submits an application. By
+default the user submits, and you may do it only with the user's explicit permission (see "Submitting applications"
+below). After the application was submitted, use "Marking a job as applied" below.
+
+Example of the report, after `all_done: true`:
 
 ```
-JobMatch - 3 jobs you sent:
+JobMatch - all 5 jobs you sent are done:
 - Acme - Backend Developer: 86, להגיש. Python ו-AWS, מתאים לניסיון. שווה להגיש
 - Initech - Platform Engineer: 54, לא להגיש. דורש 6 שנות Kubernetes
-- Globex - Data Engineer: still in progress (sent 20 minutes ago, checking again in 10 minutes)
+- Globex - Data Engineer: temporary score only, not final. Re-analyze it in JobMatch to get a final one
+- https://umbrella.example/jobs/7: could not be analyzed (the page could not be read)
+- https://hooli.example/jobs/12: already in JobMatch
 ```
 
 ## Submitting applications
@@ -382,8 +457,8 @@ JobMatch - 3 jobs you sent:
 - **With a standing rule, submit on your own only when `ready_to_apply` is `true`**, in addition to the user's own
   conditions. This holds even if the rule mentions only the score: the score measures the match, and does not cover
   blockers or a temporary analysis.
-  - A score above the user's limit with `ready_to_apply: false`: do not submit. Show the job to the user with its score,
-    `acceptance_probability` and `blockers`, and ask.
+  - A score above the user's limit with `ready_to_apply: false`: do not submit. Show the job to the user with its score
+    (the number only when `score_status` is `final`), `acceptance_probability` and `blockers`, and ask.
   - `provisional: true`: a temporary score from a backup model, never a basis for submitting on your own.
   - Jobs that were analyzed before this field was added, or before the user's last profile change, return `false`:
     ask the user about them too.
@@ -460,11 +535,12 @@ the user and from this page.
 | Code | Meaning | What to do |
 |---|---|---|
 | 401 | Missing, wrong or revoked token, or the user gave the dashboard's main token | Stop. Ask the user to create a new agent token in JobMatch (Profile -> Agent connection) and update the secret |
-| 403 | The token lacks the permission (read, write, or `jobs:write` for sending jobs and for reading `jobs`) | Stop. A token created before sending jobs was added cannot send or read jobs: ask the user to create a new agent token and update the secret |
+| 403 | The token lacks the permission (read, write, or `jobs:write` for sending jobs and for reading `jobs` and `queue`) | Stop. A token created before sending jobs was added cannot send or read jobs: ask the user to create a new agent token and update the secret |
 | 404 on POST `applications/{id}/status` | The application does not exist or the user did not apply to it | Re-read `applications` and use an `id` from there. Do not mark the job as applied to get around this. For a job that is not an application, use POST `jobs/{id}/status`, by the rules in "When to update" |
 | 404 on POST `jobs/{id}/applied` or `jobs/{id}/status` | The job does not exist | Re-read `jobs` and use an `id` from there |
 | 409 on POST `jobs/{id}/applied` | This job is marked as not relevant. Nothing changed | Do not retry. Tell the user. Use POST `jobs/{id}/status` only if the user explicitly says to mark it as applied anyway |
 | 422 on GET `jobs` | Invalid filter: `ids` not a comma-separated list of numbers or more than 50 ids, `since` not a date, `min_score` outside 0-100, `ready_to_apply` not a boolean, or `limit` outside 1-200 | Fix the query. An id that does not exist is not an error: it is just missing from the response |
+| 422 on GET `queue` | `ids` not a comma-separated list of numbers, or more than 50 ids | Fix the query. For more than 50 ids, send several requests |
 | 422 | Invalid body: a status not in the list of that endpoint (`pending` and `not_relevant` are accepted only by `jobs/{id}/status`), an `id` out of range, a note over 500 characters, a date not in `YYYY-MM-DD`, `text` over 20,000 characters, or more than 20 job links in one request | Fix the request (split the links into smaller requests). Do not retry the same body |
 | 429 | The daily limit of 50 new jobs from agents (rolling 24 hours) was reached. Nothing from this request was added | Stop sending jobs. Try again in the next run |
 
@@ -502,7 +578,8 @@ Not sure, not updated (1):
 No change (10): no reply yet, or only an automatic acknowledgement.
 ```
 
-For jobs you sent, for example:
+For jobs you sent, right after sending and before the scores are ready (the report with the scores is in "Checking what
+happened"), for example:
 
 ```
 JobMatch jobs - sent 3 jobs by your criteria (47 left for today).
@@ -513,4 +590,6 @@ Added (2):
 
 Already in JobMatch (1):
 - Globex - Data Engineer
+
+Still being analyzed. I will send one report with the scores when all of them are done.
 ```

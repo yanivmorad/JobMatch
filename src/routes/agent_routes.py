@@ -219,7 +219,8 @@ async def submit_jobs(req: AgentJobsSubmit):
     """
     Send job links to JobMatch: one link, several links, or a whole message. JobMatch extracts the job links,
     skips links that are not job postings and jobs that already exist, then scans and scores the new jobs
-    against the user's resume on its own.
+    against the user's resume on its own. The scores are not ready when this returns: keep the ids from added and
+    existing, and use GET /agent/v1/queue to know when the analysis is done.
     Use found_by='user' for links the user sent you, and found_by='agent' for jobs you found yourself.
     Limits: max 20 job links per request (422 otherwise) and max 50 new jobs from agents per rolling
     24 hours (429 otherwise). When a request breaks a limit, nothing from it is added.
@@ -309,9 +310,10 @@ async def get_jobs(
     See what happened with jobs in JobMatch: processing status, match score, short recommendation and summary,
     chance, blockers, whether the job is ready to apply to, and whether the user applied. Newest first.
     All filters combine.
-    Use it after POST /agent/v1/jobs (with the returned ids, or sent_by_agent=true) to tell the user what happened.
-    Analysis can take up to about an hour: check the ids every 10 minutes or so (this also keeps the service awake)
-    until the status is COMPLETED, DUPLICATE, NO_DATA or FAILED_*. Any other status means still in progress.
+    After POST /agent/v1/jobs, first call GET /agent/v1/queue with the returned ids until all_done is true. Then call
+    this once with the same ids, and send the user one report on all the jobs.
+    Report a score only when score_status is final. provisional: say that there is only a temporary score, without the
+    number. failed or duplicate: say what happened, with the link. in_progress: no score yet.
     By a standing rule of the user, apply on your own only when ready_to_apply is true, even if the rule mentions
     only the score.
     Requires the jobs:write scope (the same scope as POST /agent/v1/jobs covers reading jobs too).

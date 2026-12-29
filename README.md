@@ -302,7 +302,9 @@ put the number it answers in `TELEGRAM_ALLOWED_CHAT_IDS` and deploy again. Step 
 Manus (an AI agent connected to your Gmail) can read your submitted applications through the token-limited
 `/agent/v1` API and update their status from company replies. It can also send jobs to JobMatch
 (`POST /agent/v1/jobs`): links you send it, and jobs it finds by criteria you give it (max 50 a day), and tell you
-what happened with them: status, score and a short recommendation (`GET /agent/v1/jobs`). After an application was
+what happened with them: status, score and a short recommendation (`GET /agent/v1/jobs`). The analysis takes time, so
+the agent asks `GET /agent/v1/queue` whether it is done and when to check again, and brings you one report with final
+scores only (a score from a backup model is reported as temporary, without the number). After an application was
 submitted, it can mark the job as applied (`POST /agent/v1/jobs/{id}/applied`), and it can move any job to any status,
 for example "not relevant" when you ask for it, or back (`POST /agent/v1/jobs/{id}/status`). JobMatch itself never
 submits applications; the instructions tell the agent to only prepare them, unless you explicitly told it to submit.
