@@ -9,7 +9,7 @@ import pytest
 import requests
 
 from db import discovery_repository as repo
-from db.jobs_repository import add_new_job, delete_job_by_id, fetch_next_job, update_manual_job
+from db.jobs_repository import add_new_job, delete_job_by_id, fetch_next_job, find_existing_job, update_manual_job
 from discovery_helpers import Analyzer, Boards, Triage, Usage, ai_pool, pass_time, posting, ready, settle, states
 from engine import InvalidAIResponse, ModelOverloadedError, ModelUnavailableError, RateLimitError
 from services import discovery
@@ -332,6 +332,58 @@ async def test_posting_the_user_already_has_is_not_picked_again(db, raw_conn, mo
     assert (await states(raw_conn))["9f3c-aa12"] == ("skipped", "duplicate")
     assert await raw_conn.fetchval("SELECT job_id FROM discovered_postings WHERE external_id = '9f3c-aa12'") == mine
     assert len(await _jobs(raw_conn)) == 2
+
+
+COMEET = ("comeet", "7A.674", "https://careers.acme.test/career/7A.674?t=1797503039309")  # t משתנה בכל קריאה ללוח
+WORKDAY = ("workday", "R1234", "https://acme.wd5.myworkdayjobs.com/Careers/job/Tel-Aviv/CSM_R1234")
+
+
+@pytest.mark.parametrize("found, link, same", [
+    (COMEET, "https://careers.acme.test/career/7A.674", True),
+    (COMEET, "https://careers.acme.test/career/7A.674?t=1800000000000", True),
+    (COMEET, "https://www.careers.acme.test/he/career/csm-7a-674/", True),
+    (COMEET, "https://www.comeet.com/jobs/acme/57.001/csm/7A.674", True),  # הדף של Comeet, באותה חברה
+    (COMEET, "https://careers.acme.test/career/7A.675?t=1797503039309", False),
+    (COMEET, "https://careers.acme.test/career/17A.674", False),
+    (COMEET, "https://careers.acme.test/career", False),
+    (COMEET, "https://careers.beta.test/career/7A.674", False),
+    (COMEET, "https://www.comeet.com/jobs/beta/99.001/csm/7A.674", False),
+    (WORKDAY, "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/Tel-Aviv/CSM_R1234", True),
+    (WORKDAY, "https://acme.wd5.myworkdayjobs.com/Careers/job/Tel-Aviv/CSM-New-Title_R1234/apply?source=x", True),
+    (WORKDAY, "https://acme.wd5.myworkdayjobs.com/Careers/job/Haifa/CSM_R1234-1", False),  # אותה דרישה, מודעה אחרת
+    (WORKDAY, "https://beta.wd5.myworkdayjobs.com/Careers/job/Tel-Aviv/CSM_R1234", False),
+])
+@pytest.mark.parametrize("user_first", [True, False])
+async def test_same_posting_under_another_link(db, raw_conn, monkeypatch, found, link, same, user_first):
+    platform, external_id, url = found
+    await ready(raw_conn)
+    await raw_conn.execute(
+        "UPDATE tracked_companies SET platform = $1, ref = jsonb_build_object("
+        "'platform', $1::text, 'slug', 'acme', 'extra', jsonb_build_object('uid', '57.001'))", platform)
+    Boards(monkeypatch, acme=[posting(external_id, url=url)])
+    Triage(monkeypatch)
+    if user_first:
+        await add_new_job(link)
+    await _run()
+    if not user_first:
+        await add_new_job(link)
+    assert len(await _jobs(raw_conn)) == (1 if same else 2)
+
+
+async def test_comeet_postings_on_one_page_stay_apart(db, raw_conn, monkeypatch):
+    """posting_id הוא מה שמבדיל בין מודעות שחולקות דף, גם כשיש בקישור עוד פרמטר שמשתנה."""
+    await ready(raw_conn)
+    await raw_conn.execute("UPDATE tracked_companies SET platform = 'comeet'")
+    page = "https://acme.test/careers?posting_id="
+    Boards(monkeypatch, acme=[posting("7A.674", url=f"{page}7A.674"), posting("7A.675", "Customer Success Lead", url=f"{page}7A.675")])
+    Triage(monkeypatch)
+    await _run()
+    jobs = {j["url"]: j["id"] for j in await _jobs(raw_conn)}
+    assert set(jobs) == {f"{page}7A.674", f"{page}7A.675"}
+    for url, job_id in jobs.items():
+        assert (await find_existing_job(f"{url}&t=5"))["id"] == job_id
+    assert await find_existing_job("https://acme.test/careers") is None
+    assert await find_existing_job(f"{page}7A.676") is None
 
 
 async def test_job_added_while_the_ai_is_working_is_not_doubled(db, raw_conn, monkeypatch):

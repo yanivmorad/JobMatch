@@ -95,14 +95,33 @@ DISCOVERY_SOURCE = "discovery"  # jobs.source של משרה שהמערכת מצ�
 _QUEUE_LAST_SQL = f"(source IS NOT DISTINCT FROM '{DISCOVERY_SOURCE}')"
 
 
+def _host_sql(link: str) -> str:
+    return rf"substring(lower({link}) FROM '^[a-z]+://(?:www\.)?([^/?#]+)')"
+
+
 def same_posting_sql(link: str) -> str:
     """
-    האם הקישור link (ביטוי SQL) מוביל למודעה p של החברה c: אותו קישור, או קישור אחר שיש בו מזהה המודעה (אותה
-    משרה מגיעה גם מאתר החברה, עם gh_jid=...). המזהה נבדק רק בפלטפורמות שבהן הוא ייחודי בין כל החברות.
+    האם הקישור link (ביטוי SQL) מוביל למודעה p של החברה c: אותו קישור, או קישור אחר שיש בו מזהה המודעה.
+    - Greenhouse, Lever, Ashby, SmartRecruiters: המזהה ייחודי בין כל החברות, ולכן בכל אתר (אותה משרה מגיעה גם
+      מאתר החברה, עם gh_jid=...).
+    - Comeet: המזהה קצר (7A.674, ובכתובות גם 7a-674), ולכן רק באתר של אותה חברה, או בדף שלה ב-Comeet. כך פרמטר
+      שמשתנה בכל קריאה ללוח (?t=...) לא יוצר כפילות.
+    - Workday: באתר של אותה חברה, המזהה סוגר את הנתיב (..._R1234, גם עם /en-US לפניו או /apply אחריו).
+      R1234-1 היא מודעה אחרת של אותה דרישה.
+    המזהה נבדק לפני האתר: השוואת האתרים יקרה פי כמה, והבדיקה רצה על כל משרה מול כל מודעה חדשה.
     """
-    return rf"""({link} = p.url OR (
-        c.platform IN ('greenhouse', 'lever', 'ashby', 'smartrecruiters') AND p.external_id ~ '^[0-9A-Za-z-]{{7,}}$'
-        AND {link} ~* ('\m' || p.external_id || '\M')))"""
+    same_host = f"{_host_sql(link)} = {_host_sql('p.url')}"
+    return rf"""({link} = p.url OR (CASE
+        WHEN c.platform IN ('greenhouse', 'lever', 'ashby', 'smartrecruiters') THEN
+            p.external_id ~ '^[0-9A-Za-z-]{{7,}}$' AND {link} ~* ('\m' || p.external_id || '\M')
+        WHEN c.platform = 'comeet' THEN
+            p.external_id ~ '^[0-9A-Za-z]+\.[0-9A-Za-z]+$'
+            AND {link} ~* ('(^|[^0-9a-z])' || replace(p.external_id, '.', '[^0-9a-z]?') || '([^0-9a-z]|$)')
+            AND CASE WHEN {_host_sql(link)} IN ('comeet.com', 'comeet.co')
+                THEN strpos(upper({link}), '/' || upper(c.ref -> 'extra' ->> 'uid') || '/') > 0 ELSE {same_host} END
+        WHEN c.platform = 'workday' THEN
+            p.external_id ~ '^[0-9A-Za-z-]+$' AND split_part({link}, '?', 1) ~* ('_' || p.external_id || '(/|$)') AND {same_host}
+        ELSE FALSE END))"""
 
 
 # המודעה (T61) שהקישור $1 מוביל אליה: כזו שיש לה משרה, ואם אין - כזו שנבחרה והמשרה שלה נמחקה.
