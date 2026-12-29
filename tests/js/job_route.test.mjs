@@ -30,3 +30,11 @@ test('jobContext: one page, the right actions for every job', () => {
   assert.equal(jobContext({ is_archived: true, application_status: 'not_relevant' }), 'archive');
   assert.equal(jobContext({ is_archived: true, user_action: 'stale', application_status: 'pending' }), 'archive');
 });
+
+// T59: דחייה ו"ללא מענה" בארכיון הן הגשות. קודם הדף נפתח בהקשר "ארכיון", עם "החזרה ללוח" שמוחקת את זמן ההגשה
+test('jobContext: an application is an application, also when it is archived', () => {
+  for (const s of ['applied', 'interview', 'rejected', 'ghosted']) {
+    assert.equal(jobContext({ is_archived: true, application_status: s }), 'applied', s);
+  }
+  assert.equal(jobContext({ is_archived: true, application_status: 'not_relevant', applied_at: '2026-12-01T10:00:00Z' }), 'applied');
+});

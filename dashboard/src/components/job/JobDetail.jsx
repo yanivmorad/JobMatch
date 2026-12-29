@@ -14,6 +14,7 @@ import { PIPELINE_STEPS, stepStates } from '../../utils/pipeline';
 import ApplicationStepper from './ApplicationStatus';
 import AgentNote from './AgentNote';
 import AgentReason from './AgentReason';
+import ApplicationTimeline from './ApplicationTimeline';
 import {
   FAILED_STATUS_LABELS, isFailed, isProcessing, needsManualContent,
 } from '../../constants/jobStatus';
@@ -21,6 +22,7 @@ import {
   blockersOf, decisionPrimary, gapsOf, isManualJob, jobHeading, jobHost, relativeTime, verdictOf,
 } from '../../utils/jobView';
 import { mergeJobDetails } from '../../utils/jobDetails';
+import { isApplication } from '../../utils/applications';
 
 // --- חלקים ---
 
@@ -282,7 +284,7 @@ const FailedState = ({ job, onAction, onRetry, descLoading = false, descError = 
 };
 
 // --- הפרט כולו ---
-// context: review (החלטה) / applied (מעקב) / archive (החזרה)
+// context: review (החלטה) / applied (מעקב) / archive (החזרה לבדיקה)
 // onUndo(job): ביטול "הגשתי" / "לא רלוונטי" מתוך ההודעה (T31a). בלעדיו ההודעה בלי "ביטול"
 const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus, onRetry, onDecided, onUndo, layout = 'pane' }) => {
   const toast = useToast();
@@ -296,6 +298,7 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
   const failed = isFailed(job.status);
   const completed = !processing && !failed;
   const pending = !job.application_status || job.application_status === 'pending';
+  const submitted = isApplication(job);
   const manual = isManualJob(job);
   const external = job.url?.startsWith('http');
 
@@ -329,7 +332,9 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
   const remove = async () => {
     const ok = await confirm({
       title: 'למחוק את המשרה?',
-      body: 'המשרה והניתוח שלה יימחקו לצמיתות. אי אפשר לבטל.',
+      body: submitted
+        ? 'זו משרה שהגשת אליה. גם ההגשה וההיסטוריה שלה יימחקו לצמיתות, והיא לא תיספר בסיכום. אי אפשר לבטל.'
+        : 'המשרה והניתוח שלה יימחקו לצמיתות. אי אפשר לבטל.',
       confirmLabel: 'מחיקה',
       danger: true,
     });
@@ -337,6 +342,11 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
     const done = await onDelete?.(job);
     if (done) onDecided?.(job);
   };
+
+  // ההיסטוריה של ההגשה (T59) מגיעה עם הפרטים. בהגשה תמיד יש אירוע: בזמן הטעינה נשמר לו מקום
+  const timeline = detailsStatus === 'loading' && submitted
+    ? <div className="skeleton h-5 w-52" aria-hidden />
+    : <ApplicationTimeline events={view.events} />;
 
   const verdict = verdictOf(job);
   const deciding = completed && pending;
@@ -389,6 +399,7 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
                 <span className="text-xs font-semibold text-ink-2">שלב ההגשה</span>
                 <ApplicationStepper job={job} onUpdateStatus={onUpdateStatus} />
                 <AgentNote job={job} />
+                {timeline}
               </section>
             )}
             <VerdictBlock job={job} />
@@ -397,6 +408,8 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
             <AnalysisTexts job={view} status={detailsStatus} onRetry={retryDetails} />
           </>
         )}
+        {/* בלי שלב הגשה למעלה (למשל "הגשתי" שבוטל, או הגשה שחזרה לצינור): ההיסטוריה בסוף */}
+        {!gone && !(completed && showStepper) && timeline}
       </div>
 
       {/* פס הפעולות (T31a): "הגשתי" / "לא רלוונטי" הם הפעולה היומית - ראשונים, ובנייד ברוחב שווה.
@@ -423,7 +436,7 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
         )}
         {context === 'archive' && (
           <Button variant="secondary" onClick={() => onAction(job, 'none')}>
-            <RotateCcw size={16} aria-hidden />החזרה ללוח
+            <RotateCcw size={16} aria-hidden />החזרה לבדיקה
           </Button>
         )}
         <span className="flex-1 max-sm:hidden" />
@@ -451,7 +464,8 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
           label="עוד פעולות"
           align="end"
           placement="up"
-          triggerClassName={`h-10 touch:h-11 inline-flex items-center justify-center gap-1.5 px-3 rounded-md border border-line-strong bg-surface text-sm font-medium text-ink-2 hover:bg-hover ${secondaryStacked ? stackedCls : 'max-sm:ms-auto'}`}
+          className={secondaryStacked ? '' : 'max-sm:ms-auto'} // בקצה השורה גם בלי "לאתר המשרה": אחרת התפריט נחתך
+          triggerClassName={`h-10 touch:h-11 inline-flex items-center justify-center gap-1.5 px-3 rounded-md border border-line-strong bg-surface text-sm font-medium text-ink-2 hover:bg-hover ${secondaryStacked ? stackedCls : ''}`}
           trigger={<><MoreHorizontal size={18} aria-hidden /><span aria-hidden>עוד</span></>}
         >
           {(close) => (

@@ -12,6 +12,7 @@ import { runSummary } from '../../utils/queueView';
 import { failedToggleLabel } from '../../utils/screenView';
 import { feedRunCounts } from '../../utils/feed';
 import { jobKey, runCounts } from '../../utils/jobView';
+import { rescanPlan } from '../../utils/applications';
 import {
   MAX_RAW_TEXT_CHARS, countLinks, formatCount, previewDelay, shouldPreview, textLimit,
 } from '../../utils/intakeText';
@@ -234,7 +235,8 @@ const ManualFixDialog = ({ job, onClose, onSubmit, isSubmitting }) => {
   );
 };
 
-const IntakeScreen = ({ pendingJobs, runJobs, onJobAdded, onOpenJob }) => {
+// jobs: כל המשרות (בלי החיפוש), כדי לדעת אם קישור כפול כבר הוגש
+const IntakeScreen = ({ jobs, pendingJobs, runJobs, now, onJobAdded, onOpenJob }) => {
   const [mode, setMode] = useState('raw');
   const [rawInput, setRawInput] = useState('');
   const [textInput, setTextInput] = useState('');
@@ -258,11 +260,40 @@ const IntakeScreen = ({ pendingJobs, runJobs, onJobAdded, onOpenJob }) => {
 
   const retry = async (url) => {
     setBusyUrl(url);
-    await handleRetry(url);
+    const sent = await handleRetry(url);
     setBusyUrl(null);
+    return sent;
+  };
+  // T59: סריקה מחדש מוחקת את המשרה ומוסיפה אותה מחדש. הגשה לא נמחקת כך לעולם, ומשרה שלא ברשימה
+  // שנטענה (אולי הוגשה) רק באישור מפורש. הבדיקה חוזרת בלחיצה, מול הרשימה העדכנית
+  const rescan = async (link) => {
+    const plan = rescanPlan(jobs, link);
+    if (plan.kind === 'applied') return;
+    if (plan.kind === 'unknown') {
+      const ok = await confirm({
+        title: 'למחוק ולסרוק מחדש?',
+        body: 'המשרה הזו לא ברשימה שנטענה, ולכן לא ידוע אם כבר הגשת אליה. סריקה מחדש מוחקת אותה, ואם הגשת, גם את ההגשה וההיסטוריה שלה. אי אפשר לבטל.',
+        confirmLabel: 'מחיקה וסריקה מחדש',
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    handleRescan(link.url);
+    handleDismissDuplicate(link.url);
+  };
+  const retryApplied = async (dup, url) => {
+    if (await retry(url)) handleDismissDuplicate(dup.url);
   };
   const remove = async (job) => {
-    const ok = await confirm({ title: 'למחוק את המשרה?', body: 'הקישור יוסר מהמערכת. אפשר להוסיף אותו שוב בכל זמן.', confirmLabel: 'מחיקה', danger: true });
+    const submitted = rescanPlan(jobs, job).kind === 'applied';
+    const ok = await confirm({
+      title: 'למחוק את המשרה?',
+      body: submitted
+        ? 'זו משרה שהגשת אליה. גם ההגשה וההיסטוריה שלה יימחקו לצמיתות. אי אפשר לבטל.'
+        : 'הקישור יוסר מהמערכת. אפשר להוסיף אותו שוב בכל זמן.',
+      confirmLabel: 'מחיקה',
+      danger: true,
+    });
     if (ok) handleCancel(job.url);
   };
 
@@ -349,7 +380,17 @@ const IntakeScreen = ({ pendingJobs, runJobs, onJobAdded, onOpenJob }) => {
         </div>
         <div className="p-3 flex flex-col gap-1.5">
           {duplicateJobs.map((dup) => (
-            <DuplicateLinkItem key={dup.url} dup={dup} onRescan={handleRescan} onDismiss={handleDismissDuplicate} />
+            <DuplicateLinkItem
+              key={dup.url}
+              dup={dup}
+              plan={rescanPlan(jobs, dup)}
+              now={now}
+              busy={Boolean(busyUrl)}
+              onOpen={onOpenJob}
+              onRetry={(url) => retryApplied(dup, url)}
+              onRescan={rescan}
+              onDismiss={handleDismissDuplicate}
+            />
           ))}
           {failedJobs.length > 0 && (
             <button
@@ -370,11 +411,13 @@ const IntakeScreen = ({ pendingJobs, runJobs, onJobAdded, onOpenJob }) => {
                 <FailedRunItem
                   key={jobKey(job)}
                   job={job}
+                  plan={rescanPlan(jobs, job)}
+                  now={now}
                   onOpen={onOpenJob}
                   busy={busyUrl === job.url}
                   onFix={setJobToFix}
                   onRetry={retry}
-                  onRescan={handleRescan}
+                  onRescan={rescan}
                   onDelete={remove}
                 />
               ))}
