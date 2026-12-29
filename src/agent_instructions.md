@@ -323,8 +323,9 @@ Response 200: the job, with the fields of endpoint 5 and also `previous_status`,
 
 - Do not confuse `status` in the response (the processing stage, as in endpoint 5) with `application_status`
   (the status you set).
-- `not_relevant`, `rejected` and `ghosted` move the job to the archive, and JobMatch permanently deletes archived jobs
-  after a retention period (90 days by default). After that the change cannot be undone (404).
+- `not_relevant`, `rejected` and `ghosted` move the job to the archive. Applications (`applied`, `phone_screen`,
+  `interview`, `rejected`, `ghosted`) are kept there. JobMatch permanently deletes the other archived jobs after a
+  retention period (90 days by default), and then `not_relevant` cannot be undone (404).
 - `previous_status`: the status before your request. Keep it: to undo a mistake, send it back as `status`.
   Going back from `pending` does not restore the original application date.
 - If the job already has this status, the response is 200, `previous_status` equals `application_status` and nothing

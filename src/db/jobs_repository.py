@@ -1,9 +1,19 @@
 import json
 import logging
+from contextlib import asynccontextmanager
 from enum import Enum
 from typing import List, Optional
 
-from db.postgres import APPLIED_STATUSES, JOB_STATUSES, get_pool
+from db.postgres import (
+    APPLIED_STATUSES,
+    EVENT_AGENT,
+    EVENT_AUTO,
+    EVENT_BACKFILL,
+    EVENT_SOURCE_SETTING,
+    JOB_STATUSES,
+    analysis_int_sql,
+    get_pool,
+)
 from services.job_fields import PLACEHOLDER_VALUES, clean_field
 
 logger = logging.getLogger("Repository")
@@ -57,6 +67,19 @@ def _applied_at_sql(status_param: str, stages_param: str = "$5") -> str:
 # שינוי סטטוס ידני מהדשבורד מאפס את ההערה של הסוכן החיצוני (T37): היא שייכת לסטטוס שהסוכן קבע,
 # ולא צריכה להופיע ליד סטטוס אחר שהמשתמש בחר. agent_reason (למה הסוכן שלח את המשרה, T44) לא מתאפס.
 _CLEAR_AGENT_NOTE_SQL = "agent_note = NULL, agent_updated_at = NULL"
+
+
+@asynccontextmanager
+async def _status_change(source: str):
+    """
+    חיבור בתוך טרנזקציה לשינוי application_status שלא המשתמש עשה (EVENT_AGENT / EVENT_AUTO): הטריגר
+    log_application_event רושם את source באירוע. SET LOCAL (is_local), כך שהערך לא נשאר על החיבור ב-pool.
+    המשתמש הוא ברירת המחדל, ולכן המסלולים של הדשבורד לא צריכים את זה.
+    """
+    pool = await get_pool()
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute("SELECT set_config($1, $2, TRUE)", EVENT_SOURCE_SETTING, source)
+        yield conn
 
 
 def _affected(result: str) -> int:
@@ -453,8 +476,10 @@ async def find_existing_job(url: str, exclude_id: Optional[int] = None) -> Optio
 async def update_user_action(url: str, action: str) -> bool:
     """
     עדכון מהיר של פעולת משתמש וסנכרון הארכיון. הערכים (ActionRequest.action):
-    applied -> הוגש, ignored -> לא רלוונטי, archive -> ארכיון בלי שינוי סטטוס,
-    none -> חזרה ללוח (pending). מחזיר False אם אין משרה עם ה-url הזה.
+    applied -> הוגש, ignored -> לא רלוונטי, archive -> ארכיון (pending), none -> חזרה ללוח (pending).
+    archive על הגשה (APPLIED_STATUSES) רק מעביר אותה לארכיון (T58): הסטטוס, user_action, applied_at והערת
+    הסוכן נשארים, ואין אירוע. התנאי בתוך ה-UPDATE, כך שגם הגשה שנשמרה במקביל לא נדרסת.
+    מחזיר False אם אין משרה עם ה-url הזה.
     """
     pool = await get_pool()
     is_archived = action != "none"
@@ -464,12 +489,16 @@ async def update_user_action(url: str, action: str) -> bool:
     elif action == "ignored":
         app_status = "not_relevant"
 
+    keep = "$1::text = 'archive' AND application_status = ANY($6::text[])"  # NULL (= pending) -> ELSE
     result = await pool.execute(
         f"""
         UPDATE jobs
-        SET user_action = $1, is_archived = $2, application_status = $3,
-            applied_at = {_applied_at_sql("$3")},
-            {_CLEAR_AGENT_NOTE_SQL},
+        SET is_archived = $2,
+            user_action = CASE WHEN {keep} THEN user_action ELSE $1 END,
+            application_status = CASE WHEN {keep} THEN application_status ELSE $3 END,
+            applied_at = CASE WHEN {keep} THEN applied_at ELSE {_applied_at_sql("$3")} END,
+            agent_note = CASE WHEN {keep} THEN agent_note END,
+            agent_updated_at = CASE WHEN {keep} THEN agent_updated_at END,
             updated_at = NOW()  -- זמן הכניסה לארכיון (T17), לא רק דרך הטריגר
         WHERE url = $4
         """,
@@ -478,6 +507,7 @@ async def update_user_action(url: str, action: str) -> bool:
         app_status,
         url,
         list(_APPLIED_STAGES),
+        list(APPLIED_STATUSES),
     )
     return _affected(result) > 0
 
@@ -533,6 +563,111 @@ async def update_application_status(
     return _affected(result) > 0
 
 
+# --- זיכרון ההגשות (application_events, T58) ---
+
+
+async def list_application_events(job_id: int) -> List[dict]:
+    """ההיסטוריה של סטטוס ההגשה של משרה אחת, מהישן לחדש. [] = הסטטוס אף פעם לא השתנה (או שאין משרה כזו)."""
+    pool = await get_pool()
+    rows = await pool.fetch(
+        """
+        SELECT from_status, to_status, score, source, created_at FROM application_events
+        WHERE job_id = $1 ORDER BY id  -- ה-id נקבע תחת הנעילה של השורה, ולכן הוא סדר ההתרחשות
+        """,
+        job_id,
+    )
+    return [dict(r) for r in rows]
+
+
+SCORE_BANDS = ("80+", "60-79", "<60", "unknown")
+UNKNOWN_SOURCE = "unknown"  # jobs.source ריק
+
+
+async def application_stats() -> dict:
+    """
+    סיכום ההגשות (GET /api/applications/stats). שאילתה אחת, עם GROUPING SETS: סך הכל, לפי ציון ולפי מקור.
+    נספרות רק משרות שעכשיו ב-APPLIED_STATUSES. ההגשה הנוכחית = האירועים מאז החזרה האחרונה ל-pending, כמו
+    applied_at: ביטול של "הגשתי" מוחק גם את מה שנרשם לפניו.
+    - reached_*: הגיעה אי פעם לשלב בהגשה הזו, או נמצאת בו עכשיו. כל שלב נספר לבד: ראיון בלי שיחת טלפון
+      לא נספר ב-reached_phone_screen. responded_positive = הגיעה לאחד מהם, גם אם נדחתה אחר כך.
+    - הציון: ברגע ההגשה (האירוע הראשון). משרה שהוגשה בלי ציון -> unknown.
+    - median_days_to_response: רק הגשה שהתחילה ב-applied אמיתי. backfill לא נספר, כי הזמנים שלו משוערים, וגם לא
+      משרה שסומנה ישר כדחייה / ראיון, כי לא ידוע מתי הוגשה.
+    - last_30_days: לפי applied_at.
+    """
+    pool = await get_pool()
+    rows = await pool.fetch(
+        f"""
+        WITH applications AS (
+            SELECT id, application_status AS status, applied_at,
+                   COALESCE(NULLIF(btrim(source), ''), '{UNKNOWN_SOURCE}') AS source
+            FROM jobs WHERE application_status = ANY($1::text[])
+        ),
+        history AS (
+            SELECT e.job_id,
+                   (ARRAY_AGG(e.score ORDER BY e.id))[1] AS score,
+                   (ARRAY_AGG(e.to_status ORDER BY e.id))[1] AS first_status,
+                   (ARRAY_AGG(e.source ORDER BY e.id))[1] AS first_source,
+                   MIN(e.created_at) AS submitted_at,
+                   MIN(e.created_at) FILTER (WHERE e.to_status IN ('phone_screen', 'interview', 'rejected'))
+                       AS responded_at,
+                   BOOL_OR(e.to_status = 'phone_screen') AS phone_screen,
+                   BOOL_OR(e.to_status = 'interview') AS interview
+            FROM application_events e JOIN applications a ON a.id = e.job_id
+            WHERE e.to_status = ANY($1::text[])
+              AND NOT EXISTS (
+                  SELECT 1 FROM application_events undo
+                  WHERE undo.job_id = e.job_id AND undo.to_status = 'pending' AND undo.id > e.id
+              )
+            GROUP BY e.job_id
+        ),
+        facts AS (
+            SELECT a.status, a.applied_at, a.source,
+                   CASE WHEN h.score >= 80 THEN '80+' WHEN h.score >= 60 THEN '60-79'
+                        WHEN h.score IS NOT NULL THEN '<60' ELSE 'unknown' END AS band,
+                   COALESCE(h.phone_screen, FALSE) OR a.status = 'phone_screen' AS phone_screen,
+                   COALESCE(h.interview, FALSE) OR a.status = 'interview' AS interview,
+                   CASE WHEN h.first_status = 'applied' AND h.first_source <> '{EVENT_BACKFILL}'
+                        THEN EXTRACT(EPOCH FROM h.responded_at - h.submitted_at) / 86400.0
+                   END::double precision AS response_days
+            FROM applications a LEFT JOIN history h ON h.job_id = a.id
+        )
+        SELECT GROUPING(band) = 0 AS is_band, GROUPING(source) = 0 AS is_source, band, source,
+               COUNT(*) AS total,
+               COUNT(*) FILTER (WHERE status = 'ghosted') AS no_response,
+               COUNT(*) FILTER (WHERE status = 'rejected') AS rejected,
+               COUNT(*) FILTER (WHERE phone_screen) AS reached_phone_screen,
+               COUNT(*) FILTER (WHERE interview) AS reached_interview,
+               COUNT(*) FILTER (WHERE phone_screen OR interview) AS responded_positive,
+               COUNT(*) FILTER (WHERE applied_at >= NOW() - INTERVAL '30 days') AS last_30_days,
+               ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY response_days))::numeric, 1)::float8
+                   AS median_days_to_response
+        FROM facts
+        GROUP BY GROUPING SETS ((), (band), (source))
+        ORDER BY total DESC, source
+        """,
+        list(APPLIED_STATUSES),
+    )
+
+    def group(row) -> dict:
+        return {k: row[k] if row else 0 for k in ("total", "responded_positive", "rejected", "no_response")}
+
+    overall = next(r for r in rows if not r["is_band"] and not r["is_source"])  # () מחזיר שורה גם בלי הגשות
+    bands = {r["band"]: r for r in rows if r["is_band"]}
+    return {
+        "total": overall["total"],
+        "open": overall["total"] - overall["no_response"] - overall["rejected"],
+        "no_response": overall["no_response"],
+        "rejected": overall["rejected"],
+        "reached_phone_screen": overall["reached_phone_screen"],
+        "reached_interview": overall["reached_interview"],
+        "last_30_days": overall["last_30_days"],
+        "median_days_to_response": overall["median_days_to_response"],
+        "by_score": [{"band": band, **group(bands.get(band))} for band in SCORE_BANDS],
+        "by_source": [{"source": r["source"], **group(r)} for r in rows if r["is_source"]],
+    }
+
+
 # --- סוכן חיצוני (/agent/v1, T37): רק ההגשות, ורק השדות שהסוכן צריך ---
 
 # השדות שהסוכן רואה. בלי תיאור, ניתוח, קורות חיים או פרופיל. agent_reason: למה הסוכן שלח את המשרה (T44).
@@ -570,25 +705,25 @@ async def agent_update_application_status(
     רק משרה שכבר הוגשה: אחרת (או משרה שלא קיימת) מחזיר None, וה-route עונה 404.
     מחזיר את המשרה המעודכנת בשדות של הסוכן.
     """
-    pool = await get_pool()
     user_action, is_archived = _application_status_effects(status)
-    row = await pool.fetchrow(
-        f"""
-        UPDATE jobs
-        SET application_status = $1, user_action = $2, is_archived = $3,
-            applied_at = {_applied_at_sql("$1")},
-            agent_note = COALESCE($6, agent_note), agent_updated_at = NOW(), updated_at = NOW()
-        WHERE id = $4 AND application_status = ANY($7::text[])
-        RETURNING {_AGENT_APPLICATION_COLUMNS}
-        """,
-        status.value,
-        user_action,
-        is_archived,
-        job_id,
-        list(_APPLIED_STAGES),
-        note,
-        list(APPLIED_STATUSES),
-    )
+    async with _status_change(EVENT_AGENT) as conn:
+        row = await conn.fetchrow(
+            f"""
+            UPDATE jobs
+            SET application_status = $1, user_action = $2, is_archived = $3,
+                applied_at = {_applied_at_sql("$1")},
+                agent_note = COALESCE($6, agent_note), agent_updated_at = NOW(), updated_at = NOW()
+            WHERE id = $4 AND application_status = ANY($7::text[])
+            RETURNING {_AGENT_APPLICATION_COLUMNS}
+            """,
+            status.value,
+            user_action,
+            is_archived,
+            job_id,
+            list(_APPLIED_STAGES),
+            note,
+            list(APPLIED_STATUSES),
+        )
     return dict(row) if row else None
 
 
@@ -600,30 +735,30 @@ async def agent_mark_applied(job_id: int, note: Optional[str] = None) -> Optiona
     מחזיר את המשרה בשדות של הסוכן, או None אם אינה קיימת. לא התאים לתנאי -> המשרה כמו שהיא, בלי שינוי:
     application_status ב-APPLIED_STATUSES = הוגשה (עכשיו או קודם), אחרת = החלטה של המשתמש וה-route עונה 409.
     """
-    pool = await get_pool()
     user_action, is_archived = _application_status_effects(ApplicationStatus.APPLIED)
-    row = await pool.fetchrow(
-        f"""
-        UPDATE jobs
-        SET application_status = $1, user_action = $2, is_archived = $3,
-            applied_at = {_applied_at_sql("$1")},
-            agent_note = COALESCE($6, agent_note), agent_updated_at = NOW(), updated_at = NOW()
-        WHERE id = $4
-          AND COALESCE(application_status, 'pending') = 'pending'
-          AND COALESCE(user_action, 'none') <> 'ignored'
-        RETURNING {_AGENT_APPLICATION_COLUMNS}
-        """,
-        ApplicationStatus.APPLIED.value,
-        user_action,
-        is_archived,
-        job_id,
-        list(_APPLIED_STAGES),
-        note,
-    )
-    if row is None:
-        row = await pool.fetchrow(
-            f"SELECT {_AGENT_APPLICATION_COLUMNS} FROM jobs WHERE id = $1", job_id
+    async with _status_change(EVENT_AGENT) as conn:
+        row = await conn.fetchrow(
+            f"""
+            UPDATE jobs
+            SET application_status = $1, user_action = $2, is_archived = $3,
+                applied_at = {_applied_at_sql("$1")},
+                agent_note = COALESCE($6, agent_note), agent_updated_at = NOW(), updated_at = NOW()
+            WHERE id = $4
+              AND COALESCE(application_status, 'pending') = 'pending'
+              AND COALESCE(user_action, 'none') <> 'ignored'
+            RETURNING {_AGENT_APPLICATION_COLUMNS}
+            """,
+            ApplicationStatus.APPLIED.value,
+            user_action,
+            is_archived,
+            job_id,
+            list(_APPLIED_STAGES),
+            note,
         )
+        if row is None:
+            row = await conn.fetchrow(
+                f"SELECT {_AGENT_APPLICATION_COLUMNS} FROM jobs WHERE id = $1", job_id
+            )
     return dict(row) if row else None
 
 
@@ -647,21 +782,8 @@ def _agent_short_text_sql(key: str) -> str:
     )
 
 
-def _agent_int_sql(key: str, low: int = -(2**31), high: int = 2**31 - 1) -> str:
-    """
-    מספר מתוך ניתוח שהוא אובייקט (נתונים ישנים, פגומים או מחוץ לטווח -> NULL). הטווח נבדק ב-CASE נפרד: רק
-    אחרי שידוע שזה מספר, וכדי שמספר ענק לא יפיל את השאילתה בהמרה ל-int.
-    """
-    value = f"(analysis_result ->> '{key}')::numeric"
-    return (
-        "(CASE WHEN jsonb_typeof(analysis_result) = 'object' "
-        f"AND jsonb_typeof(analysis_result -> '{key}') = 'number' "
-        f"THEN CASE WHEN {value} BETWEEN {low} AND {high} THEN round({value})::int END END)"
-    )
-
-
-_AGENT_SCORE_SQL = _agent_int_sql("suitability_score", 0, 100)
-_AGENT_CHANCE_SQL = _agent_int_sql("acceptance_probability", 0, 100)
+_AGENT_SCORE_SQL = analysis_int_sql("suitability_score", 0, 100)
+_AGENT_CHANCE_SQL = analysis_int_sql("acceptance_probability", 0, 100)
 # provisional: NULL לפני ניתוח. בניתוח ישן השדה חסר -> FALSE
 _AGENT_PROVISIONAL_SQL = (
     "(CASE WHEN jsonb_typeof(analysis_result) = 'object' "
@@ -859,8 +981,7 @@ async def agent_set_job_status(
     - pending על משרה שכבר pending אבל לא בפיד (stale, ארכיון, ignored): חוזרת לפיד. NULL נחשב pending.
     FOR UPDATE: previous_status נכון גם כשהמשתמש משנה את המשרה במקביל.
     """
-    pool = await get_pool()
-    async with pool.acquire() as conn, conn.transaction():
+    async with _status_change(EVENT_AGENT) as conn:
         current = await conn.fetchrow(
             """
             SELECT COALESCE(application_status, 'pending') AS application_status,
@@ -1038,16 +1159,16 @@ async def auto_archive_old_applications(days: int = 30) -> int:
     לפני חודש והוגשה אתמול סומנה מיד "ללא מענה".
     מחזיר את מספר המשרות שעודכנו.
     """
-    pool = await get_pool()
-    result = await pool.execute(
-        """
-        UPDATE jobs SET application_status = 'ghosted', is_archived = TRUE,
-            updated_at = NOW()  -- זמן הכניסה לארכיון (T17), לא רק דרך הטריגר
-        WHERE application_status = 'applied'
-          AND applied_at < NOW() - make_interval(days => $1)
-        """,
-        days,
-    )
+    async with _status_change(EVENT_AUTO) as conn:
+        result = await conn.execute(
+            """
+            UPDATE jobs SET application_status = 'ghosted', is_archived = TRUE,
+                updated_at = NOW()  -- זמן הכניסה לארכיון (T17), לא רק דרך הטריגר
+            WHERE application_status = 'applied'
+              AND applied_at < NOW() - make_interval(days => $1)
+            """,
+            days,
+        )
     return int(result.split()[-1])
 
 
@@ -1078,10 +1199,21 @@ async def auto_archive_stale_feed_jobs(days: int = 7) -> int:
     return int(result.split()[-1])
 
 
+# T58: ניקוי הארכיון (ידני ואוטומטי) לא מוחק הגשה: דחייה וללא מענה נכנסות לארכיון, והן הזיכרון של מה
+# שהוגש. NULL נחשב pending ונמחק. הגשה נמחקת רק במחיקה מפורשת של המשרה (delete_job_by_url).
+_NOT_APPLIED_SQL = (
+    f"COALESCE(application_status, 'pending') NOT IN ({', '.join(repr(s) for s in APPLIED_STATUSES)})"
+)
+
+
 async def clear_archived_jobs() -> int:
-    """מחיקה פיזית של כל המשרות שסומנו כארכיון. מחזיר כמה נמחקו (0 כשהארכיון ריק)."""
+    """
+    מחיקה פיזית של המשרות שבארכיון, חוץ מהגשות (_NOT_APPLIED_SQL). מחזיר כמה נמחקו (0 כשאין מה למחוק).
+    """
     pool = await get_pool()
-    return _affected(await pool.execute("DELETE FROM jobs WHERE is_archived = TRUE"))
+    return _affected(
+        await pool.execute(f"DELETE FROM jobs WHERE is_archived = TRUE AND {_NOT_APPLIED_SQL}")
+    )
 
 
 async def delete_archived_older_than(days: int) -> int:
@@ -1093,16 +1225,16 @@ async def delete_archived_older_than(days: int) -> int:
     updated_at = NOW() במפורש, והטריגר update_jobs_updated_at מעדכן אותו בכל UPDATE אחר, כך
     ש-updated_at >= זמן הכניסה לארכיון. נגיעה מאוחרת בשורה (למשל שינוי סטטוס בתוך הארכיון) רק
     דוחה את המחיקה, אף פעם לא מקדימה אותה.
-    כל משרה בארכיון נמחקת, בכל שלב: גם הגשה או ראיון שהועברו לארכיון (הארכוב שומר את השלב
-    הנוכחי). רק משרות שאינן בארכיון (is_archived = FALSE) לא נמחקות כאן לעולם, בכל שלב.
+    לא נמחקות לעולם: הגשות, בכל שלב (T58, _NOT_APPLIED_SQL), ומשרות שאינן בארכיון (is_archived = FALSE).
     """
     pool = await get_pool()
     return _affected(
         await pool.execute(
-            """
+            f"""
             DELETE FROM jobs
             WHERE is_archived = TRUE
               AND updated_at < NOW() - make_interval(days => $1)
+              AND {_NOT_APPLIED_SQL}
             """,
             days,
         )

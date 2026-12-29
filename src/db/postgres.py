@@ -121,6 +121,27 @@ AGENT_TOKEN_DEFAULT_SCOPES = ("applications:read", "applications:write", "jobs:w
 AGENT_TOKEN_DEFAULT_SCOPES_SQL = "ARRAY[" + ", ".join(f"'{s}'" for s in AGENT_TOKEN_DEFAULT_SCOPES) + "]"
 
 
+# מי שינה את סטטוס ההגשה (application_events.source). טריגר לא יודע מי הקורא, ולכן ה-repository מעביר
+# סוכן / תחזוקה במשתנה session מקומי לטרנזקציה (_status_change). בלי המשתנה: המשתמש (הדשבורד).
+EVENT_SOURCE_SETTING = "jobmatch.event_source"
+EVENT_USER, EVENT_AGENT, EVENT_AUTO, EVENT_BACKFILL = "user", "agent", "auto", "backfill"
+
+
+def analysis_int_sql(
+    key: str, low: int = -(2**31), high: int = 2**31 - 1, column: str = "analysis_result"
+) -> str:
+    """
+    מספר מתוך ניתוח שהוא אובייקט (נתונים ישנים, פגומים או מחוץ לטווח -> NULL). הטווח נבדק ב-CASE נפרד: רק
+    אחרי שידוע שזה מספר, וכדי שמספר ענק לא יפיל את השאילתה בהמרה ל-int.
+    """
+    value = f"({column} ->> '{key}')::numeric"
+    return (
+        f"(CASE WHEN jsonb_typeof({column}) = 'object' "
+        f"AND jsonb_typeof({column} -> '{key}') = 'number' "
+        f"THEN CASE WHEN {value} BETWEEN {low} AND {high} THEN round({value})::int END END)"
+    )
+
+
 async def _migrate_applied_at(conn):
     """
     applied_at = מתי הוגשה המועמדות (הארכוב האוטומטי סופר ממנו 30 יום, ולא מ-created_at).
@@ -147,6 +168,100 @@ async def _migrate_applied_at(conn):
         """,
         list(APPLIED_STATUSES),
     )
+
+
+async def _migrate_application_events(conn):
+    """
+    T58: זיכרון ההגשות - שורה לכל שינוי אמיתי של application_status, עם הציון ברגע המעבר.
+    טריגר ולא כתיבה ב-repository: הוא רץ בתוך ה-UPDATE עצמו (אטומי, וה-from נכון גם במקביל), ואף מסלול,
+    קיים או עתידי, לא יכול לשכוח אותו. עדכון לאותו סטטוס (NULL = pending) לא יוצר אירוע.
+
+    הגשות מלפני הטבלה נרשמות פעם אחת, כשהטבלה נוצרת: applied ב-applied_at, ואם מאז השתנה הסטטוס, הסטטוס
+    הנוכחי ב-updated_at (זמן משוער), עם הציון הנוכחי. הכל בטרנזקציה אחת: נפילה באמצע לא משאירה טבלה בלי
+    ה-backfill, והנעילה של jobs (מה-FK והטריגר) מונעת שינוי סטטוס שנופל בין ה-backfill לטריגר.
+    """
+    async with conn.transaction():
+        # שני שרתים שעולים יחד: השני מחכה, ואז רואה שהטבלה כבר קיימת
+        await conn.execute("SELECT pg_advisory_xact_lock(hashtext('jobmatch.application_events'))")
+        exists = await conn.fetchval("SELECT to_regclass('application_events') IS NOT NULL")
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS application_events (
+                id BIGSERIAL PRIMARY KEY,
+                job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                from_status TEXT NOT NULL,
+                to_status TEXT NOT NULL,
+                score INTEGER,
+                source TEXT NOT NULL,
+                created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_application_events_job_id ON application_events(job_id)"
+        )
+        # clock_timestamp ולא NOW(): טרנזקציה שחיכתה לנעילה של השורה התחילה לפני האירוע שקדם לה
+        await conn.execute(
+            f"""
+            CREATE OR REPLACE FUNCTION log_application_event()
+            RETURNS TRIGGER AS $$
+            BEGIN
+                INSERT INTO application_events (job_id, from_status, to_status, score, source, created_at)
+                VALUES (
+                    NEW.id,
+                    COALESCE(OLD.application_status, 'pending'),
+                    COALESCE(NEW.application_status, 'pending'),
+                    {analysis_int_sql("suitability_score", 0, 100, "NEW.analysis_result")},
+                    COALESCE(NULLIF(current_setting('{EVENT_SOURCE_SETTING}', TRUE), ''), '{EVENT_USER}'),
+                    clock_timestamp()
+                );
+                RETURN NULL;
+            END;
+            $$ LANGUAGE plpgsql;
+            """
+        )
+        await conn.execute(
+            """
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_trigger
+                    WHERE tgname = 'log_jobs_application_event' AND tgrelid = 'jobs'::regclass
+                ) THEN
+                    CREATE TRIGGER log_jobs_application_event
+                    AFTER UPDATE OF application_status ON jobs
+                    FOR EACH ROW
+                    WHEN (COALESCE(OLD.application_status, 'pending')
+                          IS DISTINCT FROM COALESCE(NEW.application_status, 'pending'))
+                    EXECUTE FUNCTION log_application_event();
+                END IF;
+            END $$;
+            """
+        )
+        if exists:
+            return
+        score = analysis_int_sql("suitability_score", 0, 100)
+        # applied_at חסר = דחייה / ללא מענה שסומנה בלי "הגשתי" לפניה: אין זמן הגשה, ולא ממציאים אירוע
+        await conn.execute(
+            f"""
+            INSERT INTO application_events (job_id, from_status, to_status, score, source, created_at)
+            SELECT job_id, from_status, to_status, score, '{EVENT_BACKFILL}', created_at
+            FROM (
+                SELECT id AS job_id, 1 AS step, 'pending' AS from_status, 'applied' AS to_status,
+                       {score} AS score, COALESCE(applied_at, updated_at, created_at, NOW()) AS created_at
+                FROM jobs
+                WHERE application_status = 'applied'
+                   OR (application_status = ANY($1::text[]) AND applied_at IS NOT NULL)
+                UNION ALL
+                SELECT id, 2, CASE WHEN applied_at IS NULL THEN 'pending' ELSE 'applied' END, application_status,
+                       {score}, COALESCE(GREATEST(updated_at, applied_at), created_at, NOW())
+                FROM jobs
+                WHERE application_status = ANY($1::text[]) AND application_status <> 'applied'
+            ) AS past
+            ORDER BY job_id, step
+            """,
+            list(APPLIED_STATUSES),
+        )
 
 
 async def init_db(conn):
@@ -333,6 +448,9 @@ async def init_db(conn):
         END $$;
         """
     )
+
+    # T58: application_events (טבלה, טריגר, והגשות קיימות). אחרי כל העמודות של jobs שהיא קוראת
+    await _migrate_application_events(conn)
 
     # 5. אינדקסים
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status)")
