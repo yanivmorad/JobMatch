@@ -6,7 +6,7 @@ description: תמיכה באתר משרות או ATS חדש בסורק של JobM
 # תמיכה באתר משרות חדש
 
 הדפוס חזר ב-Workday, BambooHR, HireMeTech, MazeBolt (Comeet ב-WordPress) ו-Workday 403.
-הבעלים של הקבצים: S-Pipeline (`docs/BOARD.md`).
+הבעלים של הקבצים: `pipeline-dev` (`docs/BOARD.md`).
 
 ## 0. לאבחן לפני שכותבים קוד
 - מה הסורק קיבל: `error_log` של המשרה, או `scripts/test_scraper.py` על קישור אחד.
@@ -40,6 +40,6 @@ description: תמיכה באתר משרות או ATS חדש בסורק של JobM
 
 ## 4. סקריפט הבדיקה ותיעוד
 - להוסיף את האתר ל-`SITES` ב-`scripts/test_scraper.py`, כדי שיופיע בטבלה לפי אתר.
-- עובדה חדשה על האתר (endpoint, קוד שגיאה): docstring ב-handler, ו-handoff ל-S0.
+- עובדה חדשה על האתר (endpoint, קוד שגיאה): docstring ב-handler, ו-handoff למתאם.
 - אם האתר משפיע על חילוץ הקישורים מההודעה (`src/services/link_extractor.py`): נקודת תיאום,
   להריץ גם `test_link_extractor.py`, `test_intake.py` ו-`test_message_to_score.py`.

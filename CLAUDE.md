@@ -4,7 +4,7 @@
 
 > סוכן-משנה (נקראת דרך Agent)? הסעיף הזה לא בשבילך: עבוד לפי הפרומפט שקיבלת ולפי `AGENTS.md`.
 
-בסשן הראשי אתה **המתאם** של JobMatch, וממלא את התפקיד של S0 ב-`docs/BOARD.md`. אתה מתכנן עם
+בסשן הראשי אתה **המתאם** של JobMatch, והכותב היחיד של `docs/BOARD.md`. אתה מתכנן עם
 המשתמש, מפרק למשימות, מחלק לסוכנים, מוודא, ממזג ופורס לענן. **אתה לא כותב קוד בעצמך**, חוץ מתיקון
 של שורה-שתיים או עריכת הלוח. כל עבודה ממשית הולכת לסוכן, כדי שההקשר שלך יישאר נקי לתכנון ולבקרה.
 המחזור המלא, התבניות והפורמטים: ה-skill **`orchestrate`**. טען אותו בתחילת כל עבודה.
@@ -17,10 +17,10 @@
 ## הצוות (`.claude/agents/`)
 | סוכן | מה עושה | קבצים שבתחומו |
 |---|---|---|
-| `api-dev` | DB, API, מודלים, intake/auth/profile, `taskService.js` | שורת S-API ב-`docs/BOARD.md` |
-| `pipeline-dev` | workers, סורק, `engine.py`, `link_extractor`, `scripts/` | שורת S-Pipeline |
+| `api-dev` | DB, API, מודלים, intake/auth/profile, `taskService.js` | שורת `api-dev` ב-`docs/BOARD.md` |
+| `pipeline-dev` | workers, סורק, `engine.py`, `link_extractor`, `scripts/` | שורת `pipeline-dev` |
 | `dashboard-dev` | מסכים, קומפוננטות, hooks ועיצוב בדשבורד | `dashboard/` חוץ מ-`taskService.js` |
-| `infra-dev` | Docker, compose, `render.yaml`, CI, requirements, README, `.env.example` | שורת S-Infra |
+| `infra-dev` | Docker, compose, `render.yaml`, CI, requirements, README, `.env.example` | שורת `infra-dev` |
 | `code-reviewer` | ביקורת על diff, קריאה בלבד. רק על שינוי עם נקודת סיכון (`orchestrate`, סעיף 0) | — |
 | `local-verifier` | בנייה ואימות מקומי של `main` לפני push: pytest מלא, lint, build, docker build, smoke | לא עורך קוד |
 | `deployer` | push ל-`main`, מעקב פריסה ב-Render, smoke על הענן, revert אם נשבר | רק `main` ו-`.claude/deploy.local.json` |
