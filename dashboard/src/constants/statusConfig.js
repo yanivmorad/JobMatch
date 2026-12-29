@@ -15,6 +15,10 @@ export const PIPELINE_STAGES = Object.keys(STATUS_CONFIG)
   .filter((k) => STATUS_CONFIG[k].stage !== undefined)
   .sort((a, b) => STATUS_CONFIG[a].stage - STATUS_CONFIG[b].stage);
 
+// הסטטוסים של הגשה, פתוחה או סגורה. זהה ל-APPLIED_STATUSES ב-src/db/postgres.py: השרת לא מוחק אותן בניקוי
+// הארכיון (tests/test_dashboard_applications.py). "האם זו הגשה" שואלים דרך isApplication ב-utils/applications.js
+export const APPLICATION_STATUSES = [...PIPELINE_STAGES, 'rejected', 'ghosted'];
+
 // סטטוסים שהשרת מעביר בגללם לארכיון אוטומטית (update_application_status)
 export const AUTO_ARCHIVE_STATUSES = Object.keys(STATUS_CONFIG).filter((k) => STATUS_CONFIG[k].closed);
 
