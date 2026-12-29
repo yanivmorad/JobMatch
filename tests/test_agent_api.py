@@ -21,8 +21,12 @@ from db.jobs_repository import (
     add_new_job,
     finish_analysis,
     get_job_by_url,
+    manual_update_job_content,
     mark_failed,
+    requeue_job,
+    retry_job,
     update_application_status,
+    update_manual_job,
     update_user_action,
 )
 from db.postgres import APPLIED_STATUSES
@@ -1214,6 +1218,49 @@ async def test_unexpected_analysis_does_not_break_agent_routes(db, analysis):
         assert job["score"] is None and job["acceptance_probability"] is None
         assert job["blockers"] == [] and job["ready_to_apply"] is False
         assert job["provisional"] is (False if isinstance(analysis, dict) else None)
+
+
+# --- T54: ציון רק כשהוא מוכן. ניתוח חוזר משאיר את analysis_result הישן ב-DB, והסוכן לא רואה אותו ---
+
+NOT_READY = {
+    "score": None, "recommendation": None, "summary": None, "acceptance_probability": None,
+    "provisional": None, "analyzed_at": None, "blockers": [], "ready_to_apply": False,
+}
+
+
+async def _fail_after_requeue(job_id, url):
+    await requeue_job(job_id, "WAITING_FOR_AI")
+    await mark_failed(job_id, "FAILED_ANALYSIS", "error")
+
+
+@pytest.mark.parametrize(
+    "send_back",
+    [
+        lambda job_id, url: retry_job(url),
+        lambda job_id, url: update_manual_job(url, "Acme", "Backend", "תיאור חדש"),
+        lambda job_id, url: manual_update_job_content(job_id, "תיאור חדש"),
+        lambda job_id, url: requeue_job(job_id, "WAITING_FOR_AI"),
+        _fail_after_requeue,
+    ],
+    ids=["retry", "manual_edit", "manual_content", "requeue", "failed_after_requeue"],
+)
+async def test_old_score_is_hidden_until_new_analysis_is_done(db, send_back):
+    url = "https://jobs.example.com/again"
+    job_id = await _job_with_analysis(url, _new_analysis(showstoppers=["חוסם ישן"], ready_to_apply=False))
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        assert (await _job(client, token, job_id))["score"] == 88
+        await send_back(job_id, url)
+        listed = await _job(client, token, job_id)
+        filtered = (await _get_jobs(client, token, min_score=0)).json()
+        from_status = (await _set_status(client, token, job_id, "applied")).json()
+    assert listed["status"] != "COMPLETED"
+    for job in (listed, from_status):
+        assert {k: job[k] for k in NOT_READY} == NOT_READY
+    assert filtered == []
+    # ההסתרה רק בתשובה לסוכן: הדשבורד ממשיך לראות את הניתוח הקודם
+    stored = await get_job_by_url(url)
+    assert stored["suitability_score"] == 88 and stored["analyzed_at"] is not None
 
 
 async def test_get_jobs_filter_ready_to_apply_with_limit(db):
