@@ -79,6 +79,22 @@ class RateLimitError(AIError):
 # מה שמודלים כותבים כשאין כלל שהופר (במקום רשימה ריקה)
 _NO_HIT = {"", "אין", "לא רלוונטי", "none", "null", "n/a", "na", "no", "-"}
 
+# הצעד בקריירה לעומת התפקיד הנוכחי של המועמד
+CAREER_STEPS = ("upgrade", "parallel", "step_down", "unclear")
+MAX_CONDITIONS = 6
+
+
+def _real_text(value: Any) -> Optional[str]:
+    """טקסט אמיתי, או None (גם ל-"אין" / "null" ולערך שאינו מחרוזת)."""
+    text = value.strip() if isinstance(value, str) else ""
+    return None if text.strip(".").lower() in _NO_HIT else text
+
+
+def normalize_career_step(value: Any) -> str:
+    """ערך מ-CAREER_STEPS. כל דבר אחר -> unclear."""
+    step = re.sub(r"[\s-]+", "_", value.strip().lower()) if isinstance(value, str) else ""
+    return step if step in CAREER_STEPS else "unclear"
+
 
 class ModelAnswer(BaseModel):
     """
@@ -102,6 +118,21 @@ class ModelAnswer(BaseModel):
     acceptance_probability: int = Field(ge=0, le=100)
     recommendation: Literal["להגיש", "לא להגיש"]
     formatted_message: str = Field(min_length=1)
+    # השוק מול מה שיש היום (T64). אחרי כל השאר, כדי שלא ישפיעו על הציון, ואף פעם לא מפילים ניתוח:
+    # שדה חסר (ניתוח ישן) או לא תקין מקבל את ברירת המחדל
+    salary_quote: Optional[str] = None  # מאומת מול התיאור ב-build_result
+    conditions: List[str] = []
+    career_step: Literal["upgrade", "parallel", "step_down", "unclear"] = "unclear"
+    career_step_reason: Optional[str] = None
+
+    _text_or_none = field_validator("salary_quote", "career_step_reason", mode="before")(_real_text)
+    _known_step = field_validator("career_step", mode="before")(normalize_career_step)
+
+    @field_validator("conditions", mode="before")
+    @classmethod
+    def _clean_conditions(cls, v):
+        texts = [_real_text(c) for c in v] if isinstance(v, list) else []
+        return list(dict.fromkeys(t for t in texts if t))[:MAX_CONDITIONS]
 
     @field_validator("recommendation", mode="before")
     @classmethod
@@ -147,6 +178,10 @@ RESPONSE_SCHEMA = {
         "acceptance_probability": _INTEGER,
         "recommendation": {"type": "STRING", "enum": list(RECOMMENDATIONS)},
         "formatted_message": _STRING,
+        "salary_quote": {**_STRING, "nullable": True},
+        "conditions": _STRINGS,
+        "career_step": {"type": "STRING", "enum": list(CAREER_STEPS)},
+        "career_step_reason": {**_STRING, "nullable": True},
     },
     "required": list(ModelAnswer.model_fields),
     "propertyOrdering": list(ModelAnswer.model_fields),
@@ -214,15 +249,31 @@ def _is_quoted(quote: Optional[str], source: str) -> bool:
     return bool(quote) and f" {quote} " in f" {source} "
 
 
-def build_result(answer: ModelAnswer, context: str = "") -> Dict[str, Any]:
+_AMOUNT = re.compile(r"\d+(?:[.,]\d+)*|[₪$€£]")
+
+
+def verified_salary(quote: Optional[str], description: str) -> Optional[str]:
+    """
+    ציטוט השכר, רק אם הוא כתוב בתיאור ויש בו מספר. אחרת None: שכר שהמודל העריך לא מוצג.
+    _is_quoted מתעלם מפיסוק, ולכן המספרים והמטבע נבדקים גם בשלמותם ("עד 18" מתוך "עד 18,500", $ במקום ₪).
+    """
+    amounts = _AMOUNT.findall(quote or "")
+    if not any(a[0].isdigit() for a in amounts) or not _is_quoted(quote, description):
+        return None
+    return quote if set(amounts) <= set(_AMOUNT.findall(description)) else None
+
+
+def build_result(answer: ModelAnswer, context: str = "", description: str = "") -> Dict[str, Any]:
     """
     תשובת המודל + הציון הסופי ושדות החוזה, לפני בדיקה שנייה.
+    description: התיאור כפי שנשלח למודל (sent_description), לאימות ציטוט השכר. בלעדיו salary_quote הוא None.
     score_min מעלה ציון, ולכן נשמר רק אם role_category הוא ציטוט אמיתי מההקשר (המודל הצמיד לפעמים
     לקטגוריה טווח של קטגוריה אחרת). score_max רק מוריד, ונשמר תמיד.
     """
     if not _is_quoted(answer.role_category, context):
         answer = answer.model_copy(update={"score_min": None})
     result = answer.model_dump()
+    result["salary_quote"] = verified_salary(answer.salary_quote, description)
     result["suitability_score"] = score = compute_score(
         answer.technical_fit, answer.acceptance_probability, answer.hard_filter_hits,
         answer.score_min, answer.score_max, answer.recommendation,
@@ -252,10 +303,14 @@ def _max_description_chars() -> int:
         return DEFAULT_MAX_CHARS
 
 
+def sent_description(job_data: Dict[str, Any]) -> str:
+    """תיאור המשרה כפי שהוא נשלח למודל: מנוקה ומקוצר."""
+    return condense_description(job_data.get("full_description") or "", _max_description_chars())
+
+
 def build_prompt(resume: str, context: str, job_data: Dict[str, Any]) -> str:
     """בונה את הפרומפט. פרטים אישיים (כמו שם המועמד) מגיעים רק מקורות החיים / קובץ ההקשר."""
-    description = condense_description(job_data.get("full_description") or "", _max_description_chars())
-    description = description or "אין תיאור משרה"
+    description = sent_description(job_data) or "אין תיאור משרה"
 
     # פרטים שהמשתמש הזין ידנית - נותנים ל-AI כרמז, לא כתבנית להעתקה
     known = []
@@ -307,7 +362,11 @@ def build_prompt(resume: str, context: str, job_data: Dict[str, Any]) -> str:
   "technical_fit": 0-100,
   "acceptance_probability": 0-100,
   "recommendation": "להגיש / לא להגיש",
-  "formatted_message": "הודעה אישית למועמד, עד 3 משפטים, בלי מספרי ציון: למה כדאי/לא כדאי להגיש. אם שם המועמד מופיע בקורות החיים או בהקשר - פנה אליו בשמו"
+  "formatted_message": "הודעה אישית למועמד, עד 3 משפטים, בלי מספרי ציון: למה כדאי/לא כדאי להגיש. אם שם המועמד מופיע בקורות החיים או בהקשר - פנה אליו בשמו",
+  "salary_quote": "ציטוט השכר מהתיאור, מילה במילה, או null",
+  "conditions": ["תנאי העבודה, עד {MAX_CONDITIONS}"],
+  "career_step": "upgrade / parallel / step_down / unclear",
+  "career_step_reason": "משפט אחד: למה"
 }}
 אם שם החברה לא כתוב במפורש אבל בתיאור יש כתובת מייל או אתר של המעסיק להגשה - גזור ממנה את השם
 (למשל jobs@acme-tech.com -> Acme Tech). אם זו חברת השמה / גיוס, כתוב "<הלקוח אם ידוע> (דרך <חברת ההשמה>)".
@@ -325,6 +384,13 @@ def build_prompt(resume: str, context: str, job_data: Dict[str, Any]) -> str:
 - acceptance_probability: הסיכוי הריאלי להגיע לראיון, לפי דרישות החובה, שנות הניסיון והכללים שבהקשר.
 - אם ההקשר מדבר על suitability_score: הוא מחושב מחוץ אליך מהשדות האלה. אל תחזיר אותו.
 - recommendation: "לא להגיש" אם hard_filter_hits לא ריק או שהסיכוי נמוך.
+
+### השוואה למצב הנוכחי (לא משנה את הציונים ואת ההמלצה):
+- salary_quote: רק סכום או טווח שכתוב בתיאור, כולל המטבע והתקופה. לא כתוב: null. אל תעריך ואל תחשב שכר.
+- conditions: במילים ספורות, רק מה שכתוב במשרה (היברידי, היקף, רכב, אופציות, בונוס). אין: [].
+- career_step: מול התפקיד הנוכחי בקורות החיים, לפי דרג ואחריות: upgrade = בכיר או רחב יותר, parallel = דומה,
+  step_down = זוטר יותר. לא ברור מה התפקיד הנוכחי או הדרג של המשרה: unclear.
+- career_step_reason: השווה תנאים רק אם הנוכחיים כתובים בהקשר. אל תנחש אותם.
 """
 
 
@@ -453,7 +519,9 @@ class JobAnalyzer:
         for attempt in range(1, VALIDATION_ATTEMPTS + 1):
             text = self._call(payload)  # 429 / 5xx / 4xx עולים ישר ל-worker
             try:
-                result = build_result(ModelAnswer.model_validate(json.loads(text)), context)
+                result = build_result(
+                    ModelAnswer.model_validate(json.loads(text)), context, sent_description(job_data)
+                )
                 result["url"] = job_data.get("url")
                 result["model"] = self.model_name  # ציונים של מודלים שונים לא בהכרח ברי-השוואה
                 return result
