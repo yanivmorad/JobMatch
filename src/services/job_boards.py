@@ -677,50 +677,83 @@ _COUNTRIES = {
     "AR": ("argentina", "ארגנטינה"),
     "CO": ("colombia", "קולומביה"),
 }
-# כל שורה: עיר אחת על כל הכתיבים שלה, אחרי _norm (בלי גרשיים, מקף = רווח)
+# כל שורה: האזורים של העיר, ואחריהם כל הכתיבים שלה אחרי _norm (בלי גרשיים, מקף = רווח).
+# עיר על הגבול שייכת לשני אזורים: עדיף להציע משרה מיותרת מאשר לפספס
 _ISRAEL_CITIES = (
-    ("tel aviv", "telaviv", "tlv", "תל אביב", "תא"),
-    ("jerusalem", "ירושלים"),
-    ("haifa", "חיפה"),
-    ("herzliya", "herzeliya", "herzlia", "hertzliya", "hertzeliya", "הרצליה"),
-    ("raanana", "רעננה"),
-    ("kfar saba", "kefar sava", "כפר סבא"),
-    ("hod hasharon", "הוד השרון"),
-    ("ramat hasharon", "רמת השרון"),
-    ("netanya", "נתניה"),
-    ("petah tikva", "petach tikva", "petah tikvah", "petach tikvah", "petah tiqwa", "פתח תקווה", "פתח תקוה"),
-    ("ramat gan", "רמת גן"),
-    ("givatayim", "גבעתיים"),
-    ("bnei brak", "bene beraq", "בני ברק"),
-    ("holon", "חולון"),
-    ("bat yam", "בת ים"),
-    ("rishon lezion", "rishon letzion", "rishon le zion", "ראשון לציון"),
-    ("rehovot", "רחובות"),
-    ("ness ziona", "nes ziona", "nes tziona", "נס ציונה"),
-    ("yavne", "יבנה"),
-    ("ashdod", "אשדוד"),
-    ("ashkelon", "אשקלון"),
-    ("beer sheva", "beersheva", "beersheba", "beer sheba", "באר שבע"),
-    ("kiryat gat", "qiryat gat", "קריית גת", "קרית גת"),
-    ("rosh haayin", "rosh ha ayin", "ראש העין"),
-    ("lod", "לוד"),
-    ("modiin", "מודיעין"),
-    ("airport city", "איירפורט סיטי"),
-    ("or yehuda", "אור יהודה"),
-    ("yehud", "יהוד"),
-    ("shoham", "שוהם"),
-    ("yokneam", "yoqneam", "יקנעם", "יוקנעם"),
-    ("migdal haemek", "migdal ha emek", "מגדל העמק"),
-    ("caesarea", "קיסריה"),
-    ("hadera", "חדרה"),
-    ("tirat carmel", "tirat hacarmel", "טירת כרמל", "טירת הכרמל"),
-    ("nazareth", "נצרת"),
-    ("afula", "עפולה"),
-    ("karmiel", "carmiel", "כרמיאל"),
-    ("eilat", "אילת"),
-    ("sderot", "שדרות"),
+    ("מרכז", "tel aviv", "telaviv", "tlv", "תל אביב", "תא"),
+    ("מרכז", "ramat gan", "רמת גן"),
+    ("מרכז", "givatayim", "גבעתיים"),
+    ("מרכז", "bnei brak", "bene beraq", "בני ברק"),
+    ("מרכז", "petah tikva", "petach tikva", "petah tikvah", "petach tikvah", "petah tiqwa", "פתח תקווה", "פתח תקוה"),
+    ("מרכז", "holon", "חולון"),
+    ("מרכז", "bat yam", "בת ים"),
+    ("מרכז", "givat shmuel", "גבעת שמואל"),
+    ("מרכז", "kiryat ono", "qiryat ono", "קריית אונו", "קרית אונו"),
+    ("מרכז", "or yehuda", "אור יהודה"),
+    ("מרכז", "yehud", "יהוד"),
+    ("מרכז", "airport city", "איירפורט סיטי"),
+    ("מרכז", "shoham", "שוהם"),
+    ("מרכז", "rosh haayin", "rosh ha ayin", "ראש העין"),
+    ("מרכז שפלה", "rishon lezion", "rishon letzion", "rishon le zion", "ראשון לציון"),
+    ("מרכז שפלה", "lod", "לוד"),
+    ("מרכז שפלה", "ramla", "ramle", "רמלה"),
+    ("מרכז שפלה", "modiin", "מודיעין"),
+    ("מרכז שרון", "herzliya", "herzeliya", "herzlia", "hertzliya", "hertzeliya", "הרצליה"),
+    ("מרכז שרון", "ramat hasharon", "רמת השרון"),
+    ("שרון", "raanana", "רעננה"),
+    ("שרון", "kfar saba", "kefar sava", "כפר סבא"),
+    ("שרון", "hod hasharon", "הוד השרון"),
+    ("שרון", "netanya", "נתניה"),
+    ("שרון", "even yehuda", "אבן יהודה"),
+    ("שרון", "kfar yona", "כפר יונה"),
+    ("שפלה", "rehovot", "רחובות"),
+    ("שפלה", "ness ziona", "nes ziona", "nes tziona", "נס ציונה"),
+    ("שפלה", "yavne", "יבנה"),
+    ("שפלה", "gedera", "גדרה"),
+    ("שפלה", "beer yaakov", "באר יעקב"),
+    ("ירושלים", "jerusalem", "ירושלים"),
+    ("ירושלים", "beit shemesh", "bet shemesh", "בית שמש"),
+    ("ירושלים", "mevaseret zion", "mevasseret zion", "מבשרת ציון"),
+    ("צפון", "haifa", "חיפה"),
+    ("צפון", "nesher", "נשר"),
+    ("צפון", "tirat carmel", "tirat hacarmel", "טירת כרמל", "טירת הכרמל"),
+    ("צפון", "kiryat ata", "קריית אתא", "קרית אתא"),
+    ("צפון", "kiryat bialik", "קריית ביאליק", "קרית ביאליק"),
+    ("צפון", "kiryat motzkin", "קריית מוצקין", "קרית מוצקין"),
+    ("צפון", "yokneam", "yoqneam", "יקנעם", "יוקנעם"),
+    ("צפון", "migdal haemek", "migdal ha emek", "מגדל העמק"),
+    ("צפון", "nazareth", "נצרת"),
+    ("צפון", "nof hagalil", "נוף הגליל"),
+    ("צפון", "afula", "עפולה"),
+    ("צפון", "acre", "akko", "עכו"),
+    ("צפון", "nahariya", "נהריה"),
+    ("צפון", "karmiel", "carmiel", "כרמיאל"),
+    ("צפון", "tiberias", "טבריה"),
+    ("צפון", "kiryat shmona", "קריית שמונה", "קרית שמונה"),
+    ("צפון", "caesarea", "קיסריה"),
+    ("צפון", "hadera", "חדרה"),
+    ("דרום", "beer sheva", "beersheva", "beersheba", "beer sheba", "באר שבע"),
+    ("דרום", "ashdod", "אשדוד"),
+    ("דרום", "ashkelon", "אשקלון"),
+    ("דרום", "kiryat gat", "qiryat gat", "קריית גת", "קרית גת"),
+    ("דרום", "sderot", "שדרות"),
+    ("דרום", "netivot", "נתיבות"),
+    ("דרום", "ofakim", "אופקים"),
+    ("דרום", "dimona", "דימונה"),
+    ("דרום", "eilat", "אילת"),
 )
-_REMOTE_WORDS = ("remote", "work from home", "wfh", "מרחוק", "עבודה מהבית")
+_ALL_CITY_NAMES = tuple(name for _, *names in _ISRAEL_CITIES for name in names)
+# איך המשתמש כותב אזור. ה' הידיעה ומילים כמו "אזור" ו-"הארץ" יורדות לפני החיפוש כאן (_region)
+_REGION_ALIASES = {
+    "מרכז": "מרכז", "גוש דן": "מרכז", "center": "מרכז", "central": "מרכז", "gush dan": "מרכז",
+    "שרון": "שרון", "sharon": "שרון", "hasharon": "שרון",
+    "שפלה": "שפלה", "shfela": "שפלה",
+    "ירושלים": "ירושלים", "jerusalem": "ירושלים",
+    "צפון": "צפון", "north": "צפון", "northern": "צפון",
+    "דרום": "דרום", "south": "דרום", "southern": "דרום",
+}
+_REGION_FILLER = re.compile(r"\b(?:אזור|איזור|הארץ|ישראל|israel|area|region|district|the)\b")
+_REMOTE_WORDS = ("remote", "work from home", "wfh", "עבודה מרחוק", "מרחוק", "עבודה מהבית")
 # EMEA ו-Worldwide לא כאן: הם כוללים את ישראל
 _REGIONS_WITHOUT_ISRAEL = (
     "europe", "eu", "european union", "אירופה", "latam", "latin america", "apac", "asia pacific",
@@ -730,6 +763,16 @@ _REGIONS_WITHOUT_ISRAEL = (
 _US_STATE = re.compile(
     r",\s*(?:A[KLRZ]|C[AOT]|D[CE]|FL|GA|HI|I[ADN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[AT]|W[AIVY])\b"
 )
+# --- עברית בכותרת. הכללים האלה חלים על הכותרת וגם על מילת החיפוש (_gender_neutral) ---
+_FINAL_LETTERS = str.maketrans("ךםןףץ", "כמנפצ")
+_SLASHED_GENDER = re.compile(r"([א-ת]{2,}) ?[/\\.(] ?(?:ית|ת|ה)(?![א-ת])\)?")  # מנהל/ת, נציג.ה, אנליסט/ית, רכז(ת)
+_FEMININE = re.compile(
+    r"^(?:([א-ת]+[סנק]ט)ית"  # אנליסטית, סטודנטית, ארכיטקטית
+    r"|([א-ת]{2,}י[א-ת])ה"  # נציגה, מזכירה. רק אחרי י: לכן "מנהלה" ו-"תוכנה" נשארות מילה נפרדת
+    r"|([א-ת]{2,}[א-הז-ש])ת{1,2})$"  # מנהלת, רכזת, יועצת, אחראית. לא "ות": מכירות, לקוחות
+)
+# נראות כמו נקבה של מילה אחרת (מערך, תוכן, חבר...), אבל הן לא
+_NOT_FEMININE = re.compile(r"^[ולהבשכ]?(?:מערכת|תוכנת|מכונת|חברת|בקרת|מחלקת|מסגרת|לוגיסטית)$")
 _QUOTES = re.compile(r"[\"'`´‘’“”׳״]")
 _SEPARATORS = re.compile(r"[\s\-_‐‑‒–—־]+")
 
@@ -754,17 +797,53 @@ def _pattern(term: str) -> "re.Pattern":
     )
 
 
-def _has(text: str, term: str) -> bool:
-    """שניהם אחרי _norm."""
-    return bool(term) and _pattern(term).search(text) is not None
+def _has(text: str, *terms: str) -> bool:
+    """האם אחד הביטויים מופיע בטקסט. הכול אחרי _norm."""
+    return any(term and _pattern(term).search(text) for term in terms)
 
 
 def _is_remote_text(text: str) -> bool:
-    return any(_has(text, w) for w in _REMOTE_WORDS)
+    return _has(text, *_REMOTE_WORDS)
+
+
+@lru_cache(maxsize=2048)
+def _gender_neutral(text: str) -> str:
+    """
+    כל הצורות של בעל תפקיד הופכות לאותה מילה: מנהל = מנהלת = מנהל/ת = מנהל.ת, נציג = נציגה, יועץ = יועצת.
+    התוצאה היא מפתח להשוואה (בלי אותיות סופיות), ולא טקסט להצגה. מקבל טקסט אחרי _norm.
+    """
+    def word(m):
+        found = None if _NOT_FEMININE.match(m.group()) else _FEMININE.match(m.group())
+        return next(filter(None, found.groups())) if found else m.group()
+
+    text = _SLASHED_GENDER.sub(r"\1", text)
+    return re.sub(r"[א-ת]+", word, text).translate(_FINAL_LETTERS)
+
+
+@lru_cache(maxsize=2048)
+def _title_pattern(term: str) -> "re.Pattern":
+    """
+    כמו _pattern, ועוד אות שימוש אחת לפני כל מילה בעברית: "מנהל" תופס "למנהל" ו-"המנהל".
+    מ' רק לפני מילה של 4 אותיות ומעלה: אחרת "רכז" תופס "מרכז" ו-"חשב" תופס "מחשב".
+    """
+    def prefixed(word: str) -> str:
+        if not re.match("[א-ת]{3}", word):
+            return re.escape(word)
+        return f"[{'ולהבשכמ' if re.match('[א-ת]{4}', word) else 'ולהבשכ'}]?{re.escape(word)}"
+
+    if not re.search("[א-ת]", term):
+        return _pattern(term)
+    body = " ".join(prefixed(w) for w in term.split(" "))
+    return re.compile(rf"(?<!\w){body}" + (r"(?!\w)" if re.search(r"\w$", term) else ""))
+
+
+def _title_has(title: str, term: Optional[str]) -> bool:
+    term = _gender_neutral(_norm(term))
+    return bool(term) and _title_pattern(term).search(_gender_neutral(_norm(title))) is not None
 
 
 def _countries_in(text: str) -> set:
-    return {code for code, names in _COUNTRIES.items() if any(_has(text, n) for n in names)}
+    return {code for code, names in _COUNTRIES.items() if _has(text, *names)}
 
 
 def _country_code(value) -> Optional[str]:
@@ -778,17 +857,25 @@ def _country_code(value) -> Optional[str]:
 
 def _in_country(text: str, code: str) -> bool:
     """האם טקסט מיקום (אחרי _norm) נמצא במדינה. בלי הקוד עצמו: "Chicago, IL" הוא אילינוי."""
-    if any(_has(text, n) for n in _COUNTRIES.get(code, ())):
-        return True
-    return code == "IL" and any(_has(text, name) for city in _ISRAEL_CITIES for name in city)
+    return _has(text, *_COUNTRIES.get(code, ())) or (code == "IL" and _has(text, *_ALL_CITY_NAMES))
 
 
+def _region(norm: str) -> Optional[str]:
+    """"אזור המרכז" / "צפון הארץ" / "Central Israel" -> שם האזור כמו ב-_ISRAEL_CITIES, או None."""
+    name = " ".join(_REGION_FILLER.sub(" ", norm).split())
+    return _REGION_ALIASES.get(name) or (_REGION_ALIASES.get(name[1:]) if name.startswith("ה") else None)
+
+
+@lru_cache(maxsize=256)
 def _wanted(term: str) -> Tuple[Optional[str], Tuple[str, ...]]:
-    """מיקום מבוקש -> (קוד מדינה אם ידוע, כתיבים של העיר). אין כתיבים = המדינה כולה."""
+    """מיקום מבוקש -> (קוד מדינה אם ידוע, שמות הערים שמתאימות). אין שמות = המדינה כולה."""
     norm = _norm(term)
-    for city in _ISRAEL_CITIES:
-        if any(_has(norm, name) for name in city):
-            return "IL", city
+    region = _region(norm)
+    if region:
+        return "IL", tuple(name for regions, *names in _ISRAEL_CITIES if region in regions.split() for name in names)
+    for _, *names in _ISRAEL_CITIES:
+        if _has(norm, *names):
+            return "IL", tuple(names)
     if norm.upper() in _COUNTRIES:
         return norm.upper(), ()
     code = next(iter(sorted(_countries_in(norm))), None)
@@ -797,11 +884,11 @@ def _wanted(term: str) -> Tuple[Optional[str], Tuple[str, ...]]:
     return ("IL" if re.search("[א-ת]", norm) else None), (norm,)  # שם בעברית שלא ברשימה: יישוב בארץ
 
 
-def _only_country(text: str, code: str) -> bool:
-    """המיקום אומר רק את המדינה ("Israel", "Remote, Israel"), בלי עיר."""
-    for word in (*_COUNTRIES.get(code, ()), *_REMOTE_WORDS, "hybrid"):
+def _without(text: str, words: Iterable[str]) -> str:
+    """מה שנשאר מהמיקום בלי המילים האלה, או מחרוזת ריקה אם נשארו רק סימני פיסוק."""
+    for word in words:
         text = _pattern(word).sub(" ", text)
-    return not re.search(r"\w", text)
+    return text if re.search(r"\w", text) else ""
 
 
 def _match_location(posting: Posting, locations: Iterable[str], allow_remote: bool) -> Tuple[bool, str]:
@@ -810,11 +897,17 @@ def _match_location(posting: Posting, locations: Iterable[str], allow_remote: bo
     wanted = [_wanted(t) for t in locations or () if _norm(t)]
 
     for code, names in wanted:
-        in_country = bool(code) and (country == code or _in_country(text, code))
-        if any(_has(text, n) for n in names) or (in_country and not names):
+        if _has(text, *names) or (code and not names and (country == code or _in_country(text, code))):
             return True, "מיקום תואם"
-        if in_country and _only_country(text, code):
-            return True, "המדינה תואמת, העיר לא צוינה"
+
+    place = _without(text, (*_REMOTE_WORDS, "hybrid", "היברידי"))
+    if any(code == "IL" for code, _ in wanted) and not _has(text, *_ALL_CITY_NAMES):
+        # בארץ, אבל אין לנו דרך לדעת איפה: לא פוסלים בשקט, והסיבה אומרת מה לא ידוע
+        city = _without(place, _COUNTRIES["IL"])
+        if country == "IL" or city != place:
+            return True, "יישוב לא מוכר בישראל, האזור לא ידוע" if city else "המשרה בישראל, העיר לא צוינה"
+        if not country and re.search("[א-ת]", city) and not _countries_in(text):
+            return True, "יישוב לא מוכר, האזור לא ידוע"
 
     if remote:
         if not allow_remote:
@@ -824,7 +917,7 @@ def _match_location(posting: Posting, locations: Iterable[str], allow_remote: bo
         if not found and _US_STATE.search(posting.location or ""):
             found = {"US"}
         elsewhere = found and not found & home
-        if home == {"IL"} and not found and any(_has(text, r) for r in _REGIONS_WITHOUT_ISRAEL):
+        if home == {"IL"} and not found and _has(text, *_REGIONS_WITHOUT_ISRAEL):
             elsewhere = True
         if home and elsewhere:
             return False, f"עבודה מרחוק שמוגבלת למיקום אחר: {posting.location or country}"
@@ -832,7 +925,7 @@ def _match_location(posting: Posting, locations: Iterable[str], allow_remote: bo
 
     if not wanted:
         return True, "לא הוגדר מיקום"
-    if not country and (not text or re.search(r"\b(?:multiple|various) locations\b", text)):
+    if not country and (not place or re.search(r"\b(?:multiple|various) locations\b", text)):
         return True, "מיקום לא ידוע"
     return False, f"מיקום לא תואם: {posting.location or country}"
 
@@ -844,19 +937,20 @@ def matches(
     סינון זול לפני AI: כותרת ומיקום בלבד. פונקציה טהורה.
 
     - include / exclude: ביטויים שלמים בכותרת, בלי רישיות. exclude גובר. include ריק = לא תואם.
-    - locations: ערים או מדינות, בעברית או באנגלית. "ישראל" תופס גם קוד IL וערים נפוצות. ריק = בלי הגבלה.
-    - מיקום לא ידוע = תואם, והסיבה אומרת זאת.
+      בעברית גם עם אות שימוש אחת לפני המילה ובשני המינים: "מנהל" = "למנהל" = "מנהלת" = "מנהל/ת".
+    - locations: ערים, אזורים או מדינות, בעברית או באנגלית. "ישראל" תופס גם קוד IL וערים נפוצות.
+      "מרכז" / "שרון" / "צפון"... מתורגמים לערים (_ISRAEL_CITIES). ריק = בלי הגבלה.
+    - מיקום לא ידוע, או יישוב בארץ שלא ברשימה = תואם, והסיבה אומרת זאת.
     - משרה במיקום מתאים תואמת גם כשהיא מסומנת remote. משרת remote אחרת עוברת רק עם allow_remote,
       וכשאין לה הגבלה ברורה למדינה אחרת.
     """
-    title = _norm(posting.title)
     include = [t for t in include or () if _norm(t)]
     if not include:
         return False, "לא הוגדרו מילות חיפוש"
     for term in exclude or ():
-        if _has(title, _norm(term)):
+        if _title_has(posting.title, term):
             return False, f"הכותרת כוללת ביטוי חסום: {term}"
-    hit = next((t for t in include if _has(title, _norm(t))), None)
+    hit = next((t for t in include if _title_has(posting.title, t)), None)
     if hit is None:
         return False, "הכותרת לא כוללת אף מילת חיפוש"
     ok, why = _match_location(posting, locations, allow_remote)
