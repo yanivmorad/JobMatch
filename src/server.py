@@ -19,6 +19,7 @@ from routes.agent_routes import public_router as agent_public_router
 from routes.agent_routes import router as agent_router
 from routes.agent_tokens_routes import router as agent_tokens_router
 from routes.applications_routes import router as applications_router
+from routes.discovery_routes import router as discovery_router
 from routes.jobs_routes import router as jobs_router
 from routes.profile_routes import router as profile_router
 from routes.telegram_routes import router as telegram_router
@@ -110,6 +111,8 @@ app.add_middleware(
 _auth = [Depends(require_api_token)]
 app.include_router(jobs_router, prefix="/api", dependencies=_auth)
 app.include_router(applications_router, prefix="/api", dependencies=_auth)
+# משרות נבחרות (T61): חברות במעקב, סריקה יומית ובחירה. המנוע: services/discovery.py
+app.include_router(discovery_router, prefix="/api", dependencies=_auth)
 # הדשבורד קורא ל- /api/profile/resume ו- /api/profile/context
 app.include_router(profile_router, prefix="/api/profile", dependencies=_auth)
 # ניהול טוקני הסוכנים: עם הטוקן הראשי, כמו שאר הדשבורד
