@@ -72,7 +72,7 @@ def _analysis(score: int, prob: int, rec: str, summary: str, blockers: List[str]
         "showstoppers": blockers,
         "gap_analysis": gaps,
         "job_summary_hebrew": summary,
-        "formatted_message": f"*{summary}*\nציון התאמה: {score}\nסיכוי קבלה: {prob}%",
+        "formatted_message": f"*{summary}*\nציון התאמה: {score}\nסיכוי לראיון: {prob}%",
         "salary_quote": None, "conditions": [], "career_step": "unclear", "career_step_reason": None,
         **market,
     }
