@@ -1306,26 +1306,46 @@ async def test_score_status_of_every_job_status(db):
     assert [j["id"] for j in filtered] == [ids["COMPLETED"]]
 
 
+# מוחזרים רק עם ציון סופי. provisional ו-analyzed_at תלויים רק ב-COMPLETED
+ONLY_WITH_FINAL_SCORE = {
+    "score": None, "recommendation": None, "summary": None, "acceptance_probability": None, "blockers": [],
+    "ready_to_apply": False,
+}
+
+
 async def test_provisional_score_is_marked_and_not_in_min_score(db):
+    """ציון זמני לא נשלח לסוכן: הוא רק יודע שיש כזה."""
     final = await _job_with_analysis("https://jobs.example.com/ps/final", _new_analysis())
-    temp = await _job_with_analysis("https://jobs.example.com/ps/temp", _new_analysis(provisional=True))
+    temp = await _job_with_analysis(
+        "https://jobs.example.com/ps/temp", _new_analysis(provisional=True, showstoppers=["חוסם זמני"])
+    )
     async with _client() as client:
         token = (await _create_token(client))["token"]
         job = await _job(client, token, temp)
         from_status = (await _set_status(client, token, temp, "pending")).json()
-        filtered = (await _get_jobs(client, token, min_score=80)).json()
+        filtered = (await _get_jobs(client, token, min_score=0)).json()
     for j in (job, from_status):
-        assert j["score_status"] == "provisional" and j["score"] == 88 and j["provisional"] is True
+        assert j["status"] == "COMPLETED" and j["score_status"] == "provisional"
+        assert j["provisional"] is True and j["analyzed_at"] is not None
+        assert {k: j[k] for k in ONLY_WITH_FINAL_SCORE} == ONLY_WITH_FINAL_SCORE
     assert [j["id"] for j in filtered] == [final]
 
 
 @pytest.mark.parametrize("score", [None, "88", 1e30, -1, 101])
 async def test_completed_without_valid_score_is_failed(db, score):
-    job_id = await _job_with_analysis("https://jobs.example.com/ps/bad", _new_analysis(suitability_score=score))
+    """גם כששאר הניתוח תקין ואומר "להגיש": בלי ציון תקין אין המלצה, והמשרה לא מוכנה להגשה."""
+    job_id = await _job_with_analysis(
+        "https://jobs.example.com/ps/bad", _new_analysis(suitability_score=score, showstoppers=["חוסם"])
+    )
     async with _client() as client:
         token = (await _create_token(client))["token"]
-        job = await _job(client, token, job_id)
-    assert job["status"] == "COMPLETED" and job["score_status"] == "failed" and job["score"] is None
+        listed = await _job(client, token, job_id)
+        from_status = (await _set_status(client, token, job_id, "pending")).json()
+        ready = (await _get_jobs(client, token, ready_to_apply="true")).json()
+    for job in (listed, from_status):
+        assert job["status"] == "COMPLETED" and job["score_status"] == "failed"
+        assert {k: job[k] for k in ONLY_WITH_FINAL_SCORE} == ONLY_WITH_FINAL_SCORE
+    assert ready == []
 
 
 async def test_get_jobs_filter_ready_to_apply_with_limit(db):
