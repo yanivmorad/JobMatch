@@ -10,6 +10,7 @@ import requests
 
 from services import job_boards as jb
 from services.job_boards import BoardRef, Posting, fetch_board, fetch_description, matches, parse_board_url
+from services.link_extractor import normalize_job_url
 
 UTC = timezone.utc
 
@@ -168,7 +169,7 @@ def _greenhouse_job(**over):
 
 def test_greenhouse():
     session = _Session({
-        GREENHOUSE: _Resp({"jobs": [_greenhouse_job(), _greenhouse_job(id=2, location=None, first_published=None)], "meta": {"total": 2}}),
+        GREENHOUSE: _Resp({"jobs": [_greenhouse_job(), _greenhouse_job(id=2, absolute_url="https://job-boards.greenhouse.io/acme/jobs/2", location=None, first_published=None)], "meta": {"total": 2}}),
         f"{GREENHOUSE}/8203750": _Resp(_greenhouse_job(content="&lt;p&gt;Test &amp;amp; automate&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Python&lt;/li&gt;&lt;/ul&gt;")),
     })
     result = fetch_board(REFS["greenhouse"], session)
@@ -327,6 +328,66 @@ def test_comeet_takes_the_token_from_the_page_once():
     text = fetch_description(ref, first, session)
     assert text.index("Build apps") < text.index("Kotlin")  # לפי order
     assert [u.startswith(COMEET_PAGE) for u in session.urls] == [True, False, False]  # הדף נקרא פעם אחת
+
+
+def _comeet_urls(*jobs):
+    result = fetch_board(_comeet_ref(token=SANDBOX_TOKEN), _Session({COMEET: _Resp(list(jobs))}))
+    return [p.url for p in result.postings]
+
+
+def _hosted(uid):
+    return f"{COMEET_PAGE}/some-title/{uid}"
+
+
+@pytest.mark.parametrize(
+    "active, own",
+    [
+        ("https://acme.example/careers/", False),  # באג חי: דף קריירה כללי, זהה לכל המשרות של החברה
+        ("https://acme.example/careers/qa-engineer", False),
+        ("https://acme.example/careers/qa-engineer-8c-c6b", True),
+        ("https://acme.example/careers/8C.C6B/", True),
+        ("https://acme.example/careers?comeet_pos=8c%2Ec6b", True),
+        ("https://acme.example/careers/8c_c6b?utm_source=x", True),
+        ("https://acme.example/careers/qa-18c-c6b", False),  # uid של משרה אחרת שמסתיים אותו דבר
+        ("https://acme.example/careers/qa-8c-c6b1", False),
+        ("http://[bad-8c-c6b", False), (None, False), ("", False), (7, False),
+    ],
+)
+def test_comeet_active_page_is_used_only_when_it_names_the_posting(active, own):
+    job = _comeet_job(uid="8C.C6B", url_active_page=active, url_comeet_hosted_page=_hosted("8C.C6B"))
+    assert _comeet_urls(job) == [active if own else _hosted("8C.C6B")]
+
+
+def test_comeet_active_page_shared_by_two_postings_is_not_used():
+    shared = "https://acme.example/careers/8c-c6b/11-22a"
+    jobs = [_comeet_job(uid=uid, url_active_page=shared, url_comeet_hosted_page=_hosted(uid)) for uid in ("8C.C6B", "11.22A")]
+    assert _comeet_urls(*jobs) == [_hosted("8C.C6B"), _hosted("11.22A")]
+
+
+@pytest.mark.parametrize(
+    "links, expected",
+    [
+        # אותו דף לשתי משרות: הדף עדיין נפתח, אבל הקישורים שונים
+        (["https://acme.example/careers", "https://acme.example/careers?utm_source=x"],
+         ["https://acme.example/careers?posting_id=1", "https://acme.example/careers?utm_source=x&posting_id=2"]),
+        # הנרמול מוריד #fragment, ולכן גם אלה זהים. ה-fragment נשאר: הוא מוביל למשרה
+        (["https://acme.example/jobs?a=1#qa", "https://acme.example/jobs?a=1#dev"],
+         ["https://acme.example/jobs?a=1&posting_id=1#qa", "https://acme.example/jobs?a=1&posting_id=2#dev"]),
+        (["https://acme.example/careers?gh_jid=1", "https://acme.example/careers?gh_jid=2"],
+         ["https://acme.example/careers?gh_jid=1", "https://acme.example/careers?gh_jid=2"]),
+    ],
+)
+def test_postings_of_one_board_never_share_a_link(links, expected):
+    jobs = [_greenhouse_job(id=i, absolute_url=url) for i, url in enumerate(links, 1)]
+    postings = fetch_board(REFS["greenhouse"], _Session({GREENHOUSE: _Resp({"jobs": jobs})})).postings
+    assert [p.url for p in postings] == expected
+    assert len({normalize_job_url(p.url) for p in postings}) == len(postings)
+
+
+def test_the_same_posting_twice_is_returned_once():
+    pages = [_Resp({"totalFound": 3, "content": [_smart_job(1), _smart_job(2)]}), _Resp({"totalFound": 3, "content": [_smart_job(2)]})]
+    result = fetch_board(REFS["smartrecruiters"], _Session({SMART: pages}))
+    assert [(p.external_id, p.url[-2:]) for p in result.postings] == [("1", "/1"), ("2", "/2")]
 
 
 def test_comeet_stored_token_that_was_rejected_is_replaced():
