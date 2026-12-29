@@ -242,11 +242,14 @@ class ModelPool:
     def is_primary(self, limiter) -> bool:
         return limiter is self.primary()[1]
 
-    def _fallback_at(self, limiter) -> datetime:
-        """מתי מותר לעבור למודל גיבוי במקום הראשי (limiter): אחרי שעה, או מיד אם הוא הוסר."""
+    def _fallback_at(self, limiter, now: datetime) -> datetime:
+        """
+        מתי מותר לעבור למודל גיבוי במקום הראשי (limiter): אחרי שעה, או מיד אם הוא הוסר. now מגיע מהקורא,
+        שמשווה אליו: קריאה נוספת לשעון כאן תמיד מאוחרת יותר, ו"מיד" לא היה מגיע (F32).
+        """
         if limiter.missing:
-            return self._now()
-        return (limiter.unavailable_since or self._now()) + timedelta(seconds=FALLBACK_AFTER_SECONDS)
+            return now
+        return (limiter.unavailable_since or now) + timedelta(seconds=FALLBACK_AFTER_SECONDS)
 
     def next_available_at(self) -> Optional[datetime]:
         """None = יש עכשיו מודל שמותר להשתמש בו; אחרת - מתי התור ימשיך (הראשי חוזר, או גיבוי אחרי שעה)."""
@@ -257,7 +260,7 @@ class ModelPool:
             return None
         backups = [l.available_at() or now for _, l in self.members if l is not primary and not l.missing]
         if backups:
-            until = min(until, max(min(backups), self._fallback_at(primary)))
+            until = min(until, max(min(backups), self._fallback_at(primary, now)))
         return until if until > now else None
 
     async def acquire(self):
@@ -266,7 +269,8 @@ class ModelPool:
             primary = self.primary()
             if await primary[1].try_acquire():
                 return primary
-            if self._now() >= self._fallback_at(primary[1]):
+            now = self._now()
+            if now >= self._fallback_at(primary[1], now):
                 for member in self.members:
                     if member is not primary and await member[1].try_acquire():
                         if primary[1].missing:
