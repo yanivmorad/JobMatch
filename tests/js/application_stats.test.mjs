@@ -25,6 +25,14 @@ test('statsView: answered = in talks or rejected, and answered + no response + w
   assert.equal(v.waiting, 5);
   assert.equal(v.answered + v.noResponse + v.waiting, v.total);
   assert.equal(v.answerRate, 40);
+  assert.equal(v.withdrawn, 0);
+});
+
+test('statsView: withdrawn applications are listed but not in the server total, so they are counted apart', () => {
+  const v = statsView(STATS, [...APPS, { id: 'w', application_status: 'not_relevant', applied_at: '2026-12-01T10:00:00Z' }]);
+  assert.equal(v.withdrawn, 1);
+  assert.equal(v.total, 20);
+  assert.equal(v.waiting, 5);
 });
 
 test('statsView: fewer than 10 submissions -> numbers only, no percentage', () => {

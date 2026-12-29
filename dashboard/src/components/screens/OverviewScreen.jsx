@@ -1,12 +1,13 @@
 import React from 'react';
-import { AlertCircle, ArrowLeft, Check } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Check, Hourglass } from 'lucide-react';
 import JobRow from '../job/JobRow';
 import { RunBar } from '../run/RunMini';
 import { runSummary } from '../../utils/queueView';
 import { feedRunCounts } from '../../utils/feed';
+import { isOnBoard, staleApplications } from '../../utils/applications';
 import { PIPELINE_STAGES, STATUS_CONFIG } from '../../constants/statusConfig';
 import {
-  SCORE_BANDS, isSameDay, runCounts, jobKey, relativeTime, scoreBand, sortForReview, verdictOf,
+  SCORE_BANDS, STALE_APPLICATION_DAYS, isSameDay, runCounts, jobKey, relativeTime, scoreBand, sortForReview, verdictOf,
 } from '../../utils/jobView';
 
 const Panel = ({ title, action, children, className = '' }) => (
@@ -47,7 +48,8 @@ const OverviewScreen = ({ jobs, activeJobs, runJobs, failedCount, onNavigate, on
   const sorted = sortForReview(activeJobs);
   const recommended = sorted.filter((j) => verdictOf(j) === 'yes').length;
   const newToday = activeJobs.filter((j) => isSameDay(j.analyzed_at, now)).length;
-  const openApps = jobs.filter((j) => !j.is_archived && PIPELINE_STAGES.includes(j.application_status));
+  const openApps = jobs.filter(isOnBoard);
+  const stale = staleApplications(jobs, now).length;
   const ghosted = jobs.filter((j) => j.application_status === 'ghosted').length;
   const stageCounts = PIPELINE_STAGES.map((k) => ({ k, n: openApps.filter((j) => j.application_status === k).length }));
 
@@ -82,6 +84,22 @@ const OverviewScreen = ({ jobs, activeJobs, runJobs, failedCount, onNavigate, on
           <Tile label="כישלונות בצינור" value={0} sub="הכל עבר תקין" onClick={() => onNavigate('add')} loading={loading} />
         )}
       </div>
+
+      {/* הגשות שלא זזו (T59): רק כשיש. על הלוח הן מסומנות "אין עדכון 14+ יום" */}
+      {stale > 0 && (
+        <button
+          type="button"
+          onClick={() => onNavigate('applied')}
+          className="xl:col-span-2 min-h-11 px-[18px] max-sm:px-4 py-2 flex items-center gap-2.5 text-start rounded-lg bg-warn-soft hover:shadow-[0_0_0_1px_var(--warn)] active:scale-[0.99] transition-[box-shadow,scale] duration-100"
+        >
+          <Hourglass size={16} className="text-warn shrink-0" aria-hidden />
+          <span className="flex-1 min-w-0">
+            <strong className="font-semibold">{stale === 1 ? 'הגשה אחת בלי עדכון' : <><span className="num">{stale}</span> הגשות בלי עדכון</>}</strong>
+            <span className="text-[13px] text-ink-2"> · {STALE_APPLICATION_DAYS} ימים ומעלה</span>
+          </span>
+          <ArrowLeft size={16} className="text-ink-2 shrink-0" aria-hidden />
+        </button>
+      )}
 
       <Panel title="הבאות בתור" action={activeJobs.length > 0 && <LinkButton onClick={() => onNavigate('active')}>לכל {activeJobs.length}</LinkButton>}>
         <ul className="pb-2">

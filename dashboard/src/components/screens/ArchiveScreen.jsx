@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Archive, Ban, CircleSlash, Clock, RotateCcw, SearchX, Trash2, XCircle } from 'lucide-react';
+import { Archive, Ban, Clock, RotateCcw, SearchX, Trash2 } from 'lucide-react';
 import Button from '../ui/Button';
+import FilterPill, { FilterBar } from '../ui/FilterPill';
 import { RowScore } from '../ui/Score';
 import { EmptyState } from '../ui/Feedback';
 import { useConfirm } from '../../hooks/useConfirm';
@@ -13,28 +14,26 @@ import { STALE_REASON } from '../../utils/feed';
 const FILTERS = [
   { id: 'all', label: 'הכל' },
   { id: 'not_relevant', label: 'לא רלוונטי' },
-  { id: 'ghosted', label: 'ללא מענה' },
-  { id: 'rejected', label: 'דחייה' },
   { id: 'stale', label: 'ירדו מהפיד' },
   { id: 'other', label: 'אחר' },
 ];
-const CLOSED = ['not_relevant', 'ghosted', 'rejected'];
 // T27: השרת מעביר לארכיון משרה שלא סומנה 7 ימים, עם user_action='stale'
 const isStale = (j) => j.user_action === 'stale';
 const matches = (j, f) => {
   if (f === 'all') return true;
   if (f === 'stale') return isStale(j);
-  if (f === 'other') return !CLOSED.includes(j.application_status) && !isStale(j);
+  if (f === 'other') return j.application_status !== 'not_relevant' && !isStale(j);
   return j.application_status === f;
 };
 
 // אייקון ניטרלי לסיבת הסגירה (לא נשען על צבע בלבד)
-const CLOSE_ICONS = { not_relevant: Ban, stale: Clock, rejected: XCircle, ghosted: CircleSlash, other: Archive };
+const CLOSE_ICONS = { not_relevant: Ban, stale: Clock, other: Archive };
 const CloseIcon = ({ kind }) => {
   const Icon = CLOSE_ICONS[kind] || Archive;
   return <Icon size={13} className="shrink-0 text-ink-3" aria-hidden />;
 };
 
+// הארכיון: משרות שירדו מהשולחן בלי שהוגשו (isInArchive). הגשות, גם סגורות, במסך ההגשות (T59).
 // לחיצה על משרה פותחת את דף המשרה המשותף (onOpenJob, T28)
 const ArchiveScreen = ({ jobs, now, loading, onRestore, onUpdateStatus, onOpenJob, onClearHistory, searching }) => {
   const [filter, setFilter] = useState('all');
@@ -42,14 +41,14 @@ const ArchiveScreen = ({ jobs, now, loading, onRestore, onUpdateStatus, onOpenJo
 
   const counts = Object.fromEntries(FILTERS.map((f) => [f.id, jobs.filter((j) => matches(j, f.id)).length]));
   const visible = sortByClosed(jobs.filter((j) => matches(j, filter)));
-  // B3: שורה שהוחזרה ללוח יוצאת באנימציה קצרה, לא נעלמת בבת אחת. מעבר סינון: מיד
+  // B3: שורה שהוחזרה לבדיקה יוצאת באנימציה קצרה, לא נעלמת בבת אחת. מעבר סינון: מיד
   const rows = useExitingItems(visible, jobKey, filter);
 
   const clear = async () => {
     const ok = await confirm({
-      title: `למחוק לצמיתות את כל ${jobs.length} המשרות בארכיון?`,
-      body: 'הניקוי מוחק כל משרה בארכיון, כולל "ללא מענה" ו"דחייה", ולא רק "לא רלוונטי". אי אפשר לבטל. משרות שמחכות לבדיקה והגשות פתוחות לא נמחקות.',
-      confirmLabel: 'מחיקת הארכיון',
+      title: jobs.length === 1 ? 'לנקות משרה אחת מהארכיון?' : `לנקות ${jobs.length} משרות מהארכיון?`,
+      body: 'הניקוי מפנה את השולחן: נמחקות לצמיתות רק משרות שלא הגשת אליהן. ההגשות שלך, כולל דחיות וללא מענה, נשמרות עם כל ההיסטוריה. אי אפשר לבטל.',
+      confirmLabel: 'ניקוי הארכיון',
       danger: true,
     });
     if (ok) onClearHistory();
@@ -58,25 +57,17 @@ const ArchiveScreen = ({ jobs, now, loading, onRestore, onUpdateStatus, onOpenJo
   if (!loading && jobs.length === 0) {
     return searching
       ? <EmptyState icon={SearchX} title="אין בארכיון משרות שמתאימות לחיפוש" className="flex-1" />
-      : <EmptyState icon={Archive} title="הארכיון ריק" className="flex-1">משרות שסימנת "לא רלוונטי", שנסגרו בדחייה או בלי מענה, או שירדו מהפיד אחרי 7 ימים בלי סימון, יופיעו כאן. אפשר להחזיר כל אחת ללוח.</EmptyState>;
+      : <EmptyState icon={Archive} title="הארכיון ריק" className="flex-1">משרות שסימנת "לא רלוונטי", או שירדו מהפיד אחרי 7 ימים בלי סימון, יופיעו כאן. אפשר להחזיר כל אחת לבדיקה. מה שהגשת נמצא במסך ההגשות.</EmptyState>;
   }
 
   return (
     <div className="px-7 max-sm:px-4 py-5 max-sm:py-4 flex flex-col gap-3.5">
       {confirmEl}
-      <div role="group" aria-label="סינון לפי סיבת סגירה" className="flex gap-1.5 touch:gap-2 overflow-x-auto -mx-1 px-1 pb-1">
+      <FilterBar label="סינון לפי סיבת סגירה">
         {FILTERS.filter((f) => f.id === 'all' || counts[f.id] > 0).map((f) => (
-          <button
-            key={f.id}
-            type="button"
-            aria-pressed={filter === f.id}
-            onClick={() => setFilter(f.id)}
-            className={`h-8 touch:h-11 px-3.5 touch:px-4 shrink-0 rounded-full text-[13px] whitespace-nowrap transition-[scale] duration-100 active:scale-[0.96] ${filter === f.id ? 'bg-ink text-ink-inverse font-semibold' : 'bg-surface border border-line-strong hover:bg-hover'}`}
-          >
-            {f.label} · <span className="num">{counts[f.id]}</span>
-          </button>
+          <FilterPill key={f.id} label={f.label} count={counts[f.id]} active={filter === f.id} onClick={() => setFilter(f.id)} />
         ))}
-      </div>
+      </FilterBar>
 
       <div className="bg-surface rounded-lg shadow-[0_0_0_1px_var(--line)] overflow-hidden">
         <div className="max-md:hidden grid grid-cols-[56px_minmax(0,1fr)_150px_80px_128px] gap-4 px-5 py-2.5 text-xs font-semibold text-ink-2 border-b border-line">
@@ -121,7 +112,7 @@ const ArchiveScreen = ({ jobs, now, loading, onRestore, onUpdateStatus, onOpenJo
       {jobs.length > 0 && !searching && (
         <div className="flex flex-wrap items-center gap-3 px-4 py-3 rounded-[10px] border border-dashed border-line-strong">
           <span className="flex-1 min-w-60 text-[13px] text-ink-2">
-            <strong className="text-ink font-semibold">ניקוי הארכיון</strong> · מוחק לצמיתות את כל {jobs.length} המשרות בארכיון. אי אפשר לבטל.
+            <strong className="text-ink font-semibold">ניקוי הארכיון</strong> · מפנה את השולחן ממשרות שלא הגשת אליהן. ההגשות נשמרות.
           </span>
           <Button size="sm" variant="danger" onClick={clear}><Trash2 size={14} aria-hidden />ניקוי…</Button>
         </div>

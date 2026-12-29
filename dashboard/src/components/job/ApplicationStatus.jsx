@@ -1,13 +1,19 @@
 import React from 'react';
-import { Archive, Check, ChevronDown, Inbox } from 'lucide-react';
+import { Archive, Check, ChevronDown, Columns3, Inbox } from 'lucide-react';
 import { Menu, MenuItem } from '../ui/Feedback';
-import { AUTO_ARCHIVE_STATUSES, PIPELINE_STAGES, STATUS_CONFIG } from '../../constants/statusConfig';
+import { APPLICATION_STATUSES, PIPELINE_STAGES, STATUS_CONFIG } from '../../constants/statusConfig';
+import { applicationLabel, isApplication, isOffBoard, isOnBoard } from '../../utils/applications';
 
-const closingHint = (key) => (AUTO_ARCHIVE_STATUSES.includes(key) ? 'יועבר לארכיון' : '');
-
-// תפריט סגירה / העברה: דחייה, ללא מענה, לא רלוונטי, ארכיון, חזרה לבדיקה
+// תפריט סגירה / העברה. הגשה (T59): דחייה, ללא מענה, ויתרתי, והורדה מהלוח או החזרה אליו. היא נשארת
+// ברשימת ההגשות תמיד, ולכן אין "החזרה לבדיקה": היא מאפסת את זמן ההגשה בשרת.
+// משרה שלא הוגשה: גם "לא רלוונטי", ארכיון והחזרה לבדיקה
 export const CloseMenu = ({ job, onUpdateStatus, label = 'סגירה', compact = false }) => {
   const status = job.application_status || 'pending';
+  const submitted = isApplication(job);
+  const hint = (k) => {
+    if (submitted) return 'נשארת ברשימת ההגשות';
+    return APPLICATION_STATUSES.includes(k) ? 'עוברת להגשות' : 'עוברת לארכיון';
+  };
   return (
     <Menu
       label={`סגירה או העברה של ${job.job_title || 'המשרה'}`}
@@ -22,21 +28,33 @@ export const CloseMenu = ({ job, onUpdateStatus, label = 'סגירה', compact =
               close={close}
               current={status === k}
               tone={k === 'rejected' ? 'danger' : undefined}
-              hint={closingHint(k)}
+              hint={hint(k)}
               onSelect={() => onUpdateStatus(job.url, k)}
             >
-              {STATUS_CONFIG[k].label}
+              {submitted && k === 'not_relevant' ? 'ויתרתי' : STATUS_CONFIG[k].label}
             </MenuItem>
           ))}
-          <div className="my-1 h-px bg-line" />
-          {!job.is_archived && (
+          {(!submitted || isOnBoard(job) || isOffBoard(job)) && <div className="my-1 h-px bg-line" />}
+          {isOnBoard(job) && (
+            <MenuItem close={close} icon={Archive} hint="השלב נשמר, נשארת ברשימת ההגשות" onSelect={() => onUpdateStatus(job.url, status, true)}>
+              הורדה מהלוח
+            </MenuItem>
+          )}
+          {isOffBoard(job) && (
+            <MenuItem close={close} icon={Columns3} hint="באותו שלב" onSelect={() => onUpdateStatus(job.url, status, false)}>
+              החזרה ללוח
+            </MenuItem>
+          )}
+          {!submitted && !job.is_archived && (
             <MenuItem close={close} icon={Archive} hint="שומר את השלב הנוכחי" onSelect={() => onUpdateStatus(job.url, status, true)}>
               העברה לארכיון
             </MenuItem>
           )}
-          <MenuItem close={close} icon={Inbox} hint="ממתין לבדיקה" onSelect={() => onUpdateStatus(job.url, 'pending')}>
-            החזרה לבדיקה
-          </MenuItem>
+          {!submitted && (
+            <MenuItem close={close} icon={Inbox} hint="ממתין לבדיקה" onSelect={() => onUpdateStatus(job.url, 'pending')}>
+              החזרה לבדיקה
+            </MenuItem>
+          )}
         </>
       )}
     </Menu>
@@ -78,7 +96,7 @@ const ApplicationStepper = ({ job, onUpdateStatus, size = 'md' }) => {
       </div>
       {closed && (
         <span className={`text-[13px] font-semibold ${status === 'rejected' ? 'text-danger' : 'text-ink-2'}`}>
-          נסגר: {STATUS_CONFIG[status].label}
+          נסגר: {applicationLabel(job)}
         </span>
       )}
       <CloseMenu job={job} onUpdateStatus={onUpdateStatus} compact={size === 'sm'} />
@@ -88,7 +106,11 @@ const ApplicationStepper = ({ job, onUpdateStatus, size = 'md' }) => {
 
 export default ApplicationStepper;
 
-// שינוי סטטוס ההגשה מהארכיון (כמו ה-select הקודם), עם הסבר מה יקרה
+// שינוי סטטוס ההגשה מהארכיון (כמו ה-select הקודם), עם הסבר מה יקרה. בארכיון יש רק משרות שלא הוגשו (T59)
+const statusHint = (k) => {
+  if (k === 'pending') return 'חוזרת לבדיקה';
+  return APPLICATION_STATUSES.includes(k) ? 'עוברת להגשות' : 'נשארת בארכיון';
+};
 export const StatusMenu = ({ job, onUpdateStatus }) => {
   const current = job.application_status || 'pending';
   return (
@@ -103,7 +125,7 @@ export const StatusMenu = ({ job, onUpdateStatus }) => {
           close={close}
           current={k === current}
           tone={k === 'rejected' ? 'danger' : undefined}
-          hint={AUTO_ARCHIVE_STATUSES.includes(k) ? 'נשאר בארכיון' : 'יוצא מהארכיון'}
+          hint={statusHint(k)}
           onSelect={() => k !== current && onUpdateStatus(job.url, k)}
         >
           {cfg.label}

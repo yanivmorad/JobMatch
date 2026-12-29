@@ -1,5 +1,6 @@
 // הסיכום בראש מסך ההגשות (T59), מ-GET /api/applications/stats (T58).
 // לוגיקה טהורה בלי React - נבדקת ב-tests/js/application_stats.test.mjs (מורץ מ-pytest).
+import { matchesOutcome } from './applications.js';
 
 // מתחת לזה אחוז מטעה (הגשה אחת = 20%): מציגים רק מספרים
 export const MIN_SAMPLE = 10;
@@ -57,6 +58,7 @@ export const statsView = (stats, applications) => {
     rejected: stats.rejected,
     noResponse: stats.no_response,
     waiting: stats.total - stats.no_response - answered,
+    withdrawn: applications.filter((j) => matchesOutcome(j, 'withdrawn')).length, // השרת לא סופר אותן ב-total
     answerRate: rateOf(answered, stats.total),
     median: medianText(stats.median_days_to_response),
     byScore: groups(stats.by_score, 'band', bandLabel),
