@@ -18,6 +18,7 @@ const SOURCE_LABELS = {
   whatsapp: 'וואטסאפ',
   telegram: 'טלגרם',
   agent: 'הסוכן',
+  discovery: 'נבחרות',
   unknown: 'לא ידוע',
 };
 export const sourceLabel = (source) => SOURCE_LABELS[source || 'unknown'] || source;

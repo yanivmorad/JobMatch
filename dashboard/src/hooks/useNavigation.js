@@ -25,8 +25,11 @@ export const useNavigation = () => {
     setRoute(router.open(job.id));
   }, [router]);
 
-  // "חזרה" / X בדף המשרה: בדיוק כמו back (history.back כשיש לאן)
+  // מסך משנה (T62), למשל הגדרות החיפוש מעל "נבחרות"
+  const openSub = useCallback((tab) => setRoute(router.openSub(tab)), [router]);
+
+  // "חזרה" / X בדף המשרה ובמסך משנה: בדיוק כמו back (history.back כשיש לאן)
   const closeJob = useCallback(() => setRoute(router.close()), [router]);
 
-  return { activeTab: route.tab, openId: route.jobId, navigate, openJob, closeJob };
+  return { activeTab: route.tab, openId: route.jobId, navigate, openSub, openJob, closeJob };
 };
