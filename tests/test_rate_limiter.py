@@ -279,6 +279,29 @@ async def test_local_daily_cap_starts_the_hour_too():
     assert clock.now - START == HOUR
 
 
+class TickingClock(FakeClock):
+    """כמו השעון האמיתי: כל קריאה מאוחרת מהקודמת. FakeClock עומד במקום, ולכן הסתיר את F32."""
+
+    def __call__(self):
+        self.now += timedelta(microseconds=1)
+        return self.now
+
+    async def sleep(self, seconds):
+        await super().sleep(seconds)
+        assert len(self.sleeps) < 10, "התור מחכה במקום לעבור לגיבוי"
+
+
+async def test_missing_primary_moves_to_the_backup_without_waiting_on_a_real_clock():
+    """F32: המודל הראשי הוסר (404) -> הגיבוי מיד, גם כשהזמן מתקדם בין שתי קריאות לשעון."""
+    clock = TickingClock(START)
+    pool = _pool(clock, "a", "b")
+    pool.members[0][1].on_missing(6 * 3600, "404")
+    assert pool.next_available_at() is None  # התור לא מדווח על המתנה
+    analyzer, _ = await pool.acquire()
+    assert analyzer.model_name == "b"
+    assert clock.sleeps == []
+
+
 def test_next_available_at_is_what_the_queue_really_waits_for():
     clock = FakeClock(START)
     pool = _pool(clock, "a", "b")
