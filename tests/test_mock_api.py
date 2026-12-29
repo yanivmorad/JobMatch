@@ -150,6 +150,7 @@ def test_agent_list_jobs(client):
     assert set(jobs[0]) == {
         "id", "title", "company", "url", "status", "score", "recommendation", "summary", "applied",
         "application_status", "user_action", "sent_by_agent", "agent_reason", "created_at", "analyzed_at",
+        "origin", "approved_by_user",
     }
     assert "full_description" not in r.text and "gap_analysis" not in r.text and "error_log" not in r.text
     assert [j["created_at"] for j in jobs] == sorted((j["created_at"] for j in jobs), reverse=True)
@@ -159,6 +160,9 @@ def test_agent_list_jobs(client):
     ).json()
     assert [j["url"] for j in worth] == ["https://example-jobs.test/jobs/1009"]
     assert worth[0]["score"] == 88 and worth[0]["recommendation"] == "להגיש" and worth[0]["agent_reason"]
+
+    found = client.get("/agent/v1/jobs", params={"origin": "discovery"}, headers=headers).json()
+    assert found and {j["approved_by_user"] for j in found} == {True, False}
 
     one = client.get("/agent/v1/jobs", params={"ids": f"{worth[0]['id']}"}, headers=headers).json()
     assert [j["id"] for j in one] == [worth[0]["id"]]

@@ -988,6 +988,8 @@ def _agent_job(job: dict) -> dict:
         "application_status": job["application_status"],
         "user_action": job["user_action"],
         "sent_by_agent": job["source"] == "agent",
+        "origin": "discovery" if job["is_discovery"] else "agent" if job["source"] == "agent" else "user",
+        "approved_by_user": job["agent_apply_approved"] if job["is_discovery"] else None,
         "agent_reason": job["agent_reason"],
         "created_at": job["created_at"],
         "analyzed_at": job["analyzed_at"],
@@ -997,7 +999,8 @@ def _agent_job(job: dict) -> dict:
 @app.get("/agent/v1/jobs")
 def agent_list_jobs(request: Request, ids: Optional[str] = None, sent_by_agent: Optional[bool] = None,
                     since: Optional[datetime] = None, min_score: Optional[int] = Query(None, ge=0, le=100),
-                    not_applied: bool = False, limit: int = Query(50, ge=1, le=200)):
+                    not_applied: bool = False, origin: Optional[Literal["user", "agent", "discovery"]] = None,
+                    limit: int = Query(50, ge=1, le=200)):
     _require_mock_agent_token(request)
     wanted = None
     if ids is not None:
@@ -1014,6 +1017,8 @@ def agent_list_jobs(request: Request, ids: Optional[str] = None, sent_by_agent: 
         if wanted is not None and item["id"] not in wanted:
             continue
         if sent_by_agent is not None and item["sent_by_agent"] != sent_by_agent:
+            continue
+        if origin is not None and item["origin"] != origin:
             continue
         if since is not None and datetime.fromisoformat(item["created_at"]) < since:
             continue
