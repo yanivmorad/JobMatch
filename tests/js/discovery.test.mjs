@@ -65,6 +65,13 @@ test('pickView: the row on the screen wins over the answer of the server (optimi
   assert.equal(d.pickView(pick({ agent_apply_approved: true })).approved, true);
 });
 
+test('pickViews: an open job without a pick (its company was removed) stays, without duplicates', () => {
+  const lost = job({ id: 30, is_discovery: true, recommendation: 'לא להגיש', job_title: 'TAM', company: 'ב', acceptance_probability: 40 });
+  const views = d.pickViews([pick()], [job({ is_discovery: true }), lost, job({ id: 31 })]);
+  assert.deepEqual(views.map((v) => v.job.id), [24, 30]);
+  assert.deepEqual([views[1].title, views[1].company, views[1].chance, views[1].interest ?? null], ['TAM', 'ב', 40, null]);
+});
+
 test('filters: all / upgrade / parallel. "not to apply" stays for comparison', () => {
   const views = [
     d.pickView(pick()),

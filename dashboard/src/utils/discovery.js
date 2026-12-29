@@ -3,6 +3,7 @@
 import { PIPELINE_STATUS_LABELS, isFailed, isProcessing } from '../constants/jobStatus.js';
 import { applicationLabel, isApplication } from './applications.js';
 import { careerFacts, careerStep } from './careerFacts.js';
+import { jobHeading } from './jobView.js';
 
 // --- משרה נבחרת ---
 
@@ -53,6 +54,17 @@ export const matchesPickFilter = (view, filter) => filter === 'all' || view.step
 // כמה נבחרות מחכות להחלטה (התג בתפריט). מתוך רשימת המשרות, בלי קריאה נוספת לשרת
 export const isOpenPick = (job) => Boolean(job?.is_discovery) && job.status === 'COMPLETED' && !job.is_archived
   && !isApplication(job) && (!job.application_status || job.application_status === 'pending');
+
+// השורות של המסך. משרה שעוד מחכה להחלטה ואין לה pick (החברה הוסרה מהמעקב, או שנבחרה לפני יותר מ-30 יום)
+// נשארת כאן: היא לא בפיד כשההמלצה "לא להגיש", ובלי זה היא לא הייתה בשום מקום
+export const pickViews = (picks, jobs = []) => {
+  const known = new Set(picks.map((p) => p.job?.id));
+  const rest = jobs.filter((j) => isOpenPick(j) && !known.has(j.id)).map((j) => {
+    const { title, sub } = jobHeading(j);
+    return pickView({ id: `job-${j.id}`, title, company: sub, url: j.url, first_seen_at: j.created_at, chance: j.acceptance_probability, job: j }, jobs);
+  });
+  return [...picks.map((p) => pickView(p, jobs)), ...rest];
+};
 
 // --- למה לא נבחרה ---
 const SKIP_TEXT = {
@@ -167,6 +179,9 @@ export const lastRunView = (run, running) => {
   if (!run.finished_at) return { text: 'החיפוש האחרון נקטע באמצע, כנראה כי השרת נרדם.', tone: 'warn' };
   return { text: `${read}, ${chosen}.${run.note ? ` ${run.note}` : ''}`, tone: 'info' };
 };
+
+// הוספה של כמה חברות, אחת אחרי השנייה
+export const progressText = ({ done, total }) => `מוסיף ${Math.min(done + 1, total)} מתוך ${total}…`;
 
 // --- שגיאות ---
 // detail הוא משפט בעברית להצגה. ב-429 הוא { message, retry_at }, ובאימות של שדה (422) הוא רשימה
