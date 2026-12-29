@@ -248,3 +248,16 @@ test('an unknown hash (skip link #main) does not change the screen', () => {
   s.r.onPop();
   assert.equal(s.r.onPop().tab, 'history');
 });
+
+// T59: הגשה שנסגרה נפתחת ממסך ההגשות (לא מהארכיון), וחזרה מובילה לשם ואז לבית
+test('home -> applications -> a closed application -> back -> applications -> back -> home', () => {
+  const s = setup();
+  s.tab('applied');
+  s.open(12);
+  assert.equal(s.win.location.hash, '#/job/12');
+  s.back();
+  assert.deepEqual(s.route(), { depth: 1, tab: 'applied', jobId: null });
+  assert.equal(s.win.location.hash, '#/applications');
+  s.back();
+  assert.equal(s.route().tab, HOME);
+});
