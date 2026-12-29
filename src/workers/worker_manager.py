@@ -43,18 +43,17 @@ from db.jobs_repository import (
     delete_archived_older_than,
     fail_or_retry,
     fetch_next_job,
-    find_existing_job,
     finish_analysis,
     finish_scrape,
     get_api_usage,
     increment_api_usage,
     mark_failed,
-    move_job_notifications,
     pending_retry_times,
     prune_inbound_messages,
     requeue_in_progress,
     requeue_job,
     reset_stuck_jobs,
+    save_resolved_link,
     update_job_after_resolution,
 )
 from scraper_service.resolvers import (
@@ -182,14 +181,12 @@ async def resolve_next(resolver: URLResolver) -> bool:
         resolved_url = normalize_job_url(resolved_url) if resolved_url else original_url
         if resolved_url != original_url:
             logger.info(f"🔗 [ID {job_id}] Resolver: resolved to {resolved_url}")
-            existing = await find_existing_job(resolved_url, exclude_id=job_id)
-            if existing:
-                logger.warning(f"🚫 [ID {job_id}] Resolver: duplicate of ID {existing['id']}")
-                await mark_failed(job_id, "DUPLICATE", f"Exists as ID: {existing['id']}")
-                # מי שחיכה לציון מבוט יקבל את הציון של המשרה המקורית, לא "נכשל"
-                await move_job_notifications(job_id, existing["id"])
+            existing_id = await save_resolved_link(job_id, resolved_url)
+            if existing_id:
+                logger.warning(f"🚫 [ID {job_id}] Resolver: duplicate of ID {existing_id}")
                 return True
-        await update_job_after_resolution(job_id, resolved_url, "WAITING_FOR_SCRAPE")
+        else:
+            await update_job_after_resolution(job_id, resolved_url, "WAITING_FOR_SCRAPE")
         notify("WAITING_FOR_SCRAPE")
 
     except asyncio.TimeoutError:
