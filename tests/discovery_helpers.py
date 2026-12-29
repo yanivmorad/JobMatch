@@ -95,13 +95,13 @@ def ai_pool(*models, usage=None):
 
 
 async def track(raw_conn, *slugs, platform="lever"):
-    """חברות במעקב, כאילו נוספו לפני שעה (אחרי ההמתנה של SETTLE). מחזיר slug -> id."""
+    """חברות במעקב, כאילו נוספו מזמן (אחרי ההמתנה של SETTLE). מחזיר slug -> id."""
     ids = {}
     for slug in slugs:
         ref = {"platform": platform, "slug": slug, "extra": {}}
         saved = await repo.add_company(slug.title(), ref, f"{platform}:{slug}", 0, None, 60)
         ids[slug] = saved["company"]["id"]
-    await raw_conn.execute("UPDATE tracked_companies SET created_at = NOW() - INTERVAL '1 hour', last_ok_at = NULL")
+    await raw_conn.execute("UPDATE tracked_companies SET last_ok_at = NULL; UPDATE discovery_settings SET changed_at = NULL")
     return ids
 
 
@@ -112,13 +112,18 @@ async def ready(raw_conn, *slugs, **settings):
     return await track(raw_conn, *(slugs or ("acme",)))
 
 
+async def settle(raw_conn):
+    """כאילו עברו 10 דקות מהשינוי האחרון בהגדרות."""
+    await raw_conn.execute("UPDATE discovery_settings SET changed_at = NULL")
+
+
 async def pass_time(raw_conn, hours):
     """כאילו עברו כך וכך שעות מאז ההרצה (וגם מהמיון)."""
     await raw_conn.execute(
         """
         UPDATE discovery_settings SET run_started_at = run_started_at - make_interval(hours => $1),
             run_finished_at = run_finished_at - make_interval(hours => $1), run_lock_at = run_lock_at - make_interval(hours => $1),
-            last_triage_at = last_triage_at - make_interval(hours => $1)
+            last_triage_at = last_triage_at - make_interval(hours => $1), changed_at = changed_at - make_interval(hours => $1)
         """,
         hours,
     )

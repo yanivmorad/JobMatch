@@ -10,7 +10,7 @@ import requests
 
 from db import discovery_repository as repo
 from db.jobs_repository import add_new_job, delete_job_by_id, fetch_next_job, get_job_by_url, update_manual_job
-from discovery_helpers import Analyzer, Boards, Triage, Usage, ai_pool, pass_time, posting, ready, states
+from discovery_helpers import Analyzer, Boards, Triage, Usage, ai_pool, pass_time, posting, ready, settle, states
 from engine import InvalidAIResponse, ModelOverloadedError, ModelUnavailableError, RateLimitError
 from services import discovery
 from services.job_boards import BoardRef
@@ -105,6 +105,7 @@ async def test_search_terms_come_from_words_and_chosen_roles(db, raw_conn, monke
     ]
     await repo.save_role_suggestions(roles, "m")
     await repo.update_settings({"roles": ["הטמעה"]})
+    await settle(raw_conn)
     Boards(monkeypatch, acme=[posting("a1", "Implementation Manager"), posting("a2", "Sales Manager"), posting("a3")])
     triage = Triage(monkeypatch)
     await _run()
@@ -206,13 +207,18 @@ async def test_turning_off_in_the_middle_stops_before_the_ai(db, raw_conn, monke
     assert (await repo.get_settings())["running"] is False
 
 
-async def test_companies_added_one_after_the_other_enter_the_first_run_together(db, raw_conn, monkeypatch):
-    """המיון הוא פעם ביום: בלי ההמתנה ההרצה הראשונה הייתה סוגרת את היום על החברה הראשונה בלבד."""
+@pytest.mark.parametrize("change", ["company", "settings"])
+async def test_changes_one_after_the_other_enter_the_first_run_together(db, raw_conn, monkeypatch, change):
+    """המיון הוא פעם ביום: בלי ההמתנה ההרצה הראשונה הייתה סוגרת את היום על החברה או המילה הראשונה בלבד."""
     await ready(raw_conn)
-    await raw_conn.execute("UPDATE tracked_companies SET created_at = NOW() - INTERVAL '2 minutes'")
+    if change == "company":
+        await repo.add_company("Beta", {"platform": "lever", "slug": "beta", "extra": {}}, "lever:beta", 0, None, 60)
+        await raw_conn.execute("DELETE FROM tracked_companies WHERE board_key = 'lever:beta'")
+    else:
+        await repo.update_settings({"include": ["Customer Success", "Implementation"]})
     boards = Boards(monkeypatch, acme=[])
     assert await _run() is False
-    assert 7 * 60 < await repo.seconds_until_due() <= 8 * 60
+    assert 9 * 60 < await repo.seconds_until_due() <= 10 * 60
     assert await repo.request_run() is None  # המשתמש לא חייב לחכות
     assert await _run() is True and boards.calls == ["acme"]
 
@@ -370,6 +376,19 @@ async def test_candidates_are_spread_between_companies_newest_first(db, raw_conn
     await _run()
     titles = triage.calls[0]["titles"]
     assert titles[:3] == ["Customer Success 1", "Customer Success B", "Customer Success 2"] and len(titles) == 40
+
+
+async def test_posting_that_left_the_board_or_the_search_is_not_ranked_again(db, raw_conn, monkeypatch):
+    await ready(raw_conn)
+    boards = Boards(monkeypatch, acme=[posting(f"a{i}", f"Customer Success {i}") for i in range(3)])
+    triage = Triage(monkeypatch, {f"Customer Success {i}": "over_limit" for i in range(3)})
+    await _run()
+    await pass_time(raw_conn, 25)
+    boards.boards["acme"] = boards.boards["acme"][1:]  # 0 נסגרה, ו-1 כבר לא מתאימה לחיפוש
+    await repo.update_settings({"exclude": ["Success 1"]})
+    await settle(raw_conn)
+    await _run()
+    assert triage.calls[1]["titles"] == ["Customer Success 2"]
 
 
 async def test_daily_limit_holds_over_several_runs_in_a_day(db, raw_conn, monkeypatch):
@@ -666,7 +685,7 @@ async def test_postings_not_seen_for_60_days_are_forgotten(db, raw_conn, monkeyp
 
 
 async def test_worker_sleeps_until_a_signal_and_then_runs(db, raw_conn, monkeypatch):
-    """כבוי: שאילתה אחת ושינה. הדלקה + איתות: הרצה מיד. אחריה שינה עד מחר, בלי בדיקות באמצע."""
+    """כבוי: בדיקה אחת ושינה. הדלקה: שינה עד ההרצה. "הרץ עכשיו": מיד, ואחריה שינה עד מחר, בלי בדיקות באמצע."""
     await ready(raw_conn)
     await repo.update_settings({"enabled": False})
     boards = Boards(monkeypatch, acme=[posting("a1")])
@@ -691,8 +710,13 @@ async def test_worker_sleeps_until_a_signal_and_then_runs(db, raw_conn, monkeypa
             notify(discovery.SIGNAL)
             while len(waits) < 2:
                 await asyncio.sleep(0.01)
+            assert 9 * 60 < waits[1] <= 10 * 60 and boards.calls == []
+            assert await repo.request_run() is None
+            notify(discovery.SIGNAL)
+            while len(waits) < 3:
+                await asyncio.sleep(0.01)
         assert boards.calls == ["acme"] and len(await _jobs(raw_conn)) == 1
-        assert 19 * 3600 < waits[1] <= 20 * 3600
+        assert 19 * 3600 < waits[2] <= 20 * 3600
         assert worker_manager._state["discovery_worker"]["jobs"] == 1
     finally:
         task.cancel()

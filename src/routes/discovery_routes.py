@@ -12,7 +12,6 @@ from fastapi import APIRouter, HTTPException, Query
 
 from db import discovery_repository as repo
 from db.jobs_repository import set_agent_approval as save_agent_approval
-from engine import AIError
 from models.discovery_models import (
     MAX_COMPANIES,
     MAX_PICKS_DAYS,
@@ -167,7 +166,7 @@ async def suggest_roles():
         raise _error(422, str(e)) from None
     except discovery.NoModel as e:
         raise _too_many("המכסה של Gemini נגמרה, או שהשירות עמוס.", e.retry_at) from None
-    except (AIError, asyncio.TimeoutError):
+    except (RuntimeError, asyncio.TimeoutError):  # AIError, וגם GEMINI_API_KEY חסר
         raise _error(502, "ה-AI לא ענה כמו שצריך. אפשר לנסות שוב.") from None
     finally:
         _suggesting = False

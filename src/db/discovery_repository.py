@@ -16,8 +16,8 @@ from db.postgres import STATE_NEW, STATE_SELECTED, STATE_SKIPPED, get_pool
 
 RUN_INTERVAL = "INTERVAL '20 hours'"
 LOCK_EXPIRES = "INTERVAL '30 minutes'"  # הרצה בלי סימן חיים (השרת נפל) משחררת את הנעילה אחרי זה
-# חברה שנוספה עכשיו: מחכים, כדי שהוספה של כמה חברות ברצף תיכנס להרצה אחת. המיון הוא פעם ביום,
-# ובלי זה ההרצה הראשונה הייתה מבזבזת אותו על החברה הראשונה בלבד. הרצה ידנית לא מחכה
+# אחרי שינוי בהגדרות או חברה חדשה (changed_at) מחכים, כדי שכמה שינויים ברצף ייכנסו להרצה אחת. המיון הוא פעם
+# ביום, ובלי זה ההרצה הראשונה הייתה סוגרת את היום על המילה או החברה הראשונה בלבד. הרצה ידנית לא מחכה
 SETTLE = "INTERVAL '10 minutes'"
 MANUAL_INTERVAL = "INTERVAL '10 minutes'"
 FORGET_DAYS = 60  # משרה שלא נראתה בלוח כל כך הרבה זמן נמחקת
@@ -41,8 +41,7 @@ _DUE_AT_SQL = f"""(CASE
     WHEN NOT {_READY_SQL} THEN NULL
     WHEN s.run_requested_at IS NOT NULL THEN s.run_requested_at
     WHEN {_UNFINISHED_SQL} THEN s.run_started_at
-    ELSE GREATEST(COALESCE(s.run_started_at + {RUN_INTERVAL}, '-infinity'),
-                  (SELECT MAX(created_at) FROM tracked_companies WHERE active) + {SETTLE})
+    ELSE GREATEST('-infinity', s.run_started_at + {RUN_INTERVAL}, s.changed_at + {SETTLE})  -- מתעלם מ-NULL
 END)"""
 
 
@@ -101,7 +100,9 @@ async def update_settings(changes: dict) -> Optional[str]:
         if unknown is not None:
             return unknown
         assignments = ", ".join(f"{column} = ${i}" for i, column in enumerate(changes, 1))
-        await conn.execute(f"UPDATE discovery_settings SET {assignments} WHERE id = 1", *changes.values())
+        await conn.execute(
+            f"UPDATE discovery_settings SET changed_at = NOW(), {assignments} WHERE id = 1", *changes.values()
+        )
     return None
 
 
@@ -152,6 +153,7 @@ async def add_company(name: str, ref: dict, board_key: str, open_count: int, not
             """,
             name, ref["platform"], board_key, json.dumps(ref), open_count, note,
         )
+        await conn.execute("UPDATE discovery_settings SET changed_at = NOW() WHERE id = 1")
     return {"company": dict(row)}
 
 

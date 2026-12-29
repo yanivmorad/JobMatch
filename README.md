@@ -214,7 +214,8 @@ follow, about once a day, and sends a few selected jobs through the normal pipel
 3. **Select.** Up to `daily_limit` per day enter the pipeline, behind the user's own jobs in every queue. With a description
    from the board they go straight to the analysis; without one they are scraped like any link.
 
-A run starts when 20 hours passed since the previous one, or on `POST /api/discovery/run`. On a server that sleeps it
+A run starts when 20 hours passed since the previous one (and 10 minutes after the last change in the settings or a new
+company, so that several changes enter one run), or on `POST /api/discovery/run`. On a server that sleeps it
 starts at the next wake-up. Progress is saved after every company, so a run that was cut off continues from the next company
 (right away after a clean shutdown, after 30 minutes if the server was killed). The worker sleeps until the next run and does not poll.
 

@@ -249,6 +249,12 @@ async def test_roles_errors(client, roles_ai, monkeypatch):
     r = await client.post("/api/discovery/roles")
     assert r.status_code == 502 and "ניסיון" not in r.text
 
+    def no_key():
+        raise RuntimeError("GEMINI_API_KEY missing")
+
+    monkeypatch.setattr(discovery_routes, "shared_ai_pool", no_key)
+    assert (await client.post("/api/discovery/roles")).status_code == 502
+
     pool = ai_pool()
     monkeypatch.setattr(discovery_routes, "shared_ai_pool", lambda: pool)
     roles_ai.answer = RateLimitError("429", quota_ids=["PerDay"])

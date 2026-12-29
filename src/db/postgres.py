@@ -351,6 +351,7 @@ async def _migrate_discovery(conn):
                 role_suggestions JSONB NOT NULL DEFAULT '[]',
                 roles_model TEXT,
                 roles_suggested_at TIMESTAMP WITH TIME ZONE,
+                changed_at TIMESTAMP WITH TIME ZONE,
                 run_claim INTEGER NOT NULL DEFAULT 0,
                 run_requested_at TIMESTAMP WITH TIME ZONE,
                 run_started_at TIMESTAMP WITH TIME ZONE,
