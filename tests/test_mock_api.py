@@ -166,3 +166,30 @@ def test_agent_list_jobs(client):
     assert client.get("/agent/v1/jobs", params={"limit": 201}, headers=headers).status_code == 422
     assert len(client.get("/agent/v1/jobs", params={"limit": 2}, headers=headers).json()) == 2
     assert "get" in client.get("/agent/v1/openapi.json").json()["paths"]["/agent/v1/jobs"]
+
+
+def test_application_memory_matches_the_server_contract(client):
+    """T58: events במשרה בודדת, סיכום ההגשות באותו מבנה כמו בשרת, וניקוי הארכיון ששומר הגשות."""
+    jobs = client.get("/api/results").json()
+    assert all("events" not in j for j in jobs)
+    interview = next(j for j in jobs if j["application_status"] == "interview")
+    events = client.get(f"/api/jobs/{interview['id']}").json()["events"]
+    assert [e["to_status"] for e in events] == ["applied", "phone_screen", "interview"]
+    assert set(events[0]) == {"from_status", "to_status", "score", "source", "created_at"}
+
+    stats = client.get("/api/applications/stats").json()
+    assert set(stats) == {
+        "total", "open", "no_response", "rejected", "reached_phone_screen", "reached_interview", "last_30_days",
+        "median_days_to_response", "by_score", "by_source",
+    }
+    group = {"total", "responded_positive", "rejected", "no_response"}
+    assert [b["band"] for b in stats["by_score"]] == ["80+", "60-79", "<60", "unknown"]
+    assert all(set(b) == {"band", *group} for b in stats["by_score"])
+    assert stats["by_source"] and all(set(b) == {"source", *group} for b in stats["by_source"])
+    # הנתונים הבדויים מכסים כל מצב שהמסך צריך להציג
+    assert all(stats[k] for k in ("open", "no_response", "rejected", "reached_interview", "median_days_to_response"))
+    assert stats["total"] == stats["open"] + stats["no_response"] + stats["rejected"]
+    assert stats["total"] == sum(b["total"] for b in stats["by_score"]) == sum(b["total"] for b in stats["by_source"])
+
+    assert client.delete("/api/history").json()["deleted"] >= 1
+    assert client.get("/api/applications/stats").json() == stats

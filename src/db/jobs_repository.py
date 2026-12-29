@@ -8,6 +8,7 @@ from db.postgres import (
     APPLIED_STATUSES,
     EVENT_AGENT,
     EVENT_AUTO,
+    EVENT_BACKFILL,
     EVENT_SOURCE_SETTING,
     JOB_STATUSES,
     analysis_int_sql,
@@ -569,6 +570,95 @@ async def list_application_events(job_id: int) -> List[dict]:
         job_id,
     )
     return [dict(r) for r in rows]
+
+
+SCORE_BANDS = ("80+", "60-79", "<60", "unknown")
+UNKNOWN_SOURCE = "unknown"  # jobs.source ריק
+
+
+async def application_stats() -> dict:
+    """
+    סיכום ההגשות (GET /api/applications/stats). שאילתה אחת, עם GROUPING SETS: סך הכל, לפי ציון ולפי מקור.
+    נספרות רק משרות שעכשיו ב-APPLIED_STATUSES. ההגשה הנוכחית = האירועים מאז החזרה האחרונה ל-pending, כמו
+    applied_at: ביטול של "הגשתי" מוחק גם את מה שנרשם לפניו.
+    - reached_*: הגיעה אי פעם לשלב בהגשה הזו, או נמצאת בו עכשיו. כל שלב נספר לבד: ראיון בלי שיחת טלפון
+      לא נספר ב-reached_phone_screen. responded_positive = הגיעה לאחד מהם, גם אם נדחתה אחר כך.
+    - הציון: ברגע ההגשה (האירוע הראשון). משרה שהוגשה בלי ציון -> unknown.
+    - median_days_to_response: רק הגשה שהתחילה ב-applied אמיתי. backfill לא נספר, כי הזמנים שלו משוערים, וגם לא
+      משרה שסומנה ישר כדחייה / ראיון, כי לא ידוע מתי הוגשה.
+    - last_30_days: לפי applied_at.
+    """
+    pool = await get_pool()
+    rows = await pool.fetch(
+        f"""
+        WITH applications AS (
+            SELECT id, application_status AS status, applied_at,
+                   COALESCE(NULLIF(btrim(source), ''), '{UNKNOWN_SOURCE}') AS source
+            FROM jobs WHERE application_status = ANY($1::text[])
+        ),
+        history AS (
+            SELECT e.job_id,
+                   (ARRAY_AGG(e.score ORDER BY e.id))[1] AS score,
+                   (ARRAY_AGG(e.to_status ORDER BY e.id))[1] AS first_status,
+                   (ARRAY_AGG(e.source ORDER BY e.id))[1] AS first_source,
+                   MIN(e.created_at) AS submitted_at,
+                   MIN(e.created_at) FILTER (WHERE e.to_status IN ('phone_screen', 'interview', 'rejected'))
+                       AS responded_at,
+                   BOOL_OR(e.to_status = 'phone_screen') AS phone_screen,
+                   BOOL_OR(e.to_status = 'interview') AS interview
+            FROM application_events e JOIN applications a ON a.id = e.job_id
+            WHERE e.to_status = ANY($1::text[])
+              AND NOT EXISTS (
+                  SELECT 1 FROM application_events undo
+                  WHERE undo.job_id = e.job_id AND undo.to_status = 'pending' AND undo.id > e.id
+              )
+            GROUP BY e.job_id
+        ),
+        facts AS (
+            SELECT a.status, a.applied_at, a.source,
+                   CASE WHEN h.score >= 80 THEN '80+' WHEN h.score >= 60 THEN '60-79'
+                        WHEN h.score IS NOT NULL THEN '<60' ELSE 'unknown' END AS band,
+                   COALESCE(h.phone_screen, FALSE) OR a.status = 'phone_screen' AS phone_screen,
+                   COALESCE(h.interview, FALSE) OR a.status = 'interview' AS interview,
+                   CASE WHEN h.first_status = 'applied' AND h.first_source <> '{EVENT_BACKFILL}'
+                        THEN EXTRACT(EPOCH FROM h.responded_at - h.submitted_at) / 86400.0
+                   END::double precision AS response_days
+            FROM applications a LEFT JOIN history h ON h.job_id = a.id
+        )
+        SELECT GROUPING(band) = 0 AS is_band, GROUPING(source) = 0 AS is_source, band, source,
+               COUNT(*) AS total,
+               COUNT(*) FILTER (WHERE status = 'ghosted') AS no_response,
+               COUNT(*) FILTER (WHERE status = 'rejected') AS rejected,
+               COUNT(*) FILTER (WHERE phone_screen) AS reached_phone_screen,
+               COUNT(*) FILTER (WHERE interview) AS reached_interview,
+               COUNT(*) FILTER (WHERE phone_screen OR interview) AS responded_positive,
+               COUNT(*) FILTER (WHERE applied_at >= NOW() - INTERVAL '30 days') AS last_30_days,
+               ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY response_days))::numeric, 1)::float8
+                   AS median_days_to_response
+        FROM facts
+        GROUP BY GROUPING SETS ((), (band), (source))
+        ORDER BY total DESC, source
+        """,
+        list(APPLIED_STATUSES),
+    )
+
+    def group(row) -> dict:
+        return {k: row[k] if row else 0 for k in ("total", "responded_positive", "rejected", "no_response")}
+
+    overall = next(r for r in rows if not r["is_band"] and not r["is_source"])  # () מחזיר שורה גם בלי הגשות
+    bands = {r["band"]: r for r in rows if r["is_band"]}
+    return {
+        "total": overall["total"],
+        "open": overall["total"] - overall["no_response"] - overall["rejected"],
+        "no_response": overall["no_response"],
+        "rejected": overall["rejected"],
+        "reached_phone_screen": overall["reached_phone_screen"],
+        "reached_interview": overall["reached_interview"],
+        "last_30_days": overall["last_30_days"],
+        "median_days_to_response": overall["median_days_to_response"],
+        "by_score": [{"band": band, **group(bands.get(band))} for band in SCORE_BANDS],
+        "by_source": [{"source": r["source"], **group(r)} for r in rows if r["is_source"]],
+    }
 
 
 # --- סוכן חיצוני (/agent/v1, T37): רק ההגשות, ורק השדות שהסוכן צריך ---
