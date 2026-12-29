@@ -7,7 +7,7 @@ description: הוספה או שינוי של סטטוס משרה, עמודה א�
 
 הדפוס חזר ב-`FAILED_RESOLVE`, `retry_count`/`not_before`, `source_url`, `applied_at` ובטבלת `profile`.
 זו נקודת תיאום (`AGENTS.md`): הכל באותו ענף, ו-handoff עם סעיף "שינויים משותפים".
-הבעלים של הקבצים האלה הוא S-API (`docs/BOARD.md`).
+הבעלים של הקבצים האלה הוא `api-dev` (`docs/BOARD.md`).
 
 ## 1. סכמה: `src/db/postgres.py`
 - **סטטוס:** להוסיף ערך ל-`JOB_STATUSES`. `init_db` מוסיף אותו ל-enum עם
@@ -27,7 +27,7 @@ description: הוספה או שינוי של סטטוס משרה, עמודה א�
 ## 3. ה-workers (רק לסטטוס)
 - איזה worker מעביר אליו וממנו: `src/workers/worker_manager.py`, ולעדכן את ה-docstring שבראשו.
 - סטטוס כישלון: להחליט מה `retry_job` עושה איתו (ה-`CASE` שם).
-- קבצים אלה בבעלות S-Pipeline. מחוץ לחריגה מוסכמת בלוח, מבקשים מ-S0.
+- קבצים אלה בבעלות `pipeline-dev`. מחוץ לחריגה מוסכמת בלוח, מבקשים מהמתאם.
 
 ## 4. API: `src/routes/`, `src/models/job_models.py`
 - שדה קלט = מודל Pydantic (ערכים סגורים = `Literal`). שגיאה = `HTTPException`.
@@ -45,4 +45,4 @@ description: הוספה או שינוי של סטטוס משרה, עמודה א�
 
 ## 7. תיעוד
 - סטטוס: תרשים הצינור בראש `README.md`. משתנה סביבה חדש: `AGENTS.md` כלל 7.
-- handoff: "שינויים משותפים" → סכמה/סטטוס, כדי ש-S0 יודיע לשאר הסשנים לבצע rebase.
+- handoff: "שינויים משותפים" → סכמה/סטטוס, כדי שהמתאם יודיע לשאר הסשנים לבצע rebase.

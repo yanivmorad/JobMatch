@@ -24,13 +24,13 @@
 
 ## מצב נוכחי (2026-12-29)
 - **פרודקשן:** Render (Docker, Free, Frankfurt) + Neon. `main` = הגרסה החיה (T48–T57, פריסה 2026-12-29). `/health` ok, 4 workers. CI ב-GitHub Actions.
-- **מה עובד:** הדבקת הודעות וואטסאפ → חילוץ קישורים → סריקה → ניתוח Gemini → ציון, המלצה וחוסמים. דשבורד PWA לטלפון:
-  דף משרה אחד מכל מסך, back כמו באפליקציה, פיד בלי משרות שטופלו, משרה בלי סימון 7 ימים → ארכיון, ארכיון נמחק אחרי 90 יום,
-  ביטול אחרי "הגשתי"/"לא רלוונטי", "נסה שוב" ראשי למשרה שנכשלה (T33), סימון הגשה בלי עדכון 14+ יום (T34). לוגו תיק עם וי (T35), אנימציית יציאה ומשוב לחיצה (T36). חיבור Manus לעדכון סטטוס הגשות מהמייל (T37-T39, `docs/manus-setup.md`), ושליחת משרות מ-Manus: קישורים מהמשתמש או חיפוש יזום לפי קריטריונים (T43, `POST /agent/v1/jobs`, scope `jobs:write`, 20 לבקשה / 50 ליממה). ההסבר של Manus למה שלח משרה נשמר ב-`agent_reason` ולא מתאפס (T44). Manus רואה ציון, המלצה, סיכום ומצב של משרות (T45, `GET /agent/v1/jobs`, אותו scope), ומסמן "הוגש" אחרי שהמשתמש אמר ששלח (T46, `POST /agent/v1/jobs/{id}/applied`). הסוכן (המשתמש קורא לו גם Muse) מעביר כל משרה לכל סטטוס (T47, `POST /agent/v1/jobs/{id}/status`). ההוראות המלאות למשתמש: `data/manus-guide.html` (מקומי, לא בריפו). פיתוח דשבורד בלי שרת: `mock-api` + `dashboard-mock` ב-launch.json (B5). בוטים (וואטסאפ, טלגרם) מוכנים וכבויים עד שהמשתמש מגדיר אותם.
+- **מה עובד:** הדבקת הודעות וקישורים → פענוח → סריקה → Gemini → ציון, המלצה וחוסמים. דשבורד PWA, ארכיון אוטומטי (7 ימים, מחיקה אחרי 90),
+  מעקב הגשות. סוכן חיצוני (Manus, המשתמש קורא לו גם Muse) עובד דרך `/agent/v1`: ההוראות שלו ב-`src/agent_instructions.md`, ומקבל רק ציון סופי.
+  בוטים (וואטסאפ, טלגרם) מוכנים וכבויים. פיתוח דשבורד בלי שרת: `mock-api` + `dashboard-mock` ב-launch.json. פירוט לפי משימה: הארכיון.
 - **ממתין לאישור המשתמש (לא בפרודקשן):** T58–T65 על `claude/pensive-hawking-kdncln`. הגשות נשמרות לתמיד עם ציר זמן וסיכום,
   מסך "נבחרות" שמוצא משרות בלוחות גיוס של חברות במעקב, ושכר / תנאים / שדרוג בכל ניתוח חדש. כולל migration additive.
 - **בדיקות:** ~1808 pytest (הרמטיות: בלי מפתחות, DB אמיתי ורשת), Node ל-`tests/js`, lint, build, docker build.
-- **היסטוריה:** משימות T0–T31 וממצאים F1–F26 שנסגרו: `docs/BOARD-archive.md`.
+- **היסטוריה:** משימות וממצאים שנסגרו, יומן המיזוגים ומה נבנה בכל משימה: `docs/BOARD-archive.md`. מחפשים שם לפי מזהה, לא קוראים את כולו.
 
 ## משימות פתוחות
 | מזהה | P | משימה | בעלים | סטטוס | תלוי ב | ענף / PR |
@@ -111,19 +111,4 @@
 - בדיקת CI בלי `gh` (API ציבורי) נחסמת מהר ב-rate limit: המשתמש בודק בלשונית Actions.
 
 ## יומן מיזוגים
-בארכיון: `docs/BOARD-archive.md`. רשומות חדשות מכאן:
-| תאריך | ענף | PR | הערות |
-|---|---|---|---|
-| 2026-12-29 | `pipeline/T57-missing-primary-fallback` | — | T57 (סוגר F32): כשהמודל הראשי הוסר (404) המעבר לגיבוי מיידי. קודם `acquire` השווה לזמן שנמדד אחריו והתעכב משנייה ועד יותר מ-25. ביקורת: אין ממצאים. pytest 1039/0 נכשלו, ובדיקת המודל שהוסר מסתיימת. מיזוג `70edd94` |
-| 2026-12-29 | `claude/focused-cerf-8cxao2` | — | T54-T56: הסוכן מבין את התור ומקבל רק ציון סופי. T54: ציון, המלצה, סיכום, סיכוי וחוסמים ב-`/agent/v1` רק ב-`score_status: final` (קודם חזר ציון ישן בזמן ניתוח חוזר). T55: `GET /agent/v1/queue?ids=` עם `all_done` ו-`next_check_in_seconds`. T56: ההוראות: מחכים ל-`all_done`, דוח אחד. בלי סכמה. ביקורת: אין חוסם, 1 חשוב (ציון זמני נשלח כמספר) תוקן, F33 נרשם. pytest 1040/0 נכשלו, בדיקה אחת לא הסתיימה (F32, תוקן ב-T57), docker build דולג (אין daemon). מיזוג `9a0906b` |
-| 2026-12-24 | `pipeline/T48-direct-first`, `pipeline/T49-reliable-score`, `api/T51-ready-to-apply`, `dashboard/T53-pause-banner` | — | ציון אמין להגשה אוטומטית. T48: HTML ישיר לפני Jina (9 דפים: 5.6 שנ' מקומית מול 206 בענן קודם). T49: המודל כותב חוסמים לפני ציונים, `suitability_score` מחושב בקוד (60% התאמה, 40% סיכוי, תקרות). T50: עד שעה המתנה למודל הראשי, גיבוי = `provisional`. T52: ניתוח שני מ-70, הנמוך קובע. T51: `/agent/v1/jobs` מחזיר סיכוי, חוסמים ו-`ready_to_apply` (רק מודל ראשי, אחרי עדכון הפרופיל האחרון). T53: נוסח הבאנר לפי הסיבה. ביקורת: חוסם אחד (404 הפך גיבוי לראשי) ושניים נוספים, תוקנו. 40 קריאות Gemini להשוואה. pytest 996, מיזוג `bee19e3` |
-| 2026-12-24 | `api/T47-agent-any-status` | — | `POST /agent/v1/jobs/{id}/status` (scope `applications:write`, בלי סכמה): כל משרה לכל סטטוס, גם `pending`/`not_relevant` וגם על סימון של המשתמש (החלטת המשתמש), `previous_status` תחת FOR UPDATE. ההוראות: הגשה עצמית של הסוכן רק בהוראה מפורשת, ברירת מחדל הכנה בלבד. מיזוג `8b2de7e`. ביקורת: אין חוסם או חשוב, 3 הערות ניסוח תוקנו |
-| 2026-12-23 | `api/T46-agent-mark-applied` | — | `POST /agent/v1/jobs/{id}/applied` (scope `applications:write`, בלי סכמה): pending → הוגש ב-UPDATE מותנה, כבר הוגש → 200 בלי שינוי, לא רלוונטי → 409. מיזוג `30037c5`. ביקורת: אין חוסם או חשוב. הערה שלא תוקנה: אם המשתמש מחזיר משרה ל-pending בין ה-UPDATE ל-SELECT, מתקבל 409 בניסוח לא מדויק, בלי דריסת נתונים |
-| 2026-12-23 | `api/T45-agent-jobs-read` | — | `GET /agent/v1/jobs` (scope `jobs:write`, החלטה: בלי טוקן נוסף): שלב, ציון, המלצה וסיכום עד 300 תווים, applied, agent_reason. סינונים ids/sent_by_agent/since/min_score/not_applied/limit, רשימת שדות קבועה. ביקורת: אין חוסמים, סבב אחד (ids ארוך → 500, בדיקת טוקן ראשי). סיכון שנשאר: `job_summary_hebrew` הוא טקסט חופשי של Gemini. מדריך מלא: `data/manus-guide.html`. מיזוג `b657e7e` |
-| 2026-12-23 | `api/T44-agent-reason` | — | עמודה additive `jobs.agent_reason`: ההסבר של הסוכן למה שלח משרה, לא מתאפס בפעולה ידנית (בניגוד ל-`agent_note`). חוזר ב-/api/results, /api/jobs/{id}, /agent/v1/applications. דשבורד: בלוק "למה הסוכן שלח", סימון "מהסוכן". בלי ביקורת (שינוי additive קטן, נבדק ע"י המתאם). מדריך עבודה עם Manus: `data/manus-playbook.html` (ב-gitignore). מיזוג `8a605e0` |
-| 2026-12-22 | `api/T43-agent-jobs` | — | `POST /agent/v1/jobs`: Manus שולח קישורים/הודעות (found_by user/agent, note), דרך `ingest_text(source="agent")`, scope חדש `jobs:write` (SET DEFAULT בלבד, טוקנים קיימים לא שונו), 422 מעל 20 קישורים, 429 מעל 50 ליממה. תג "הערת סוכן", משימת חיפוש יזום במסך החיבור. ביקורת: אין חוסמים, 2 חשובות → F24/F25. verifier 756/0/0. מיזוג `116c7e5` |
-| 2026-12-21 | `api/T40-agent-instructions`, `dashboard/T41-manus-message` | — | T40: `GET /agent/v1/instructions` (markdown פתוח מ-`src/agent_instructions.md`, כתובת לפי Host) ו-`/agent/v1/openapi.json` (רק נתיבי הסוכן), `no-store` + `Vary` (ביקורת: cache poisoning). T41: שדות מוכנים להעתקה ל-Manus במסך חיבור סוכן. T42: `docs/manus-setup.md` מקוצר. מיזוגים `443ad61`, `2f2df97` |
-| 2026-12-21 | `api/T37-agent-tokens`, `dashboard/T38-agent-connect`, `infra/T39-manus-guide` | — | חיבור Manus: טוקני סוכן מוגבלים (`agent_tokens`, hash בלבד, ביטול), `/agent/v1` (קריאת הגשות ועדכון סטטוס עם הערה), מסך "חיבור סוכן" בפרופיל, `docs/manus-setup.md`. ביקורת: אין חוסמים, סבב אחד על 2 הערות (שמירת הערה, איפוס בעדכון ידני). מיזוגים `b0d3266`, `cc433a6`, `1659fd7` |
-| 2026-12-14 | `dashboard/T35-logo-smooth` | — | T35: לוגו "תיק עם וי" (`public/logo.svg` כמקור, maskable נפרד, apple-touch מלא). T36: החלטה בלי לחכות לרענון (`localEdits` מונע דריסה של אופטימי), B3 אנימציית יציאה, משוב לחיצה. מיזוג `a31859b`. נבדק בדפדפן מול המוק |
-| 2026-12-13 | `infra/B5-mock-api` | — | B5: `scripts/mock_api.py` (מוק בזיכרון, פורט 8765), `.claude/launch.json` במעקב (mock-api, dashboard-mock; בלי api), `tests/test_mock_api.py` אוכף נתיב במוק לכל קריאה ב-`taskService.js`. מיזוג `32255d2`. נבדק בדפדפן מול המוק |
-| 2026-12-12 | `dashboard/T33-failed-retry-stale-applications` | — | T33 (B1) + T34 (B2), מיזוג `29f9a8b`. sonnet אחד, בלי ביקורת (S, בלי נקודת סיכון) |
+רק ב-`docs/BOARD-archive.md`. בסגירת בקשה מוסיפים שם שורה, בראש הטבלה. כאן לא כותבים היסטוריה.
