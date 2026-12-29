@@ -476,8 +476,10 @@ async def find_existing_job(url: str, exclude_id: Optional[int] = None) -> Optio
 async def update_user_action(url: str, action: str) -> bool:
     """
     עדכון מהיר של פעולת משתמש וסנכרון הארכיון. הערכים (ActionRequest.action):
-    applied -> הוגש, ignored -> לא רלוונטי, archive -> ארכיון בלי שינוי סטטוס,
-    none -> חזרה ללוח (pending). מחזיר False אם אין משרה עם ה-url הזה.
+    applied -> הוגש, ignored -> לא רלוונטי, archive -> ארכיון (pending), none -> חזרה ללוח (pending).
+    archive על הגשה (APPLIED_STATUSES) רק מעביר אותה לארכיון (T58): הסטטוס, user_action, applied_at והערת
+    הסוכן נשארים, ואין אירוע. התנאי בתוך ה-UPDATE, כך שגם הגשה שנשמרה במקביל לא נדרסת.
+    מחזיר False אם אין משרה עם ה-url הזה.
     """
     pool = await get_pool()
     is_archived = action != "none"
@@ -487,12 +489,16 @@ async def update_user_action(url: str, action: str) -> bool:
     elif action == "ignored":
         app_status = "not_relevant"
 
+    keep = "$1::text = 'archive' AND application_status = ANY($6::text[])"  # NULL (= pending) -> ELSE
     result = await pool.execute(
         f"""
         UPDATE jobs
-        SET user_action = $1, is_archived = $2, application_status = $3,
-            applied_at = {_applied_at_sql("$3")},
-            {_CLEAR_AGENT_NOTE_SQL},
+        SET is_archived = $2,
+            user_action = CASE WHEN {keep} THEN user_action ELSE $1 END,
+            application_status = CASE WHEN {keep} THEN application_status ELSE $3 END,
+            applied_at = CASE WHEN {keep} THEN applied_at ELSE {_applied_at_sql("$3")} END,
+            agent_note = CASE WHEN {keep} THEN agent_note END,
+            agent_updated_at = CASE WHEN {keep} THEN agent_updated_at END,
             updated_at = NOW()  -- זמן הכניסה לארכיון (T17), לא רק דרך הטריגר
         WHERE url = $4
         """,
@@ -501,6 +507,7 @@ async def update_user_action(url: str, action: str) -> bool:
         app_status,
         url,
         list(_APPLIED_STAGES),
+        list(APPLIED_STATUSES),
     )
     return _affected(result) > 0
 

@@ -485,6 +485,9 @@ def update_action(body: ActionBody):
         raise _not_found()
     if body.action not in ("applied", "ignored", "archive", "none"):
         raise HTTPException(422, detail="invalid action")
+    if body.action == "archive" and job["application_status"] in APPLIED:  # הגשה: רק לארכיון, כמו בשרת (T58)
+        job["is_archived"], job["updated_at"] = True, _iso(_now())
+        return {"message": "Status updated successfully"}
     job["user_action"] = body.action
     job["is_archived"] = body.action != "none"
     job["agent_note"] = job["agent_updated_at"] = None  # agent_reason נשאר (T44)
