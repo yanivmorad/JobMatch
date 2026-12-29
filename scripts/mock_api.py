@@ -14,6 +14,7 @@
 """
 import argparse
 import re
+import statistics
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -43,6 +44,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# סטטוסים שמשמעותם "הוגש" (כמו APPLIED_STATUSES בשרת)
+APPLIED = ("applied", "phone_screen", "interview", "rejected", "ghosted")
 
 _STARTED = time.time()
 JOBS: Dict[int, Dict[str, Any]] = {}
@@ -102,6 +106,7 @@ def _add(url: str, status: str, company: str, title: str, *, days_ago: float = 0
         "analyzed_at": _iso(created) if status == "COMPLETED" else None,
         "full_description": description or f"תיאור משרה פיקטיבי עבור {title} ב-{company}.\nדרישות: ניסיון, עבודת צוות, אנגלית.",
         "_analysis": analysis,
+        "_events": [],
         "_final": status,
         "_anim_t0": None,
     }
@@ -110,6 +115,25 @@ def _add(url: str, status: str, company: str, title: str, *, days_ago: float = 0
         job["_anim_t0"] = time.time()
     JOBS[job["id"]] = job
     _next_id += 1
+    return job
+
+
+def _set_status(job: dict, status: str, source: str = "user", days_ago: float = 0) -> None:
+    """משנה את סטטוס ההגשה ורושם אירוע (T58), כמו הטריגר בשרת: אותו סטטוס שוב לא נרשם."""
+    if job["application_status"] != status:
+        job["_events"].append({
+            "from_status": job["application_status"], "to_status": status,
+            "score": (job["_analysis"] or {}).get("suitability_score"), "source": source,
+            "created_at": _iso(_now() - timedelta(days=days_ago)),
+        })
+    job["application_status"] = status
+
+
+def _history(job: dict, *steps) -> dict:
+    """ההיסטוריה של הגשה בנתוני הדוגמה: (סטטוס, source, לפני כמה ימים), מהישן לחדש. האחרון = הסטטוס הנוכחי."""
+    job["application_status"] = "pending"
+    for status, source, days_ago in steps:
+        _set_status(job, status, source, days_ago)
     return job
 
 
@@ -127,17 +151,23 @@ def _seed() -> None:
     _add("https://example-jobs.test/jobs/1002", "COMPLETED", "בטא סיסטמס", "מפתח/ת Full Stack", days_ago=2, analysis=mid)
     _add("https://example-jobs.test/jobs/1003", "COMPLETED", "גמא דאטה", "מהנדס/ת נתונים בכיר/ה", days_ago=3, analysis=bad)
     # הוגשו: אחת טרייה, אחת ישנה (מעל 14 יום) ללא עדכון, אחת בראיון
-    _add("https://example-jobs.test/jobs/1004", "COMPLETED", "דלתא סופט", "מפתח/ת Python", days_ago=5, analysis=good,
-         application_status="applied", user_action="applied", applied_days_ago=3, archived=True)
-    _add("https://example-jobs.test/jobs/1005", "COMPLETED", "אפסילון", "מפתח/ת Node.js", days_ago=30, analysis=good,
-         application_status="applied", user_action="applied", applied_days_ago=21, archived=True)
-    _add("https://example-jobs.test/jobs/1006", "COMPLETED", "זטא לבס", "מהנדס/ת תוכנה", days_ago=12, analysis=good,
-         application_status="interview", user_action="applied", applied_days_ago=9, archived=True)
+    _history(_add("https://example-jobs.test/jobs/1004", "COMPLETED", "דלתא סופט", "מפתח/ת Python", days_ago=5,
+                  analysis=good, user_action="applied", applied_days_ago=3, archived=True), ("applied", "user", 3))
+    _history(_add("https://example-jobs.test/jobs/1005", "COMPLETED", "אפסילון", "מפתח/ת Node.js", days_ago=30,
+                  analysis=good, user_action="applied", applied_days_ago=21, archived=True), ("applied", "backfill", 21))
+    _history(_add("https://example-jobs.test/jobs/1006", "COMPLETED", "זטא לבס", "מהנדס/ת תוכנה", days_ago=12,
+                  analysis=good, user_action="applied", applied_days_ago=9, archived=True),
+             ("applied", "agent", 9), ("phone_screen", "agent", 5), ("interview", "user", 1))
     rejected = _add("https://example-jobs.test/jobs/1007", "COMPLETED", "אתא רשת", "מפתח/ת Frontend", days_ago=20,
-                    analysis=mid, application_status="rejected", user_action="applied", applied_days_ago=15, archived=True)
+                    analysis=mid, user_action="applied", applied_days_ago=15, archived=True)
+    _history(rejected, ("applied", "user", 15), ("rejected", "agent", 2))
     # דחייה שסוכן חיצוני (Manus) מצא במייל ועדכן (T37)
     rejected["agent_note"] = f"{(_now() - timedelta(days=2)).date().isoformat()}: מייל דחייה ממחלקת הגיוס של אתא רשת"
     rejected["agent_updated_at"] = _iso(_now() - timedelta(days=2))
+    # ללא מענה: התחזוקה היומית סימנה אחרי 30 יום (T58)
+    _history(_add("https://example-jobs.test/jobs/1010", "COMPLETED", "כף נתונים", "מפתח/ת Backend", days_ago=50,
+                  analysis=bad, user_action="applied", applied_days_ago=45, archived=True),
+             ("applied", "user", 45), ("ghosted", "auto", 15))
     # משרה שהסוכן מצא בעצמו ושלח (T43): עוד לא הוגשה, עם ההסבר שלו (agent_reason, T44)
     found = _add("https://example-jobs.test/jobs/1009", "COMPLETED", "יוד ענן", "מהנדס/ת Platform", days_ago=0.2,
                  analysis=good, source="agent")
@@ -347,7 +377,58 @@ def get_job(job_id: int):
     if not job:
         raise _not_found()
     _tick(job)
-    return _public(job, True)
+    return {**_public(job, True), "events": job["_events"]}
+
+
+def _stats_group(jobs: List[dict]) -> dict:
+    """השורה של by_score / by_source: כמה הוגשו, כמה הגיעו לשיחה או ראיון, כמה נדחו וכמה בלי מענה."""
+    return {
+        "total": len(jobs),
+        "responded_positive": sum(_reached(j, "phone_screen") or _reached(j, "interview") for j in jobs),
+        "rejected": sum(j["application_status"] == "rejected" for j in jobs),
+        "no_response": sum(j["application_status"] == "ghosted" for j in jobs),
+    }
+
+
+def _reached(job: dict, status: str) -> bool:
+    return any(e["to_status"] == status for e in job["_events"])
+
+
+def _score_band(job: dict) -> str:
+    score = job["_events"][0]["score"] if job["_events"] else None
+    return "unknown" if score is None else "80+" if score >= 80 else "60-79" if score >= 60 else "<60"
+
+
+def _response_days(job: dict) -> Optional[float]:
+    """ימים מההגשה עד התגובה הראשונה. backfill = זמן משוער, לא נספר."""
+    events = job["_events"]
+    answer = next((e for e in events if e["to_status"] in ("phone_screen", "interview", "rejected")), None)
+    if not answer or events[0]["to_status"] != "applied" or events[0]["source"] == "backfill":
+        return None
+    return (datetime.fromisoformat(answer["created_at"]) - datetime.fromisoformat(events[0]["created_at"])).total_seconds() / 86400
+
+
+# T58: אותו מבנה כמו application_stats בשרת, בחישוב פשוט (בלי הטיפול של השרת בהגשה שבוטלה והוגשה שוב)
+@app.get("/api/applications/stats")
+def application_stats():
+    jobs = [j for j in JOBS.values() if j["application_status"] in APPLIED]
+    days = [d for d in map(_response_days, jobs) if d is not None]
+    month_ago = _iso(_now() - timedelta(days=30))
+    sources = sorted({j["source"] for j in jobs}, key=lambda s: (-sum(j["source"] == s for j in jobs), s))
+    totals = _stats_group(jobs)
+    return {
+        "total": totals["total"],
+        "open": totals["total"] - totals["rejected"] - totals["no_response"],
+        "no_response": totals["no_response"],
+        "rejected": totals["rejected"],
+        "reached_phone_screen": sum(_reached(j, "phone_screen") for j in jobs),
+        "reached_interview": sum(_reached(j, "interview") for j in jobs),
+        "last_30_days": sum(bool(j["applied_at"]) and j["applied_at"] >= month_ago for j in jobs),
+        "median_days_to_response": round(statistics.median(days), 1) if days else None,
+        "by_score": [{"band": b, **_stats_group([j for j in jobs if _score_band(j) == b])}
+                     for b in ("80+", "60-79", "<60", "unknown")],
+        "by_source": [{"source": s, **_stats_group([j for j in jobs if j["source"] == s])} for s in sources],
+    }
 
 
 @app.post("/api/jobs/url")
@@ -404,22 +485,28 @@ def update_action(body: ActionBody):
         raise _not_found()
     if body.action not in ("applied", "ignored", "archive", "none"):
         raise HTTPException(422, detail="invalid action")
+    if body.action == "archive" and job["application_status"] in APPLIED:  # הגשה: רק לארכיון, כמו בשרת (T58)
+        job["is_archived"], job["updated_at"] = True, _iso(_now())
+        return {"message": "Status updated successfully"}
     job["user_action"] = body.action
     job["is_archived"] = body.action != "none"
     job["agent_note"] = job["agent_updated_at"] = None  # agent_reason נשאר (T44)
     if body.action == "applied":
-        job["application_status"], job["applied_at"] = "applied", _iso(_now())
+        _set_status(job, "applied")
+        job["applied_at"] = _iso(_now())
     elif body.action == "ignored":
-        job["application_status"] = "not_relevant"
+        _set_status(job, "not_relevant")
     elif body.action == "none":
-        job["application_status"], job["applied_at"] = "pending", None
+        _set_status(job, "pending")
+        job["applied_at"] = None
     job["updated_at"] = _iso(_now())
     return {"message": "Status updated successfully"}
 
 
 @app.delete("/api/history")
 def clear_history():
-    gone = [i for i, j in JOBS.items() if j["is_archived"]]
+    # הגשות נשארות, כמו בשרת (T58)
+    gone = [i for i, j in JOBS.items() if j["is_archived"] and j["application_status"] not in APPLIED and not j["applied_at"]]
     for i in gone:
         del JOBS[i]
     return {"message": "History cleared from SQL", "deleted": len(gone)}
@@ -461,10 +548,12 @@ def update_job_status(body: StatusBody):
     job = _by_url(body.url)
     if not job:
         raise _not_found()
-    job["application_status"] = body.status
+    _set_status(job, body.status)
     job["agent_note"] = job["agent_updated_at"] = None  # שינוי ידני מאפס את הערת הסוכן, כמו בשרת. agent_reason נשאר
     if body.status == "applied" and not job["applied_at"]:
         job["applied_at"] = _iso(_now())
+    elif body.status == "pending":
+        job["applied_at"] = None
     if body.is_archived is not None:
         job["is_archived"] = body.is_archived
     job["updated_at"] = _iso(_now())

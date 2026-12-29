@@ -94,6 +94,7 @@ export const taskService = {
   },
 
   // משרה אחת, מלאה (כולל מה ש-getJobs לא מחזיר) - למסך הפרטים. לא קיימת -> 404 (isNotFound)
+  // events: היסטוריית סטטוס ההגשה, מהישן לחדש [{ from_status, to_status, score, source, created_at }]
   getJob: async (jobId) => {
     const response = await apiClient.get(`/jobs/${jobId}`);
     return response.data;
@@ -175,7 +176,15 @@ export const taskService = {
     return response.data;
   },
 
-  // ניקוי היסטוריה
+  // סיכום ההגשות (T58): { total, open, no_response, rejected, reached_phone_screen, reached_interview,
+  // last_30_days, median_days_to_response (null = אין נתונים), by_score: [{ band, total, responded_positive,
+  // rejected, no_response }], by_source: אותו מבנה עם source במקום band }
+  getApplicationStats: async () => {
+    const response = await apiClient.get('/applications/stats');
+    return response.data;
+  },
+
+  // ניקוי הארכיון. הגשות (הוגש, שיחה, ראיון, דחייה, ללא מענה) נשארות. מחזיר { deleted }
   clearHistory: async () => {
     const response = await apiClient.delete('/history');
     return response.data;

@@ -463,7 +463,7 @@ MAX_ARCHIVE_RETENTION_DAYS = 36500
 
 def archive_retention_days() -> int:
     """
-    ARCHIVE_RETENTION_DAYS: אחרי כמה ימים בארכיון משרה נמחקת (T17, ברירת מחדל 90).
+    ARCHIVE_RETENTION_DAYS: אחרי כמה ימים בארכיון משרה נמחקת (T17, ברירת מחדל 90). הגשה לא נמחקת (T58).
     ריק / לא מוגדר -> ברירת המחדל. ערך לא תקין, 0 או שלילי -> ברירת המחדל עם אזהרה, בלי קריסה.
     מעל MAX_ARCHIVE_RETENTION_DAYS -> התקרה, עם אזהרה.
     אין "0 = כבוי": זו מחיקה, ו-0 היה יכול להתפרש גם כ"מחק מיד". לכיבוי בפועל: 36500 (100 שנה).
@@ -496,7 +496,7 @@ FEED_STALE_DAYS = 7
 async def maintenance_worker(interval_seconds: float = MAINTENANCE_INTERVAL_SECONDS):
     """
     תחזוקה יומית: הגשות בלי מענה מעל 30 יום -> ghosted (לפי applied_at).
-    ומשרות בארכיון יותר מ-ARCHIVE_RETENTION_DAYS ימים (ברירת מחדל 90) נמחקות, בכל שלב.
+    ומשרות בארכיון יותר מ-ARCHIVE_RETENTION_DAYS ימים (ברירת מחדל 90) נמחקות, חוץ מהגשות (T58).
     רץ מיד בהפעלה ואז פעם ב-interval. בשירות שנרדם (Render חינמי) הריצה בהפעלה
     היא זו שמבטיחה שזה קורה גם כשהשרת לא היה ער 24 שעות ברצף.
     """
