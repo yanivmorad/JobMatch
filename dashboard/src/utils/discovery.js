@@ -19,7 +19,8 @@ const pickState = (job) => {
 };
 
 // pick מהשרת + השורה של אותה משרה ברשימה שבמסך (jobs), שמתעדכנת מיד אחרי פעולה.
-// הצעד בקריירה: מהניתוח המלא אם כבר יש כזה (גם כשהוא אומר "לא ברור"), אחרת מהמיון המהיר
+// הצעד בקריירה והסיכוי: מהניתוח המלא אם כבר יש כזה (גם כשהצעד "לא ברור"), אחרת מהמיון המהיר.
+// כך הכרטיס ודף המשרה אומרים אותו דבר
 export const pickView = (pick, jobs = []) => {
   const job = pick.job ? { ...pick.job, ...jobs.find((j) => j.id === pick.job.id) } : null;
   const analyzed = job?.status === 'COMPLETED';
@@ -33,7 +34,7 @@ export const pickView = (pick, jobs = []) => {
     url: pick.url,
     foundAt: pick.decided_at || pick.first_seen_at,
     step: careerStep(analyzed && job.career_step ? job.career_step : pick.career_step),
-    chance: pick.chance,
+    chance: (analyzed ? job.acceptance_probability : null) ?? pick.chance,
     interest: pick.interest,
     reason: pick.reason,
     analyzed,

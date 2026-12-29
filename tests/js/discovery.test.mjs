@@ -40,6 +40,12 @@ test('pickView: the full analysis decides the step, also when it says "unclear"'
   assert.equal(d.pickView(pick({ job: job({ status: 'WAITING_FOR_AI', career_step: null }) })).step.key, 'parallel');
 });
 
+test('pickView: the chance is the one of the job page, once there is a full analysis', () => {
+  assert.equal(d.pickView(pick()).chance, 72);
+  assert.equal(d.pickView(pick(), [job({ acceptance_probability: 40 })]).chance, 40);
+  assert.equal(d.pickView(pick(), [job({ acceptance_probability: 40, status: 'WAITING_FOR_AI' })]).chance, 72);
+});
+
 test('pickView: a job still in analysis shows its state, without salary', () => {
   const v = d.pickView(pick({ job: job({ status: 'WAITING_FOR_AI', salary_quote: null, conditions: [] }) }));
   assert.deepEqual(v.state, { kind: 'processing', label: 'ממתין לניתוח' });
