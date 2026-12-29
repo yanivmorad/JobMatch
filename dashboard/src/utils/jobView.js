@@ -93,12 +93,12 @@ const asList = (v) => (Array.isArray(v) ? v.filter((x) => x && String(x).trim())
 export const blockersOf = (job) => asList(job?.showstoppers);
 export const gapsOf = (job) => asList(job?.gap_analysis);
 
-// שורת הסיבה בשורת רשימה: החוסם הראשון, או "אין חוסמים · סיכוי קבלה N%"
+// שורת הסיבה בשורת רשימה: החוסם הראשון, או "אין חוסמים · סיכוי לראיון N%"
 export const reasonLine = (job) => {
   const b = blockersOf(job);
   if (b.length) return { kind: 'blocker', text: b[0], more: b.length - 1 };
   const p = job?.acceptance_probability;
-  return { kind: 'clear', text: p !== null && p !== undefined ? `אין חוסמים · סיכוי קבלה ${p}%` : 'אין חוסמים', more: 0 };
+  return { kind: 'clear', text: p !== null && p !== undefined ? `אין חוסמים · סיכוי לראיון ${p}%` : 'אין חוסמים', more: 0 };
 };
 
 // --- מיון לבדיקה: מומלצות קודם, ואז ציון, ואז id (סדר יציב ברענון) ---

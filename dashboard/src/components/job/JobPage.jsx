@@ -26,6 +26,7 @@ const JobBody = ({ job, layout, handlers }) => {
       onUpdateStatus={handlers.onUpdateStatus}
       onRetry={handlers.onRetry}
       onUndo={handlers.onUndo}
+      onAgentApproval={handlers.onAgentApproval}
       onDecided={handlers.onDecided}
     />
   );
@@ -56,7 +57,8 @@ const Missing = ({ loading, onClose }) => (loading ? (
 ));
 
 // job: המשרה מהרשימה, או null (עוד בטעינה / לא קיימת).
-// handlers: onAction, onDelete, onUpdateStatus, onRetry, onDecided, onUndo (ביטול "הגשתי" / "לא רלוונטי", T31a)
+// handlers: onAction, onDelete, onUpdateStatus, onRetry, onDecided, onUndo (ביטול "הגשתי" / "לא רלוונטי", T31a),
+// onAgentApproval (T62)
 const JobPage = ({ open = true, job, loading = false, layout = 'page', onClose, ...handlers }) => {
   if (layout === 'pane') return job ? <JobBody job={job} layout="pane" handlers={handlers} /> : null;
   return (

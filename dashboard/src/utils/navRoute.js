@@ -2,7 +2,7 @@
 // כך שכפתור / מחוות "חזור" בטלפון (history.back) עובדים כמו באפליקציה מותקנת.
 //
 // המחסנית תמיד קצרה, מעל הבית (depth 0):
-//   בית (0) -> מסך (1) -> משרה (2), או בית (0) -> משרה (1)
+//   בית (0) -> מסך (1) -> משרה (2), או בית (0) -> משרה (1), או בית (0) -> מסך (1) -> מסך משנה (2)
 // - מהבית למסך: push. ממסך למסך: replace (אין שרשרת מסכים בהיסטוריה). לבית מהניווט: back אל הבית.
 // - פתיחת משרה: push. ממשרה למשרה ("הבאה" אחרי "הגשתי"): replace. סגירה ("חזרה" / X): back.
 // - קישור ישיר / רענון בלי מחסנית שלנו: הבית מתחת, והיעד מעליו - back מוביל לבית ולא יוצא.
@@ -16,13 +16,20 @@ export const HOME = 'dashboard';
 export const TAB_HASH = {
   dashboard: '',
   active: '#/review',
+  picks: '#/picks',
   applied: '#/applications',
   add: '#/intake',
   history: '#/archive',
   profile: '#/profile',
 };
 
-const HASH_TAB = Object.fromEntries(Object.entries(TAB_HASH).map(([tab, hash]) => [hash, tab]));
+// מסכי משנה (T62): נפתחים מעל מסך, בלי לשונית משלהם. "חזור" מהם מוביל למסך
+const SUB_HASH = { picks_settings: '#/picks/settings' };
+const SUB_PARENT = { picks_settings: 'picks' };
+export const rootTab = (tab) => SUB_PARENT[tab] ?? tab;
+
+const HASH_OF = { ...TAB_HASH, ...SUB_HASH };
+const HASH_TAB = Object.fromEntries(Object.entries(HASH_OF).map(([tab, hash]) => [hash, tab]));
 
 // { tab, jobId } או null ל-hash שאינו מסך (למשל #main של קישור הדילוג). במשרה tab לא ידוע מה-hash.
 export const parseRoute = (hash) => {
@@ -32,13 +39,13 @@ export const parseRoute = (hash) => {
   return jobId === null ? null : { tab: null, jobId };
 };
 
-export const routeHash = ({ tab, jobId }) => (jobId !== null && jobId !== undefined ? jobHash(jobId) : TAB_HASH[tab] ?? '');
+export const routeHash = ({ tab, jobId }) => (jobId !== null && jobId !== undefined ? jobHash(jobId) : HASH_OF[tab] ?? '');
 
 const homeEntry = () => ({ depth: 0, tab: HOME, jobId: null });
 const entry = (depth, tab, jobId = null) => ({ depth, tab, jobId });
 
 // מה לעשות בהיסטוריה. cur = הרשומה הנוכחית { depth, tab, jobId } (tab = המסך שמתחת למשרה).
-// action: { type: 'tab', tab } | { type: 'open', jobId } | { type: 'close' }
+// action: { type: 'tab', tab } | { type: 'sub', tab } | { type: 'open', jobId } | { type: 'close' }
 // מחזיר { back: n, next: { mode: 'push'|'replace', entry } | null, result }: קודם back צעדים, ואז next.
 export const navPlan = (cur, action) => {
   const none = { back: 0, next: null, result: cur };
@@ -52,8 +59,20 @@ export const navPlan = (cur, action) => {
     return { back: 0, next: { mode: 'push', entry: e }, result: e };
   }
 
+  if (action.type === 'sub') {
+    // רק מהמסך שלו. מכל מקום אחר מגיעים קודם למסך
+    if (cur.jobId !== null || cur.tab !== rootTab(action.tab)) return cur.tab === action.tab ? none : navPlan(cur, { type: 'tab', tab: rootTab(action.tab) });
+    const e = entry(cur.depth + 1, action.tab);
+    return { back: 0, next: { mode: 'push', entry: e }, result: e };
+  }
+
   if (action.type === 'close') {
-    if (cur.jobId === null) return none;
+    if (cur.jobId === null) {
+      const parent = rootTab(cur.tab);
+      if (parent === cur.tab) return none;
+      const e = entry(Math.max(1, cur.depth - 1), parent);
+      return cur.depth > 1 ? { back: 1, next: null, result: e } : { back: 0, next: { mode: 'replace', entry: e }, result: e };
+    }
     const result = cur.depth > 1 ? entry(cur.depth - 1, cur.tab) : homeEntry();
     if (cur.depth > 0) return { back: 1, next: null, result };
     // משרה בלי רשומה מתחתיה (לא אמור לקרות אחרי startupPlan): מחליפים בבית
@@ -68,9 +87,9 @@ export const navPlan = (cur, action) => {
   }
   const target = entry(1, tab);
   if (cur.depth === 0) return { back: 0, next: { mode: 'push', entry: target }, result: target };
-  // משרה מעל מסך (פאנל "לבדיקה" בדסקטופ): חוזרים לרמת המסך, ושם מחליפים אם צריך
+  // משרה מעל מסך (פאנל "לבדיקה" בדסקטופ) או מסך משנה: חוזרים לרמת המסך, ושם מחליפים אם צריך
   if (cur.depth > 1) {
-    const under = entry(1, cur.tab);
+    const under = entry(1, rootTab(cur.tab));
     return { back: cur.depth - 1, next: under.tab === tab ? null : { mode: 'replace', entry: target }, result: target };
   }
   if (cur.jobId === null && cur.tab === tab) return none;
@@ -89,8 +108,10 @@ export const startupPlan = (hash, state) => {
   const route = parseRoute(hash);
   if (isOurs(state) && sameRoute(state, route)) return [];
   if (!route || (route.jobId === null && route.tab === HOME)) return [{ mode: 'replace', entry: homeEntry() }];
-  const target = route.jobId !== null ? entry(1, HOME, route.jobId) : entry(1, route.tab);
-  return [{ mode: 'replace', entry: homeEntry() }, { mode: 'push', entry: target }];
+  const below = rootTab(route.tab);
+  const path = route.jobId !== null ? [entry(1, HOME, route.jobId)]
+    : below === route.tab ? [entry(1, route.tab)] : [entry(1, below), entry(2, route.tab)];
+  return [{ mode: 'replace', entry: homeEntry() }, ...path.map((e) => ({ mode: 'push', entry: e }))];
 };
 
 // win = window (או מזויף בבדיקה). כל פעולה מחזירה את הרשומה שאליה מגיעים. כשצריך back, ההמשך (next)
@@ -151,6 +172,7 @@ export const createNavRouter = (win) => {
     },
     current: () => last,
     navigate: (tab) => run(navPlan(last, { type: 'tab', tab })),
+    openSub: (tab) => run(navPlan(last, { type: 'sub', tab })),
     open: (jobId) => run(navPlan(last, { type: 'open', jobId })),
     close: () => run(navPlan(last, { type: 'close' })),
   };
