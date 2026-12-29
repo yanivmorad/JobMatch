@@ -14,6 +14,7 @@
 | `src/scraper_service/` | HireMeTech, ATS APIs (`site_apis.py`), Jina/HTML/Playwright, `validate_content` |
 | `src/engine.py` | פרומפט, קריאה ל-Gemini, סכמת התשובה |
 | `src/services/` | `link_extractor` (intake + resolver + תצוגה מקדימה), intake, auth, profile. בוטים: `bot_intake` (משותף), `whatsapp`, `telegram`, `notifier` (ציון חוזר לשולח) |
+| `src/services/discovery.py`, `src/db/discovery_repository.py` | משרות נבחרות: סריקה יומית של חברות במעקב (`job_boards`), מיון (`role_match`) והכנסה לצינור עם `source='discovery'`. כבוי כברירת מחדל |
 | `src/routes/{whatsapp,telegram}_routes.py` | `/webhooks/*`: מחוץ ל-`/api`, בלי טוקן, אימות בחתימה / סוד. כבוי (404) בלי ההגדרות. הקמה: `docs/{whatsapp,telegram}-setup.md` |
 | `dashboard/` | React/Vite/Tailwind. `src/services/taskService.js` = כל קריאות ה-API, `src/constants/jobStatus.js`, `src/styles/tokens.css` |
 | `tests/` | pytest. בדיקות DB דורשות `TEST_DATABASE_URL`. `tests/js/` רץ ב-Node מתוך pytest |
