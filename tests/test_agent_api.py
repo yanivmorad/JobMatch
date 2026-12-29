@@ -17,12 +17,18 @@ from db.jobs_repository import (
     AGENT_ANALYSIS_TEXT_MAX,
     AGENT_BLOCKER_TEXT_MAX,
     AGENT_BLOCKERS_MAX,
+    AGENT_IN_PROGRESS_STATUSES,
+    NOTIFY_FINAL_STATUSES,
     ApplicationStatus,
     add_new_job,
     finish_analysis,
     get_job_by_url,
+    manual_update_job_content,
     mark_failed,
+    requeue_job,
+    retry_job,
     update_application_status,
+    update_manual_job,
     update_user_action,
 )
 from db.postgres import APPLIED_STATUSES
@@ -288,7 +294,7 @@ async def test_update_status_validation(db):
 
 async def test_agent_has_no_other_routes(db):
     """אין delete ואין גישה לפרופיל דרך /agent/v1. instructions ו-openapi.json פתוחים (T40). intake: רק POST /jobs (T43).
-    סימון "הוגש": POST /jobs/{id}/applied (T46). כל סטטוס לכל משרה: POST /jobs/{id}/status (T47)."""
+    מצב התור: GET /queue (T55). סימון "הוגש": POST /jobs/{id}/applied (T46). כל סטטוס לכל משרה: POST /jobs/{id}/status (T47)."""
     agent_paths = {
         (m, r.path) for r in server.app.routes if getattr(r, "path", "").startswith("/agent/")
         for m in getattr(r, "methods", ())
@@ -299,6 +305,7 @@ async def test_agent_has_no_other_routes(db):
         ("POST", "/agent/v1/applications/{job_id}/status"),
         ("POST", "/agent/v1/jobs"),
         ("GET", "/agent/v1/jobs"),
+        ("GET", "/agent/v1/queue"),
         ("POST", "/agent/v1/jobs/{job_id}/applied"),
         ("POST", "/agent/v1/jobs/{job_id}/status"),
         ("GET", "/agent/v1/instructions"),
@@ -314,7 +321,7 @@ def test_agent_routes_are_documented():
             for op in ops.values():
                 assert op.get("description") or op.get("summary"), path
     for model in ("AgentStatusUpdate", "AgentMarkApplied", "AgentJobStatusUpdate", "AgentJobsSubmit", "AgentJob",
-                  "AgentJobStatusResult"):
+                  "AgentJobStatusResult", "AgentQueue"):
         body = schema["components"]["schemas"][model]["properties"]
         assert all(field.get("description") for field in body.values()), model
 
@@ -418,6 +425,13 @@ async def test_instructions_are_public_markdown():
         "blockers",
         "provisional",
         "jobs?ready_to_apply=true",
+        "http://test/agent/v1/queue",
+        "score_status",
+        "all_done",
+        "next_check_in_seconds",
+        "next_check_at",
+        "24 hours after",
+        "groups of up to 50",
         "401",
         "403",
         "404",
@@ -426,6 +440,8 @@ async def test_instructions_are_public_markdown():
         "429",
     ):
         assert needle in body, needle
+    # T56: כלל התזמון הישן הוחלף ב-queue. שום עותק שלו לא נשאר
+    assert "90 minutes" not in body and "every 10 minutes" not in body
     assert "jmag_" + "x" * 10 not in body  # אין טוקן אמיתי בדף (ולא דוגמה שנראית כמו אחד)
 
 
@@ -465,6 +481,7 @@ async def test_agent_openapi_is_public_and_only_agent_routes():
         "/agent/v1/application-statuses",
         "/agent/v1/applications/{job_id}/status",
         "/agent/v1/jobs",
+        "/agent/v1/queue",
         "/agent/v1/jobs/{job_id}/applied",
         "/agent/v1/jobs/{job_id}/status",
     }
@@ -486,7 +503,7 @@ async def test_protected_agent_routes_still_need_token():
             if getattr(r, "path", "").startswith("/agent/v1") and r.path not in PUBLIC_AGENT_PATHS
             for m in getattr(r, "methods", ())
         ]
-        assert len(protected) == 7
+        assert len(protected) == 8
         for method, path in protected:
             url = path.replace("{job_id}", "1")
             body = {"status": "rejected", "text": "https://jobs.example.com/x"} if method == "POST" else None
@@ -754,7 +771,7 @@ async def test_submit_jobs_validation(db):
 AGENT_JOB_FIELDS = {
     "id", "title", "company", "url", "status", "score", "recommendation", "summary", "applied",
     "application_status", "user_action", "sent_by_agent", "agent_reason", "created_at", "analyzed_at",
-    "acceptance_probability", "blockers", "provisional", "ready_to_apply",
+    "acceptance_probability", "blockers", "provisional", "ready_to_apply", "score_status",
 }
 # ערכים שנשמרים במשרה ואסור שיופיעו בתשובה לסוכן (תיאור, ניתוח מלא, פערים, הודעה מעוצבת, שגיאה פנימית)
 SECRET_DESCRIPTION = "SECRET-DESCRIPTION-TEXT"
@@ -1214,6 +1231,122 @@ async def test_unexpected_analysis_does_not_break_agent_routes(db, analysis):
         assert job["score"] is None and job["acceptance_probability"] is None
         assert job["blockers"] == [] and job["ready_to_apply"] is False
         assert job["provisional"] is (False if isinstance(analysis, dict) else None)
+
+
+# --- T54: ציון רק כשהוא מוכן. ניתוח חוזר משאיר את analysis_result הישן ב-DB, והסוכן לא רואה אותו ---
+
+NOT_READY = {
+    "score": None, "recommendation": None, "summary": None, "acceptance_probability": None,
+    "provisional": None, "analyzed_at": None, "blockers": [], "ready_to_apply": False,
+}
+
+
+async def _fail_after_requeue(job_id, url):
+    await requeue_job(job_id, "WAITING_FOR_AI")
+    await mark_failed(job_id, "FAILED_ANALYSIS", "error")
+
+
+@pytest.mark.parametrize(
+    "send_back",
+    [
+        lambda job_id, url: retry_job(url),
+        lambda job_id, url: update_manual_job(url, "Acme", "Backend", "תיאור חדש"),
+        lambda job_id, url: manual_update_job_content(job_id, "תיאור חדש"),
+        lambda job_id, url: requeue_job(job_id, "WAITING_FOR_AI"),
+        _fail_after_requeue,
+    ],
+    ids=["retry", "manual_edit", "manual_content", "requeue", "failed_after_requeue"],
+)
+async def test_old_score_is_hidden_until_new_analysis_is_done(db, send_back):
+    url = "https://jobs.example.com/again"
+    job_id = await _job_with_analysis(url, _new_analysis(showstoppers=["חוסם ישן"], ready_to_apply=False))
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        assert (await _job(client, token, job_id))["score"] == 88
+        await send_back(job_id, url)
+        listed = await _job(client, token, job_id)
+        filtered = (await _get_jobs(client, token, min_score=0)).json()
+        from_status = (await _set_status(client, token, job_id, "applied")).json()
+    assert listed["status"] != "COMPLETED"
+    for job in (listed, from_status):
+        assert {k: job[k] for k in NOT_READY} == NOT_READY
+    assert filtered == []
+    # ההסתרה רק בתשובה לסוכן: הדשבורד ממשיך לראות את הניתוח הקודם
+    pool = await postgres.get_pool()
+    stored = await pool.fetchrow("SELECT analysis_result, analyzed_at FROM jobs WHERE id = $1", job_id)
+    assert json.loads(stored["analysis_result"])["suitability_score"] == 88 and stored["analyzed_at"] is not None
+
+
+EXPECTED_SCORE_STATUS = {
+    "NEW": "in_progress", "PENDING_RESOLVE": "in_progress", "RESOLVING": "in_progress",
+    "WAITING_FOR_SCRAPE": "in_progress", "SCRAPING": "in_progress", "WAITING_FOR_AI": "in_progress",
+    "ANALYZING": "in_progress", "COMPLETED": "final", "FAILED_RESOLVE": "failed", "FAILED_SCRAPE": "failed",
+    "FAILED_ANALYSIS": "failed", "NO_DATA": "failed", "DUPLICATE": "duplicate",
+}
+
+
+async def test_score_status_of_every_job_status(db):
+    """סטטוס חדש ב-JOB_STATUSES מפיל את הבדיקה עד שמחליטים מה הסוכן אומר עליו. ניתוח שמור לא משנה כלום."""
+    assert set(EXPECTED_SCORE_STATUS) == set(postgres.JOB_STATUSES)
+    in_progress = {s for s, expected in EXPECTED_SCORE_STATUS.items() if expected == "in_progress"}
+    assert set(AGENT_IN_PROGRESS_STATUSES) == in_progress
+    assert in_progress.isdisjoint(NOTIFY_FINAL_STATUSES)  # אותה הגדרה של "גמור" כמו בבוטים
+    ids = {}
+    pool = await postgres.get_pool()
+    for status in postgres.JOB_STATUSES:
+        ids[status] = await _job_with_analysis(f"https://jobs.example.com/st/{status}", _new_analysis())
+        await pool.execute("UPDATE jobs SET status = $2 WHERE id = $1", ids[status], status)
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        jobs = {j["id"]: j for j in (await _get_jobs(client, token)).json()}
+        filtered = (await _get_jobs(client, token, min_score=0)).json()
+    assert {s: jobs[i]["score_status"] for s, i in ids.items()} == EXPECTED_SCORE_STATUS
+    for status, job_id in ids.items():
+        if status != "COMPLETED":
+            assert {k: jobs[job_id][k] for k in NOT_READY} == NOT_READY, status
+    assert [j["id"] for j in filtered] == [ids["COMPLETED"]]
+
+
+# מוחזרים רק עם ציון סופי. provisional ו-analyzed_at תלויים רק ב-COMPLETED
+ONLY_WITH_FINAL_SCORE = {
+    "score": None, "recommendation": None, "summary": None, "acceptance_probability": None, "blockers": [],
+    "ready_to_apply": False,
+}
+
+
+async def test_provisional_score_is_marked_and_not_in_min_score(db):
+    """ציון זמני לא נשלח לסוכן: הוא רק יודע שיש כזה."""
+    final = await _job_with_analysis("https://jobs.example.com/ps/final", _new_analysis())
+    temp = await _job_with_analysis(
+        "https://jobs.example.com/ps/temp", _new_analysis(provisional=True, showstoppers=["חוסם זמני"])
+    )
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        job = await _job(client, token, temp)
+        from_status = (await _set_status(client, token, temp, "pending")).json()
+        filtered = (await _get_jobs(client, token, min_score=0)).json()
+    for j in (job, from_status):
+        assert j["status"] == "COMPLETED" and j["score_status"] == "provisional"
+        assert j["provisional"] is True and j["analyzed_at"] is not None
+        assert {k: j[k] for k in ONLY_WITH_FINAL_SCORE} == ONLY_WITH_FINAL_SCORE
+    assert [j["id"] for j in filtered] == [final]
+
+
+@pytest.mark.parametrize("score", [None, "88", 1e30, -1, 101])
+async def test_completed_without_valid_score_is_failed(db, score):
+    """גם כששאר הניתוח תקין ואומר "להגיש": בלי ציון תקין אין המלצה, והמשרה לא מוכנה להגשה."""
+    job_id = await _job_with_analysis(
+        "https://jobs.example.com/ps/bad", _new_analysis(suitability_score=score, showstoppers=["חוסם"])
+    )
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        listed = await _job(client, token, job_id)
+        from_status = (await _set_status(client, token, job_id, "pending")).json()
+        ready = (await _get_jobs(client, token, ready_to_apply="true")).json()
+    for job in (listed, from_status):
+        assert job["status"] == "COMPLETED" and job["score_status"] == "failed"
+        assert {k: job[k] for k in ONLY_WITH_FINAL_SCORE} == ONLY_WITH_FINAL_SCORE
+    assert ready == []
 
 
 async def test_get_jobs_filter_ready_to_apply_with_limit(db):

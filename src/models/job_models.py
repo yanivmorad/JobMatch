@@ -260,6 +260,10 @@ AGENT_JOBS_DEFAULT_LIMIT = 50
 AGENT_JOBS_MAX_LIMIT = 200
 
 
+# מה אפשר לומר על הציון (T54). ההגדרה: _AGENT_SCORE_STATUS_SQL ב-jobs_repository
+AgentScoreStatus = Literal["final", "provisional", "in_progress", "failed", "duplicate"]
+
+
 class AgentJob(BaseModel):
     id: int = Field(..., description="Job id in JobMatch (the id returned by POST /agent/v1/jobs)")
     title: Optional[str] = Field(None, description="Job title ('Identifying...' until the job is scanned)")
@@ -268,40 +272,57 @@ class AgentJob(BaseModel):
     status: str = Field(
         ...,
         description=(
-            "Processing stage in JobMatch. COMPLETED: analyzed, score is ready. "
+            "Processing stage in JobMatch. COMPLETED: the analysis is done (see score_status for what the score is worth). "
             "FAILED_RESOLVE, FAILED_SCRAPE, FAILED_ANALYSIS, NO_DATA: failed, tell the user. "
             "DUPLICATE: the same job already exists under another id. "
             "Any other value (NEW, PENDING_RESOLVE, RESOLVING, WAITING_FOR_SCRAPE, SCRAPING, WAITING_FOR_AI, "
-            "ANALYZING): still in progress, can take up to about an hour."
+            "ANALYZING): still in progress. GET /agent/v1/queue says when to check again."
         ),
     )
-    score: Optional[int] = Field(None, description="Match score against the user's resume, 0-100. null until analyzed")
+    score_status: AgentScoreStatus = Field(
+        ...,
+        description=(
+            "Whether there is a score to report. final: the analysis is done, report the score. "
+            "provisional: done, but there is only a temporary score, which is not returned. It does "
+            "not become final on its own, only if the user re-analyzes the job in JobMatch. "
+            "in_progress: not done yet, no score. failed: processing stopped without a score. "
+            "duplicate: the same job already exists under another id"
+        ),
+    )
+    score: Optional[int] = Field(
+        None,
+        description=(
+            "Final match score against the user's resume, 0-100. null unless score_status is final, also while a job is "
+            "analyzed again"
+        ),
+    )
     recommendation: Optional[str] = Field(
-        None, description="The analysis recommendation in Hebrew: 'להגיש' (apply) or 'לא להגיש' (don't apply). null until analyzed"
+        None, description="The analysis recommendation in Hebrew: 'להגיש' (apply) or 'לא להגיש' (don't apply). null unless score_status is final"
     )
     summary: Optional[str] = Field(
-        None, description="Short Hebrew summary of the job from the analysis (max 300 characters). null until analyzed"
+        None, description="Short Hebrew summary of the job from the analysis (max 300 characters). null unless score_status is final"
     )
     acceptance_probability: Optional[int] = Field(
-        None, description="Estimated chance (0-100) that the user gets invited to an interview. null until analyzed"
+        None, description="Estimated chance (0-100) that the user gets invited to an interview. null unless score_status is final"
     )
     blockers: List[str] = Field(
         ...,
         description=(
             "Requirements that may rule the user out, from the analysis (max 5, up to 200 characters each). "
-            "Empty if none were found or the job is not analyzed yet"
+            "Empty if none were found, and also when score_status is not final (then the blockers are not known)"
         ),
     )
     provisional: Optional[bool] = Field(
         None,
         description=(
-            "True: a temporary score from a backup model, not a basis for applying on your own. null until analyzed"
+            "True: the job has only a temporary score (not returned), not a basis for applying on your own. "
+            "null until analyzed"
         ),
     )
     ready_to_apply: bool = Field(
         ...,
         description=(
-            "True only if the analysis cleared the job for applying (recommended, not provisional, no hard blocker), it is COMPLETED, and the user did not apply to it, "
+            "True only if the analysis cleared the job for applying (recommended, not provisional, no hard blocker), score_status is final, and the user did not apply to it, "
             "mark it as not relevant or archive it. Without it, never apply on your own by a standing rule: ask the user. "
             "Always false for jobs that were analyzed before this field existed, or before the user's last change to "
             "their resume or preferences"
@@ -328,6 +349,60 @@ class AgentJob(BaseModel):
     agent_reason: Optional[str] = Field(None, description="Why an agent sent this job (the note from POST /agent/v1/jobs); null if none")
     created_at: Optional[datetime] = Field(None, description="When the job was added to JobMatch (ISO 8601)")
     analyzed_at: Optional[datetime] = Field(None, description="When the analysis finished (ISO 8601); null until analyzed")
+
+
+# --- GET /agent/v1/queue (T55): האם הכל הסתיים, ומתי לבדוק שוב ---
+
+
+class AgentQueue(BaseModel):
+    all_done: bool = Field(
+        ...,
+        description=(
+            "True when none of the requested jobs is in progress (without ids: when the whole queue is empty). "
+            "Then read the results once with GET /agent/v1/jobs?ids=. provisional, failed and duplicate jobs count as "
+            "done: they do not change on their own"
+        ),
+    )
+    in_progress: int = Field(
+        ..., description="How many of the requested jobs are not done yet (without ids: in the whole queue)"
+    )
+    final: Optional[int] = Field(
+        None, description="How many of the requested jobs have score_status final. null without ids"
+    )
+    provisional: Optional[int] = Field(
+        None, description="How many of the requested jobs have only a temporary score. null without ids"
+    )
+    failed: Optional[int] = Field(
+        None, description="How many of the requested jobs stopped without a score. null without ids"
+    )
+    duplicate: Optional[int] = Field(
+        None, description="How many of the requested jobs already exist under another id. null without ids"
+    )
+    in_progress_ids: List[int] = Field(
+        ..., description="The ids of the jobs in progress, oldest first (max 50)"
+    )
+    missing_ids: List[int] = Field(
+        ..., description="Requested ids that do not exist (for example deleted jobs). They do not keep all_done false"
+    )
+    jobs_ahead: int = Field(
+        ...,
+        description=(
+            "About how many other jobs in progress will be handled before the last requested job that is in progress "
+            "(jobs are handled in order of arrival). 0 without ids"
+        ),
+    )
+    ai_paused_until: Optional[datetime] = Field(
+        None,
+        description=(
+            "When the AI analysis continues, if it is waiting now for its model (ISO 8601). null when it is not waiting"
+        ),
+    )
+    next_check_in_seconds: Optional[int] = Field(
+        None, description="Wait this many seconds before you check again. Do not check earlier. null when all_done"
+    )
+    next_check_at: Optional[datetime] = Field(
+        None, description="The same as next_check_in_seconds, as a time (ISO 8601). null when all_done"
+    )
 
 
 class AgentJobStatusResult(AgentJob):

@@ -3,7 +3,7 @@ import logging
 from enum import Enum
 from typing import List, Optional
 
-from db.postgres import APPLIED_STATUSES, get_pool
+from db.postgres import APPLIED_STATUSES, JOB_STATUSES, get_pool
 from services.job_fields import PLACEHOLDER_VALUES, clean_field
 
 logger = logging.getLogger("Repository")
@@ -630,7 +630,8 @@ async def agent_mark_applied(job_id: int, note: Optional[str] = None) -> Optiona
 # GET /agent/v1/jobs (T45): מה קרה עם המשרות (שלב בצינור, ציון, המלצה), כדי שהסוכן יענה למשתמש.
 # רשימה קבועה: בלי תיאור, בלי הניתוח המלא (פערים, ההודעה המעוצבת), בלי manual_text, בלי error_log ובלי
 # agent_note. מתוך analysis_result: ציון, סיכוי, המלצה וסיכום (מקוצרים ב-SQL), חוסמים (_agent_job_row),
-# provisional ו-ready_to_apply (T51).
+# provisional ו-ready_to_apply (T51). תוצאות הניתוח נשלחות רק עם ציון סופי (T54, _when_final_sql): בניתוח
+# חוזר, ובכישלון אחריו, analysis_result הישן עוד שמור ב-DB (הדשבורד מציג אותו), ואסור שיגיע לסוכן. גם ציון זמני לא.
 AGENT_ANALYSIS_TEXT_MAX = 300
 AGENT_BLOCKERS_MAX = 5  # חוסמים למשרה בתשובה לסוכן (T51)
 AGENT_BLOCKER_TEXT_MAX = 200
@@ -659,21 +660,50 @@ def _agent_int_sql(key: str, low: int = -(2**31), high: int = 2**31 - 1) -> str:
     )
 
 
-_AGENT_SCORE_SQL = _agent_int_sql("suitability_score")
+_AGENT_SCORE_SQL = _agent_int_sql("suitability_score", 0, 100)
 _AGENT_CHANCE_SQL = _agent_int_sql("acceptance_probability", 0, 100)
 # provisional: NULL לפני ניתוח. בניתוח ישן השדה חסר -> FALSE
 _AGENT_PROVISIONAL_SQL = (
     "(CASE WHEN jsonb_typeof(analysis_result) = 'object' "
     "THEN COALESCE(analysis_result -> 'provisional' = 'true'::jsonb, FALSE) END)"
 )
+
+# score_status (T54): מה אפשר לומר על הציון של המשרה. המקור היחיד להגדרה, גם ל-GET /jobs וגם ל-GET /queue (T55).
+#   final       - COMPLETED עם ציון של המודל הראשי. רק כאן הסוכן מקבל ציון ותוצאות ניתוח.
+#   provisional - COMPLETED עם ציון זמני. לא ישתנה לבד, רק בניתוח מחדש. הסוכן יודע שיש כזה, בלי המספר.
+#   failed      - הצינור נעצר בלי ציון. גם COMPLETED בלי ציון תקין (נתונים ישנים או פגומים).
+#   duplicate   - אותה משרה כבר קיימת תחת id אחר.
+#   in_progress - כל סטטוס אחר. סטטוס חדש ב-JOB_STATUSES חייב להתווסף גם לבדיקה test_score_status_of_every_job_status.
+AGENT_FAILED_STATUSES = ("FAILED_RESOLVE", "FAILED_SCRAPE", "FAILED_ANALYSIS", "NO_DATA")
+AGENT_IN_PROGRESS_STATUSES = tuple(
+    s for s in JOB_STATUSES if s not in ("COMPLETED", "DUPLICATE", *AGENT_FAILED_STATUSES)
+)
+_AGENT_SCORE_STATUS_SQL = (
+    "(CASE WHEN status = 'COMPLETED' THEN "
+    f"CASE WHEN {_AGENT_SCORE_SQL} IS NULL THEN 'failed' WHEN {_AGENT_PROVISIONAL_SQL} THEN 'provisional' ELSE 'final' END "
+    f"WHEN status IN ({', '.join(repr(s) for s in AGENT_FAILED_STATUSES)}) THEN 'failed' "
+    "WHEN status = 'DUPLICATE' THEN 'duplicate' ELSE 'in_progress' END)"
+)
+
+
+def _when_completed_sql(value: str) -> str:
+    """פרט על הניתוח (מתי, האם זמני), רק כשהוא הסתיים. בכל סטטוס אחר NULL: הערך השמור שייך לניתוח קודם."""
+    return f"(CASE WHEN status = 'COMPLETED' THEN {value} END)"
+
+
+def _when_final_sql(value: str) -> str:
+    """תוצאה של הניתוח (ציון, המלצה, חוסמים), רק עם ציון סופי. אחרת NULL, גם בציון זמני."""
+    return f"(CASE WHEN {_AGENT_SCORE_STATUS_SQL} = 'final' THEN {value} END)"
+
+
 # מוכן להגשה (T51): הסוכן מגיש לבד רק לפי השדה הזה, ולכן הוא נכשל בצד הבטוח. TRUE רק כשהניתוח אמר true
-# בוליאני, המשרה COMPLETED (ולא בניתוח חוזר, כשהתוצאה הישנה עוד שמורה), ואין שום החלטה או ארכיון.
+# בוליאני, הציון סופי (score_status: COMPLETED ולא בניתוח חוזר, ציון תקין), ואין שום החלטה או ארכיון.
 # הגנה בעומק: גם שאר הניתוח חייב להסכים (לא זמני, בלי חוסם קשיח, ההמלצה "להגיש"). provisional ו-hard_filter_hits
 # יכולים להיות חסרים, אבל ערך מטיפוס אחר (גם null) -> FALSE. סף הציון נקבע רק בניתוח.
 # הניתוח חייב להיות מאוחר מהשמירה האחרונה של קורות החיים וההעדפות: אישור שניתן מול פרופיל ישן לא תקף.
 # שורת profile חסרה, או בלי updated_at (נוצרה לפני העמודה), לא חוסמת.
 _AGENT_READY_SQL = (
-    "COALESCE(status = 'COMPLETED' AND jsonb_typeof(analysis_result) = 'object' "
+    f"COALESCE({_AGENT_SCORE_STATUS_SQL} = 'final' AND jsonb_typeof(analysis_result) = 'object' "
     "AND analysis_result -> 'ready_to_apply' = 'true'::jsonb "
     "AND COALESCE(analysis_result -> 'provisional', 'false'::jsonb) = 'false'::jsonb "
     "AND COALESCE(analysis_result -> 'hard_filter_hits', '[]'::jsonb) = '[]'::jsonb "
@@ -685,16 +715,18 @@ _AGENT_READY_SQL = (
 )
 _AGENT_JOB_COLUMNS = (
     "id, job_title AS title, company, url, status::text AS status, "
-    f"{_AGENT_SCORE_SQL} AS score, "
-    f"{_agent_short_text_sql('recommendation')} AS recommendation, "
-    f"{_agent_short_text_sql('job_summary_hebrew')} AS summary, "
-    f"{_AGENT_CHANCE_SQL} AS acceptance_probability, "
-    "analysis_result -> 'showstoppers' AS showstoppers, analysis_result -> 'hard_filter_hits' AS hard_filter_hits, "
-    f"{_AGENT_PROVISIONAL_SQL} AS provisional, {_AGENT_READY_SQL} AS ready_to_apply, "
+    f"{_AGENT_SCORE_STATUS_SQL} AS score_status, "
+    f"{_when_final_sql(_AGENT_SCORE_SQL)} AS score, "
+    f"{_when_final_sql(_agent_short_text_sql('recommendation'))} AS recommendation, "
+    f"{_when_final_sql(_agent_short_text_sql('job_summary_hebrew'))} AS summary, "
+    f"{_when_final_sql(_AGENT_CHANCE_SQL)} AS acceptance_probability, "
+    f"""{_when_final_sql("analysis_result -> 'showstoppers'")} AS showstoppers, """
+    f"""{_when_final_sql("analysis_result -> 'hard_filter_hits'")} AS hard_filter_hits, """
+    f"{_when_completed_sql(_AGENT_PROVISIONAL_SQL)} AS provisional, {_AGENT_READY_SQL} AS ready_to_apply, "
     "COALESCE(application_status = ANY($1::text[]), FALSE) AS applied, "
     "application_status, user_action, "
     f"(source IS NOT DISTINCT FROM '{AGENT_SOURCE}') AS sent_by_agent, "
-    "agent_reason, created_at, analyzed_at"
+    f"agent_reason, created_at, {_when_completed_sql('analyzed_at')} AS analyzed_at"
 )
 
 
@@ -730,7 +762,7 @@ async def list_agent_jobs(
     """
     המשרות בשדות שהסוכן רשאי לראות (_AGENT_JOB_COLUMNS), החדשות קודם (created_at). כל הסינונים מצטברים:
     ids: רק המשרות האלה. sent_by_agent: True = רק משרות שסוכן שלח, False = רק משרות אחרות.
-    since: נוצרו מהזמן הזה. min_score: ציון לפחות כזה (משרה בלי ציון לא עוברת).
+    since: נוצרו מהזמן הזה. min_score: ציון סופי (score_status = final) לפחות כזה.
     not_applied: רק משרות שלא הוגשו וגם לא סומנו "לא רלוונטי". ready_to_apply: רק משרות מוכנות להגשה
     (_AGENT_READY_SQL). המערכת של משתמש יחיד: אין סינון לפי משתמש.
     """
@@ -741,7 +773,7 @@ async def list_agent_jobs(
         WHERE ($2::int[] IS NULL OR id = ANY($2::int[]))
           AND ($3::bool IS NULL OR (source IS NOT DISTINCT FROM '{AGENT_SOURCE}') = $3)
           AND ($4::timestamptz IS NULL OR created_at >= $4)
-          AND ($5::int IS NULL OR {_AGENT_SCORE_SQL} >= $5)
+          AND ($5::int IS NULL OR ({_AGENT_SCORE_STATUS_SQL} = 'final' AND {_AGENT_SCORE_SQL} >= $5))
           AND (NOT $6::bool OR (
                 COALESCE(application_status, 'pending') <> ALL($1::text[] || ARRAY['not_relevant'])
                 AND COALESCE(user_action, 'none') <> 'ignored'))
@@ -759,6 +791,60 @@ async def list_agent_jobs(
         limit,
     )
     return [_agent_job_row(r) for r in rows]
+
+
+async def agent_queue(ids: Optional[List[int]] = None) -> dict:
+    """
+    מצב התור לסוכן (GET /agent/v1/queue, T55), בהגדרות של score_status (_AGENT_SCORE_STATUS_SQL).
+    עם ids: counts לפי score_status, in_progress_ids לפי סדר התור, missing_ids (לא קיימות), all_waiting_for_ai
+    (כל המשרות שבתהליך כבר ב-WAITING_FOR_AI), ו-jobs_ahead: כמה משרות אחרות בתהליך נוצרו לפני האחרונה מהמבוקשות
+    שעוד בתהליך. זו הערכה: הסדר created_at ASC (fetch_next_job) הוא בתוך כל שלב, ולא בין השלבים.
+    בלי ids: כל התור, ו-counts כולל רק in_progress. ספירת כל המשרות שהסתיימו אי פעם לא עוזרת לסוכן, ומחייבת
+    לקרוא את analysis_result של כל הטבלה.
+    המשרות שבתהליך נשלפות לפי status (idx_jobs_status), והמבוקשות לפי המפתח הראשי: לא צריך אינדקס נוסף.
+    """
+    pool = await get_pool()
+    pending_statuses = list(AGENT_IN_PROGRESS_STATUSES)
+    if ids is None:
+        rows = await pool.fetch(
+            """
+            SELECT id, status::text AS status, 'in_progress' AS score_status FROM jobs
+            WHERE status = ANY($1::text[]::job_status[]) ORDER BY created_at, id
+            """,
+            pending_statuses,
+        )
+    else:
+        rows = await pool.fetch(
+            f"""
+            SELECT id, status::text AS status, {_AGENT_SCORE_STATUS_SQL} AS score_status FROM jobs
+            WHERE id = ANY($1::int[]) ORDER BY created_at, id
+            """,
+            ids,
+        )
+    counts = {}
+    for r in rows:
+        counts[r["score_status"]] = counts.get(r["score_status"], 0) + 1
+    pending = [r for r in rows if r["score_status"] == "in_progress"]
+    jobs_ahead = 0
+    if ids is not None and pending:
+        jobs_ahead = await pool.fetchval(
+            """
+            SELECT COUNT(*) FROM jobs j JOIN jobs last ON last.id = $1
+            WHERE j.status = ANY($2::text[]::job_status[]) AND j.id <> ALL($3::int[])
+              AND (j.created_at, j.id) < (last.created_at, last.id)
+            """,
+            pending[-1]["id"],
+            pending_statuses,
+            ids,
+        )
+    found = {r["id"] for r in rows}
+    return {
+        "counts": counts,
+        "in_progress_ids": [r["id"] for r in pending],
+        "missing_ids": [i for i in dict.fromkeys(ids or []) if i not in found],
+        "jobs_ahead": jobs_ahead,
+        "all_waiting_for_ai": bool(pending) and all(r["status"] == "WAITING_FOR_AI" for r in pending),
+    }
 
 
 async def agent_set_job_status(
