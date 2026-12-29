@@ -27,7 +27,7 @@ LOCK_EXPIRES = "INTERVAL '30 minutes'"  # הרצה בלי סימן חיים (ה�
 # ביום, ובלי זה ההרצה הראשונה הייתה סוגרת את היום על המילה או החברה הראשונה בלבד. הרצה ידנית לא מחכה
 SETTLE = "INTERVAL '10 minutes'"
 MANUAL_INTERVAL = "INTERVAL '10 minutes'"
-FORGET_DAYS = 60  # משרה שלא נראתה בלוח כל כך הרבה זמן נמחקת
+FORGET_DAYS = 60  # מודעה שלא נבחרה ולא נראתה בלוח כל כך הרבה זמן נמחקת
 
 # "יממה" של המיון ושל daily_limit: יום לוח בישראל
 _TODAY_SQL = "(({col}) AT TIME ZONE 'Asia/Jerusalem')::date = (NOW() AT TIME ZONE 'Asia/Jerusalem')::date"
@@ -459,10 +459,14 @@ async def release_run(claim: int) -> None:
 
 
 async def prune_postings(days: int = FORGET_DAYS) -> int:
-    """מודעות שלא נראו בלוח כל כך הרבה ימים נמחקות. המשרות שלהן בצינור נשארות."""
+    """
+    מודעות שלא נראו בלוח כל כך הרבה ימים נמחקות, חוץ מהנבחרות: בלי הרישום, משרה שהמשתמש מחק נבחרת שוב כשהחברה
+    חוזרת ממעקב מושהה, והסוכן יכול לשלוח אותה בלי אישור (add_new_job).
+    """
     pool = await get_pool()
     return _affected(await pool.execute(
-        "DELETE FROM discovered_postings WHERE last_seen_at < NOW() - make_interval(days => $1)", days
+        f"DELETE FROM discovered_postings WHERE state <> '{STATE_SELECTED}' AND last_seen_at < NOW() - make_interval(days => $1)",
+        days,
     ))
 
 

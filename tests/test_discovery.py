@@ -9,7 +9,7 @@ import pytest
 import requests
 
 from db import discovery_repository as repo
-from db.jobs_repository import add_new_job, delete_job_by_id, fetch_next_job, get_job_by_url, update_manual_job
+from db.jobs_repository import add_new_job, delete_job_by_id, fetch_next_job, update_manual_job
 from discovery_helpers import Analyzer, Boards, Triage, Usage, ai_pool, pass_time, posting, ready, settle, states
 from engine import InvalidAIResponse, ModelOverloadedError, ModelUnavailableError, RateLimitError
 from services import discovery
@@ -672,16 +672,24 @@ async def test_user_jobs_are_taken_before_older_discovery_jobs(db, raw_conn, mon
 # --- תחזוקה וה-worker ---
 
 
-async def test_postings_not_seen_for_60_days_are_forgotten(db, raw_conn, monkeypatch):
-    await ready(raw_conn)
-    Boards(monkeypatch, acme=[posting("old"), posting("fresh", "Customer Success Lead")])
-    Triage(monkeypatch)
+async def test_postings_not_seen_for_60_days_are_forgotten_except_picks(db, raw_conn, monkeypatch):
+    """חברה שהושהתה ל-60 יום והופעלה שוב: משרה שנבחרה והמשתמש מחק אותה לא נבחרת שוב."""
+    ids = await ready(raw_conn)
+    Boards(monkeypatch, acme=[posting("picked"), posting("old", "Customer Success Lead"), posting("fresh", "Customer Success Rep")])
+    triage = Triage(monkeypatch, {"Customer Success Lead": "low_chance", "Customer Success Rep": "low_chance"})
     await _run()
-    await raw_conn.execute("UPDATE discovered_postings SET last_seen_at = NOW() - INTERVAL '61 days' WHERE external_id = 'old'")
+    await delete_job_by_id(await raw_conn.fetchval("SELECT id FROM jobs"))
+    await repo.set_company_active(ids["acme"], False)
+    await raw_conn.execute("UPDATE discovered_postings SET last_seen_at = NOW() - INTERVAL '61 days' WHERE external_id <> 'fresh'")
     await raw_conn.execute("UPDATE discovered_postings SET last_seen_at = NOW() - INTERVAL '59 days' WHERE external_id = 'fresh'")
     assert await repo.prune_postings() == 1
-    assert set(await states(raw_conn)) == {"fresh"}
-    assert await get_job_by_url("https://jobs.lever.co/acme/old")  # המשרה בצינור נשארת
+    assert set(await states(raw_conn)) == {"picked", "fresh"}
+
+    await repo.set_company_active(ids["acme"], True)
+    await pass_time(raw_conn, 25)
+    await _run()
+    assert [c["titles"] for c in triage.calls[1:]] == [["Customer Success Lead"]]
+    assert await _jobs(raw_conn) == []
 
 
 async def test_worker_sleeps_until_a_signal_and_then_runs(db, raw_conn, monkeypatch):
