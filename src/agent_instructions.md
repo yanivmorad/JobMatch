@@ -143,6 +143,7 @@ Response 200:
 ```
 
 - `added`: new jobs. `existing`: already in JobMatch, nothing changed. `ignored`: not job postings, with the reason.
+  A job in `existing` may have another link, when both links lead to the same posting.
 - `remaining_today`: how many more new jobs you may add in the current 24 hours.
 
 Limits (both are checked before anything is saved; a request that breaks one adds nothing):
@@ -230,7 +231,8 @@ Response 200:
   A job with `origin: "discovery"` is `true` only if the user also approved it (`approved_by_user`).
   See "Submitting applications" below.
 - `origin`: `discovery` means that JobMatch found the job on its own, on the job board of a company the user follows. The
-  user did not send it, and may not have seen it yet. `agent`: an agent sent it. `user`: everything else.
+  user did not send it, and may not have seen it yet. This stays so if you send the same posting yourself. `agent`: an
+  agent sent it. `user`: everything else.
 - `approved_by_user`: only for `origin: "discovery"`, whether the user approved in JobMatch that you apply to this job.
   Only the user can approve, and there is no endpoint for it. `null` for any other origin: no approval is needed.
 - `applied`: the user applied (then `application_status` is one of the application statuses).
@@ -474,6 +476,7 @@ of them. They have `origin: "discovery"`.
 - **Do not apply to them until `approved_by_user` is `true`**, even if a standing rule of the user would match the score.
   The user approves each job in JobMatch. If they ask you directly to apply to such a job, ask them to approve it there
   first. You may mention that a job is waiting for approval, but do not push.
+- Sending the posting yourself, also with another link or after the user removed the job, does not replace the approval.
 - `approved_by_user: true` allows applying to that job only, and only if `ready_to_apply` is `true` and you have permission
   to submit (see "Submitting applications").
 

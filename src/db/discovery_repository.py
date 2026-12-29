@@ -11,7 +11,14 @@ from contextlib import asynccontextmanager
 from typing import List, Optional
 from urllib.parse import urlencode
 
-from db.jobs_repository import DISCOVERY_SOURCE, _affected, _AGENT_PROVISIONAL_SQL, _AGENT_SCORE_SQL, insert_job
+from db.jobs_repository import (
+    DISCOVERY_SOURCE,
+    _affected,
+    _AGENT_PROVISIONAL_SQL,
+    _AGENT_SCORE_SQL,
+    insert_job,
+    same_posting_sql,
+)
 from db.postgres import STATE_NEW, STATE_SELECTED, STATE_SKIPPED, get_pool
 
 RUN_INTERVAL = "INTERVAL '20 hours'"
@@ -20,7 +27,7 @@ LOCK_EXPIRES = "INTERVAL '30 minutes'"  # הרצה בלי סימן חיים (ה�
 # ביום, ובלי זה ההרצה הראשונה הייתה סוגרת את היום על המילה או החברה הראשונה בלבד. הרצה ידנית לא מחכה
 SETTLE = "INTERVAL '10 minutes'"
 MANUAL_INTERVAL = "INTERVAL '10 minutes'"
-FORGET_DAYS = 60  # משרה שלא נראתה בלוח כל כך הרבה זמן נמחקת
+FORGET_DAYS = 60  # מודעה שלא נבחרה ולא נראתה בלוח כל כך הרבה זמן נמחקת
 
 # "יממה" של המיון ושל daily_limit: יום לוח בישראל
 _TODAY_SQL = "(({col}) AT TIME ZONE 'Asia/Jerusalem')::date = (NOW() AT TIME ZONE 'Asia/Jerusalem')::date"
@@ -317,15 +324,11 @@ async def save_scan_failure(claim: int, company_id: int, ref: dict, error: str) 
         )
 
 
-# משרה קיימת אצל המשתמש: אותו קישור, או קישור אחר שיש בו מזהה המודעה (אותה משרה מגיעה גם מאתר החברה, עם
-# gh_jid=...). המזהה נבדק רק בפלטפורמות שבהן הוא ייחודי בין כל החברות.
-# לא נחשבת: משרה שנכנסה ממודעה *אחרת* של אותה חברה. יש חברות שכל המודעות שלהן חולקות דף אחד, והסיומת
-# שמבדילה ביניהן (posting_id) יורדת כשנשארת רק אחת.
-_DUPLICATE_SQL = r"""(
+# משרה קיימת של אותה מודעה, לפי url או source_url שלה (same_posting_sql). לא נחשבת: משרה שנכנסה ממודעה *אחרת*
+# של אותה חברה. יש חברות שכל המודעות שלהן חולקות דף אחד, והסיומת שמבדילה ביניהן (posting_id) יורדת כשנשארת רק אחת.
+_DUPLICATE_SQL = f"""(
     SELECT j.id FROM jobs j
-    WHERE (j.url = p.url OR j.source_url = p.url OR (
-            c.platform IN ('greenhouse', 'lever', 'ashby', 'smartrecruiters') AND p.external_id ~ '^[0-9A-Za-z-]{7,}$'
-            AND concat_ws(' ', j.url, j.source_url) ~ ('\m' || p.external_id || '\M')))
+    WHERE ({same_posting_sql('j.url')} OR {same_posting_sql('j.source_url')})
       AND NOT EXISTS (
         SELECT 1 FROM discovered_postings o WHERE o.job_id = j.id AND o.company_id = p.company_id AND o.id <> p.id)
     ORDER BY j.id LIMIT 1)"""
@@ -456,10 +459,14 @@ async def release_run(claim: int) -> None:
 
 
 async def prune_postings(days: int = FORGET_DAYS) -> int:
-    """מודעות שלא נראו בלוח כל כך הרבה ימים נמחקות. המשרות שלהן בצינור נשארות."""
+    """
+    מודעות שלא נראו בלוח כל כך הרבה ימים נמחקות, חוץ מהנבחרות: בלי הרישום, משרה שהמשתמש מחק נבחרת שוב כשהחברה
+    חוזרת ממעקב מושהה, והסוכן יכול לשלוח אותה בלי אישור (add_new_job).
+    """
     pool = await get_pool()
     return _affected(await pool.execute(
-        "DELETE FROM discovered_postings WHERE last_seen_at < NOW() - make_interval(days => $1)", days
+        f"DELETE FROM discovered_postings WHERE state <> '{STATE_SELECTED}' AND last_seen_at < NOW() - make_interval(days => $1)",
+        days,
     ))
 
 

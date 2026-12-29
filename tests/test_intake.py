@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 import server
-from db.jobs_repository import add_new_job, find_existing_job, get_all_jobs, get_job_by_url, update_job_after_resolution
+from db.jobs_repository import add_new_job, find_existing_job, get_all_jobs, get_job_by_url, save_resolved_link, update_job_after_resolution
 
 SAMPLE = (Path(__file__).parent / "fixtures" / "whatsapp_jobs.txt").read_text(encoding="utf-8")
 
@@ -111,10 +111,11 @@ async def test_url_endpoint_normalizes_and_detects_duplicates(db):
 
 
 @pytest.mark.db
-async def test_find_existing_job_can_exclude_itself(db):
-    await add_new_job("https://jobs.lever.co/acme/2")
-    job = await get_job_by_url("https://jobs.lever.co/acme/2")
-    assert await find_existing_job("https://jobs.lever.co/acme/2", exclude_id=job["id"]) is None
+async def test_resolved_job_is_not_a_duplicate_of_itself(db):
+    url = "https://jobs.lever.co/acme/2"
+    job_id = await add_new_job(url)
+    assert await save_resolved_link(job_id, url) is None
+    assert (await get_job_by_url(url))["status"] == "WAITING_FOR_SCRAPE"
 
 
 async def test_extract_links_preview_includes_titles():

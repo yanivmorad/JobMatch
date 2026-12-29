@@ -11,6 +11,7 @@ from db.postgres import (
     EVENT_BACKFILL,
     EVENT_SOURCE_SETTING,
     JOB_STATUSES,
+    STATE_SELECTED,
     analysis_int_sql,
     get_pool,
 )
@@ -94,12 +95,93 @@ DISCOVERY_SOURCE = "discovery"  # jobs.source של משרה שהמערכת מצ�
 _QUEUE_LAST_SQL = f"(source IS NOT DISTINCT FROM '{DISCOVERY_SOURCE}')"
 
 
+def _host_sql(link: str) -> str:
+    return rf"substring(lower({link}) FROM '^[a-z]+://(?:www\.)?([^/?#]+)')"
+
+
+def same_posting_sql(link: str) -> str:
+    """
+    האם הקישור link (ביטוי SQL) מוביל למודעה p של החברה c: אותו קישור, או קישור אחר שיש בו מזהה המודעה.
+    - Greenhouse, Lever, Ashby, SmartRecruiters: המזהה ייחודי בין כל החברות, ולכן בכל אתר (אותה משרה מגיעה גם
+      מאתר החברה, עם gh_jid=...).
+    - Comeet: המזהה קצר (7A.674, ובכתובות גם 7a-674), ולכן רק באתר של אותה חברה, או בדף שלה ב-Comeet. כך פרמטר
+      שמשתנה בכל קריאה ללוח (?t=...) לא יוצר כפילות.
+    - Workday: באתר של אותה חברה, המזהה סוגר את הנתיב (..._R1234, גם עם /en-US לפניו או /apply אחריו).
+      R1234-1 היא מודעה אחרת של אותה דרישה.
+    המזהה נבדק לפני האתר: השוואת האתרים יקרה פי כמה, והבדיקה רצה על כל משרה מול כל מודעה חדשה.
+    """
+    same_host = f"{_host_sql(link)} = {_host_sql('p.url')}"
+    return rf"""({link} = p.url OR (CASE
+        WHEN c.platform IN ('greenhouse', 'lever', 'ashby', 'smartrecruiters') THEN
+            p.external_id ~ '^[0-9A-Za-z-]{{7,}}$' AND {link} ~* ('\m' || p.external_id || '\M')
+        WHEN c.platform = 'comeet' THEN
+            p.external_id ~ '^[0-9A-Za-z]+\.[0-9A-Za-z]+$'
+            AND {link} ~* ('(^|[^0-9a-z])' || replace(p.external_id, '.', '[^0-9a-z]?') || '([^0-9a-z]|$)')
+            AND CASE WHEN {_host_sql(link)} IN ('comeet.com', 'comeet.co')
+                THEN strpos(upper({link}), '/' || upper(c.ref -> 'extra' ->> 'uid') || '/') > 0 ELSE {same_host} END
+        WHEN c.platform = 'workday' THEN
+            p.external_id ~ '^[0-9A-Za-z-]+$' AND split_part({link}, '?', 1) ~* ('_' || p.external_id || '(/|$)') AND {same_host}
+        ELSE FALSE END))"""
+
+
+# המודעה (T61) שהקישור $1 מוביל אליה: כזו שיש לה משרה, ואם אין - כזו שנבחרה והמשרה שלה נמחקה.
+# $2 = המשרה שנבדקת, אם היא כבר בטבלה: משרה שנכנסה ממודעה אחרת של אותה חברה היא משרה אחרת, גם כשהדף משותף
+_POSTING_OF_LINK_SQL = f"""
+    SELECT p.id, p.job_id FROM discovered_postings p JOIN tracked_companies c ON c.id = p.company_id
+    WHERE (p.job_id IS NOT NULL OR p.state = '{STATE_SELECTED}') AND {same_posting_sql('$1::text')}
+      AND NOT EXISTS (SELECT 1 FROM discovered_postings o WHERE o.job_id = $2::int AND o.company_id = p.company_id)
+    ORDER BY (p.job_id IS NOT NULL) DESC, (p.url = $1) DESC, p.id DESC LIMIT 1
+"""
+
+
+async def _match_link(conn, url: str, job_id: Optional[int] = None):
+    """
+    מה כבר ידוע על הקישור: (משרה קיימת, id של מודעה שנבחרה והמשרה שלה נמחקה). לכל היותר אחד מהם, והשני None.
+    job_id: המשרה שנבדקת, אם היא כבר בטבלה. היא עצמה לא נחשבת.
+    """
+    row = await conn.fetchrow(
+        """
+        SELECT * FROM jobs
+        WHERE (url = $1 OR source_url = $1) AND ($2::int IS NULL OR id <> $2)
+        ORDER BY id LIMIT 1
+        """,
+        url,
+        job_id,
+    )
+    if row:
+        return dict(row), None
+    posting = await conn.fetchrow(_POSTING_OF_LINK_SQL, url, job_id)
+    if not posting:
+        return None, None
+    row = await conn.fetchrow("SELECT * FROM jobs WHERE id = $1", posting["job_id"])
+    return (dict(row), None) if row else (None, posting["id"])
+
+
+@asynccontextmanager
+async def _link_change():
+    """
+    טרנזקציה שמחליטה מה לעשות עם קישור לפי _match_link. ממתינה לשמירה של ההרצה (_run_write נועל את אותה שורה):
+    אחרת משרה של הסוכן ומשרה נבחרת מאותה מודעה, שנכנסות באותו רגע, לא רואות זו את זו.
+    """
+    pool = await get_pool()
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute("SELECT 1 FROM discovery_settings WHERE id = 1 FOR SHARE")
+        yield conn
+
+
+async def _attach_posting(conn, posting_id: int, job_id: int) -> None:
+    """המשרה החדשה של מודעה שנבחרה: הכרטיס בנבחרות מצביע עליה, וקישור נוסף לאותה מודעה הוא כפילות שלה."""
+    await conn.execute("UPDATE discovered_postings SET job_id = $2 WHERE id = $1 AND job_id IS NULL", posting_id, job_id)
+
+
 async def insert_job(
-    conn, url: str, source: str, text: Optional[str] = None, company: Optional[str] = None, title: Optional[str] = None
+    conn, url: str, source: str, text: Optional[str] = None, company: Optional[str] = None, title: Optional[str] = None,
+    is_pick: bool = False,
 ) -> Optional[int]:
     """
     משרה חדשה, על חיבור או pool קיים: משרות נבחרות (T61) נכנסות באותה טרנזקציה עם הרישום שלהן.
     עם text היא נכנסת ישר לתור ה-AI, ובלי - לפענוח הקישור. None = הקישור כבר קיים.
+    is_pick: המערכת מצאה את המשרה (is_discovery) גם אם source אחר. source='discovery' הוא תמיד כזה.
     """
     return await conn.fetchval(
         """
@@ -114,8 +196,35 @@ async def insert_job(
         text,
         company,
         title,
-        source == DISCOVERY_SOURCE,
+        is_pick or source == DISCOVERY_SOURCE,
     )
+
+
+_DUPLICATE_NOTE = "Exists as ID: "  # error_log של משרה בסטטוס DUPLICATE: של מי היא כפילות
+
+
+async def _claim_for_user(conn, job_id: int, source: Optional[str]) -> None:
+    if not source or source in (AGENT_SOURCE, DISCOVERY_SOURCE):
+        return
+    await conn.execute(
+        rf"""
+        UPDATE jobs SET is_discovery = FALSE,
+            source = CASE WHEN source IN ('{DISCOVERY_SOURCE}', '{AGENT_SOURCE}') THEN $2 ELSE source END
+        WHERE is_discovery AND id IN ($1, (
+            SELECT substring(error_log FROM '^{_DUPLICATE_NOTE}(\d+)$')::int FROM jobs WHERE id = $1 AND status = 'DUPLICATE'))
+        """,
+        job_id,
+        source,
+    )
+
+
+async def claim_for_user(job_id: int, source: Optional[str]) -> None:
+    """
+    המשתמש שלח קישור של משרה קיימת. אם המערכת מצאה אותה (T61), מעכשיו היא בקשה שלו: לא מחכה לאישור עבור הסוכן,
+    ויוצאת מסוף התור. שום דבר אחר לא משתנה, והכרטיס בנבחרות נשאר. במשרה אחרת, או כשהמקור הוא הסוכן: לא קורה כלום.
+    משרה בסטטוס DUPLICATE (קישור מקוצר שכבר נשלח): הכוונה למשרה שהיא כפילות שלה.
+    """
+    await _claim_for_user(await get_pool(), job_id, source)
 
 
 async def add_new_job(
@@ -126,9 +235,22 @@ async def add_new_job(
     יכולת: מחליטה אם לשלוח את המשרה לפיענוח לינק (PENDING_RESOLVE)
     או ישירות לניתוח AI (WAITING_FOR_AI) אם הטקסט כבר קיים.
     מחזיר את ה-id של המשרה החדשה, או None אם כבר קיימת (כך שאפשר להמשיך להשתמש בו כ-bool).
+
+    הסוכן שולח משרה שהמערכת בחרה ונמחקה מהרשימה (T61): היא עדיין לא בקשה של המשתמש, ולכן היא נכנסת עם
+    is_discovery ומחכה לאישור שלו. כשהמשתמש שולח אותה, היא משרה רגילה.
     """
     meta = manual_meta or {}
-    return await insert_job(await get_pool(), url, source, manual_text, meta.get("company", url), meta.get("title", url))
+    async with _link_change() as conn:
+        existing, posting_id = await _match_link(conn, url)
+        if existing:
+            return None
+        job_id = await insert_job(
+            conn, url, source, manual_text, meta.get("company", url), meta.get("title", url),
+            is_pick=posting_id is not None and source == AGENT_SOURCE,
+        )
+        if job_id and posting_id:
+            await _attach_posting(conn, posting_id, job_id)
+    return job_id
 
 
 async def fetch_next_job(current_status: str, next_status: str) -> Optional[dict]:
@@ -175,6 +297,40 @@ async def update_job_after_resolution(
         job_id,
         note,
     )
+
+
+async def save_resolved_link(job_id: int, url: str) -> Optional[int]:
+    """
+    הפענוח הוביל לקישור אחר. None = המשרה ממשיכה לסריקה עם הקישור החדש. אחרת - המזהה של המשרה הקיימת שהיא
+    כפילות שלה: היא מסומנת DUPLICATE, ומי שחיכה לציון מבוט יקבל את הציון של הקיימת ולא "נכשל". אם המשתמש שלח
+    את הקישור, הקיימת היא מעכשיו בקשה שלו (claim_for_user).
+    רק כאן מתגלה שקישור מקוצר מהסוכן הוא משרה שהמערכת בחרה ונמחקה: כמו ב-add_new_job, היא מחכה לאישור.
+    """
+    async with _link_change() as conn:
+        existing, posting_id = await _match_link(conn, url, job_id)
+        if existing:
+            job = await conn.fetchrow(
+                "UPDATE jobs SET status = 'DUPLICATE', error_log = $2, updated_at = NOW() WHERE id = $1 RETURNING source, is_discovery",
+                job_id,
+                f"{_DUPLICATE_NOTE}{existing['id']}",
+            )
+            if job and not job["is_discovery"]:
+                await _claim_for_user(conn, existing["id"], job["source"])
+            await _move_notifications(conn, job_id, existing["id"])
+            return existing["id"]
+        await conn.execute(
+            f"""
+            UPDATE jobs SET url = $2, status = 'WAITING_FOR_SCRAPE', error_log = NULL, updated_at = NOW(),
+                is_discovery = is_discovery OR ($3 AND source = '{AGENT_SOURCE}')
+            WHERE id = $1
+            """,
+            job_id,
+            url,
+            posting_id is not None,
+        )
+        if posting_id:
+            await _attach_posting(conn, posting_id, job_id)
+    return None
 
 
 async def finish_scrape(
@@ -464,22 +620,12 @@ async def get_job_by_url(url: str) -> Optional[dict]:
     return dict(row) if row else None
 
 
-async def find_existing_job(url: str, exclude_id: Optional[int] = None) -> Optional[dict]:
+async def find_existing_job(url: str) -> Optional[dict]:
     """
-    משרה קיימת עם אותו קישור: הנוכחי (url) או המקורי שהמשתמש שלח (source_url).
-    exclude_id: לא להחזיר את המשרה עצמה (בבדיקת כפילות אחרי פענוח).
+    משרה קיימת עם אותו קישור: הנוכחי (url) או המקורי שהמשתמש שלח (source_url). וגם קישור אחר לאותה מודעה,
+    כשהמשרה נמצאה בחברות שבמעקב (same_posting_sql).
     """
-    pool = await get_pool()
-    row = await pool.fetchrow(
-        """
-        SELECT * FROM jobs
-        WHERE (url = $1 OR source_url = $1) AND ($2::int IS NULL OR id <> $2)
-        ORDER BY id LIMIT 1
-        """,
-        url,
-        exclude_id,
-    )
-    return dict(row) if row else None
+    return (await _match_link(await get_pool(), url))[0]
 
 
 # --- עדכוני סטטוס ופעולות משתמש ---
@@ -1303,9 +1449,10 @@ async def delete_archived_older_than(days: int) -> int:
 
 async def delete_job_by_url(url: str) -> int:
     """
-    מחיקת משרה לפי קישור: url הנוכחי או source_url (הקישור המקורי שנשלח) - אותו תנאי כמו
-    find_existing_job. קודם רק url = $1: קישור שכבר פוענח (מקוצר / HireMeTech) לא נמחק, ובדיקת
-    הכפילות עדיין מצאה אותו, כך ש"סריקה מחדש" שלו לא עשתה כלום.
+    מחיקת משרה לפי קישור: url הנוכחי או source_url (הקישור המקורי שנשלח).
+    קודם רק url = $1: קישור שכבר פוענח (מקוצר / HireMeTech) לא נמחק, ובדיקת הכפילות עדיין מצאה אותו, כך
+    ש"סריקה מחדש" שלו לא עשתה כלום.
+    קישור אחר לאותה מודעה (find_existing_job כן מזהה אותו) לא מוחק: מחיקה כפולה הייתה מוחקת משרה שנייה.
     קישור שתואם ליותר משורה אחת (רק בנתונים ישנים - ה-intake וה-resolver בודקים כפילות): כולן
     נמחקות, כדי שאחרי המחיקה הקישור באמת לא יהיה במערכת. מחזיר כמה נמחקו (0 = לא הייתה משרה כזו).
     """
@@ -1374,25 +1521,20 @@ async def add_job_notification(job_id: int, channel: str, recipient: str) -> Non
     )
 
 
-async def move_job_notifications(from_job_id: int, to_job_id: int) -> None:
-    """
-    משרה שהתבררה ככפולה (DUPLICATE אחרי פענוח): מי שחיכה לה יקבל את הציון של המשרה המקורית.
-    """
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            await conn.execute(
-                """
-                INSERT INTO job_notifications (job_id, channel, recipient, created_at)
-                SELECT $2, channel, recipient, created_at FROM job_notifications
-                WHERE job_id = $1 AND notified_at IS NULL
-                ON CONFLICT (job_id, channel, recipient)
-                DO UPDATE SET notified_at = NULL, created_at = EXCLUDED.created_at
-                """,
-                from_job_id,
-                to_job_id,
-            )
-            await conn.execute("DELETE FROM job_notifications WHERE job_id = $1", from_job_id)
+async def _move_notifications(conn, from_job_id: int, to_job_id: int) -> None:
+    """משרה שהתבררה ככפולה (DUPLICATE אחרי פענוח): מי שחיכה לה יקבל את הציון של המשרה המקורית."""
+    await conn.execute(
+        """
+        INSERT INTO job_notifications (job_id, channel, recipient, created_at)
+        SELECT $2, channel, recipient, created_at FROM job_notifications
+        WHERE job_id = $1 AND notified_at IS NULL
+        ON CONFLICT (job_id, channel, recipient)
+        DO UPDATE SET notified_at = NULL, created_at = EXCLUDED.created_at
+        """,
+        from_job_id,
+        to_job_id,
+    )
+    await conn.execute("DELETE FROM job_notifications WHERE job_id = $1", from_job_id)
 
 
 async def pending_job_notifications(

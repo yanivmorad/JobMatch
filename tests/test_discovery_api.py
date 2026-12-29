@@ -8,15 +8,24 @@ import pytest
 
 import server
 from db import discovery_repository as repo
-from db.jobs_repository import add_new_job, agent_queue, list_application_history, update_manual_job, update_user_action
-from discovery_helpers import Boards, Triage, ai_pool, pass_time, posting, ready, track
+from db.jobs_repository import (
+    add_new_job,
+    agent_queue,
+    claim_for_user,
+    list_application_history,
+    update_manual_job,
+    update_user_action,
+)
+from discovery_helpers import Boards, Triage, ai_pool, pass_time, posting, ready, states, track
 from engine import InvalidAIResponse, RateLimitError
 from routes import discovery_routes
 from services import discovery
+from services.bot_intake import ingest_for_bot
 from services.job_boards import parse_board_url
 from services.profile_service import set_profile
 from services.role_match import RoleSuggestion, RoleSuggestions
 from services.starter_boards import STARTER_BOARDS
+from workers import worker_manager
 
 pytestmark = pytest.mark.db
 
@@ -400,6 +409,200 @@ async def test_agent_cannot_apply_to_a_discovery_job_before_the_user_approves(cl
     assert (await jobs())["discovery"]["approved_by_user"] is False
     assert (await client.post("/api/jobs/999999/agent-approval", json={"approved": True})).status_code == 404
     assert (await client.post(path, json={})).status_code == 422
+
+
+POSTING = "9f3c-aa12"  # מזהה באורך שמזוהה גם בתוך קישור אחר
+SITE_LINK = f"https://acme.test/careers?lever-id={POSTING}"  # אותה מודעה, באתר החברה
+
+
+async def _picked(client, raw_conn, monkeypatch):
+    """משרה אחת שהמערכת בחרה: (המזהה שלה, headers של הסוכן)."""
+    await ready(raw_conn)
+    Boards(monkeypatch, acme=[posting(POSTING)])
+    Triage(monkeypatch)
+    await _run()
+    return await raw_conn.fetchval("SELECT id FROM jobs"), await _agent(client)
+
+
+async def _send(client, headers, link):
+    r = await client.post("/agent/v1/jobs", headers=headers, json={"text": link})
+    assert r.status_code == 200, r.text
+    return [j["id"] for j in r.json()["added"]], [j["id"] for j in r.json()["existing"]]
+
+
+async def _agent_view(client, raw_conn, headers):
+    """מה שהסוכן רואה אחרי שכל המשרות נותחו כמוכנות להגשה: id -> (origin, approved_by_user, ready_to_apply)."""
+    await raw_conn.execute(
+        "UPDATE jobs SET status = 'COMPLETED', analyzed_at = NOW() + INTERVAL '1 minute', analysis_result = $1::jsonb "
+        "WHERE status <> 'DUPLICATE'", json.dumps(CLEARED))
+    rows = (await client.get("/agent/v1/jobs", headers=headers)).json()
+    return {j["id"]: (j["origin"], j["approved_by_user"], j["ready_to_apply"]) for j in rows}
+
+
+async def _resolve_to(link):
+    class Resolver:
+        hireme_token = ""
+
+        def resolve(self, url, job_id=None):
+            return link
+
+    assert await worker_manager.resolve_next(Resolver())
+
+
+@pytest.mark.parametrize("link", [f"{ACME}/{POSTING}", f"{ACME}/{POSTING}/apply", SITE_LINK, SITE_LINK.upper()])
+async def test_agent_cannot_resubmit_a_pick_through_another_link(client, raw_conn, monkeypatch, link):
+    pick, headers = await _picked(client, raw_conn, monkeypatch)
+    assert await _send(client, headers, link) == ([], [pick])  # כל עוד המשרה קיימת: אותה משרה, ולא שורה שנייה
+
+    await raw_conn.execute("DELETE FROM jobs")
+    [again], _ = await _send(client, headers, link)
+    assert (await _agent_view(client, raw_conn, headers))[again] == ("discovery", False, False)
+    assert await _send(client, headers, f"{SITE_LINK}&lang=en") == ([], [again])
+    # היא שוב המשרה של הכרטיס בנבחרות, ומשם המשתמש מאשר
+    [card] = (await client.get("/api/discovery/picks")).json()
+    assert card["job"]["id"] == again
+    await client.post(f"/api/jobs/{again}/agent-approval", json={"approved": True})
+    assert (await _agent_view(client, raw_conn, headers))[again] == ("discovery", True, True)
+
+
+async def test_agent_cannot_resubmit_a_pick_through_a_short_link(client, raw_conn, monkeypatch):
+    pick, headers = await _picked(client, raw_conn, monkeypatch)
+    await raw_conn.execute("UPDATE jobs SET status = 'COMPLETED'")
+    [first], _ = await _send(client, headers, "https://short.test/1")
+    await _resolve_to(SITE_LINK)
+    assert await raw_conn.fetchval("SELECT status::text FROM jobs WHERE id = $1", first) == "DUPLICATE"
+    assert (await _agent_view(client, raw_conn, headers))[pick] == ("discovery", False, False)
+
+    await raw_conn.execute("DELETE FROM jobs")
+    [second], _ = await _send(client, headers, "https://short.test/2")
+    await _resolve_to(SITE_LINK)
+    row = await raw_conn.fetchrow("SELECT status::text, url FROM jobs WHERE id = $1", second)
+    assert tuple(row) == ("WAITING_FOR_SCRAPE", SITE_LINK)
+    assert (await _agent_view(client, raw_conn, headers))[second] == ("discovery", False, False)
+
+
+async def test_job_the_agent_sent_first_stays_its_own(client, raw_conn, monkeypatch):
+    await ready(raw_conn)
+    headers = await _agent(client)
+    [sent], _ = await _send(client, headers, SITE_LINK)
+    Boards(monkeypatch, acme=[posting(POSTING), posting("a1", "Customer Success Lead")])
+    Triage(monkeypatch, {"Customer Success Lead": "low_chance"})
+    await _run()
+    assert (await states(raw_conn))[POSTING] == ("skipped", "duplicate")
+    assert await _send(client, headers, f"{ACME}/{POSTING}") == ([], [sent])
+    # מודעה שהמיון דחה אינה משרה נבחרת, והסוכן יכול לשלוח אותה
+    [rejected], _ = await _send(client, headers, f"{ACME}/a1")
+    view = await _agent_view(client, raw_conn, headers)
+    assert view[sent] == view[rejected] == ("agent", None, True)
+
+
+async def test_agent_submission_waits_for_a_pick_that_is_being_saved(client, raw_conn, monkeypatch):
+    """הסוכן שולח בדיוק כשהנבחרות נשמרות: אחרת שתי הטרנזקציות לא רואות זו את זו, ונכנסת משרה בלי דרישת אישור."""
+    await ready(raw_conn)
+    Boards(monkeypatch, acme=[posting(POSTING)])
+    Triage(monkeypatch)
+    insert, sending = repo.insert_job, []
+
+    async def insert_while_the_agent_sends(*args):
+        job_id = await insert(*args)
+        sending.append(asyncio.create_task(add_new_job(SITE_LINK, source="agent")))
+        await asyncio.sleep(0.3)
+        return job_id
+
+    monkeypatch.setattr(repo, "insert_job", insert_while_the_agent_sends)
+    await _run()
+    assert await sending[0] is None
+    assert await raw_conn.fetchval("SELECT array_agg(is_discovery) FROM jobs") == [True]
+
+
+# --- המשתמש שולח משרה שהמערכת כבר מצאה: מעכשיו היא בקשה שלו ---
+
+
+async def _user_sends(client, how, link):
+    if how == "dashboard":
+        return await client.post("/api/jobs/raw", json={"text": link})
+    if how == "extension":
+        return await client.post("/api/jobs/url", json={"urls": [link]})
+    if how == "manual":
+        return await client.post("/api/jobs/text", json={"text": "תיאור אחר", "title": "CSM", "url": link})
+    return await ingest_for_bot("telegram", "1", link)
+
+
+@pytest.mark.parametrize("how, source", [
+    ("dashboard", "web"), ("extension", "extension"), ("manual", "web"), ("telegram", "telegram"),
+])
+@pytest.mark.parametrize("link", [f"{ACME}/{POSTING}", SITE_LINK])
+async def test_pick_that_the_user_sends_becomes_their_job(client, raw_conn, monkeypatch, how, source, link):
+    pick, headers = await _picked(client, raw_conn, monkeypatch)
+    await add_new_job("https://user.test/1")
+    assert (await agent_queue([pick]))["jobs_ahead"] == 1  # סוף התור
+    await raw_conn.execute(
+        "UPDATE jobs SET analysis_result = '{\"suitability_score\": 80}', application_status = 'phone_screen', user_action = 'applied', "
+        "applied_at = NOW() WHERE id = $1", pick)
+    keep = "SELECT to_jsonb(jobs) - '{is_discovery,source,updated_at}'::text[] FROM jobs WHERE id = $1"  # כל השאר לא משתנה
+    before = await raw_conn.fetchval(keep, pick)
+    card = (await client.get("/api/discovery/picks")).json()
+
+    response = await _user_sends(client, how, link)
+    if how in ("extension", "manual"):
+        assert response.status_code == 409 and response.json()["detail"]["url"] == link
+
+    row = await raw_conn.fetchrow("SELECT is_discovery, source FROM jobs WHERE id = $1", pick)
+    assert tuple(row) == (False, source)
+    assert await raw_conn.fetchval(keep, pick) == before
+    assert await raw_conn.fetchval("SELECT COUNT(*) FROM jobs") == 2
+    assert (await client.get("/api/discovery/picks")).json() == card
+    assert (await agent_queue([pick]))["jobs_ahead"] == 0
+    await raw_conn.execute("UPDATE jobs SET application_status = 'pending', user_action = 'none', applied_at = NULL")
+    assert (await _agent_view(client, raw_conn, headers))[pick] == ("user", None, True)
+
+
+async def test_pick_that_the_user_sends_as_a_short_link_becomes_their_job(client, raw_conn, monkeypatch):
+    pick, headers = await _picked(client, raw_conn, monkeypatch)
+    await raw_conn.execute("UPDATE jobs SET status = 'COMPLETED', application_status = 'phone_screen', user_action = 'applied'")
+    # הסוכן שלח קודם את אותו קישור מקוצר: המשרה נשארת כמו שהיא
+    await _send(client, headers, "https://short.test/1")
+    await _resolve_to(SITE_LINK)
+    assert await raw_conn.fetchval("SELECT is_discovery FROM jobs WHERE id = $1", pick) is True
+
+    await ingest_for_bot("whatsapp", "1", "https://short.test/2")
+    await _resolve_to(SITE_LINK)
+    row = await raw_conn.fetchrow("SELECT is_discovery, source, status::text, application_status, user_action FROM jobs WHERE id = $1", pick)
+    assert tuple(row) == (False, "whatsapp", "COMPLETED", "phone_screen", "applied")
+    assert await raw_conn.fetchval("SELECT job_id FROM job_notifications") == pick
+
+
+async def test_short_link_the_agent_already_sent_still_leads_to_the_pick(client, raw_conn, monkeypatch):
+    """הקישור כבר בטבלה, בשורת DUPLICATE של הסוכן. מה שהמשתמש ביקש הוא המשרה שהיא כפילות שלה."""
+    pick, headers = await _picked(client, raw_conn, monkeypatch)
+    await raw_conn.execute("UPDATE jobs SET status = 'COMPLETED'")
+    await _send(client, headers, "https://short.test/1")
+    await _resolve_to(SITE_LINK)
+    await client.post("/api/jobs/raw", json={"text": "https://short.test/1"})
+    assert await raw_conn.fetchval("SELECT is_discovery FROM jobs WHERE id = $1", pick) is False
+
+
+async def test_deleted_pick_that_the_user_sends_is_their_job(client, raw_conn, monkeypatch):
+    """סריקה מחדש: מחיקה ואז הוספה. הכרטיס בנבחרות מצביע על המשרה החדשה."""
+    _, headers = await _picked(client, raw_conn, monkeypatch)
+    link = f"{ACME}/{POSTING}"
+    assert (await client.delete("/api/jobs", params={"url": link})).status_code == 200
+    [added] = (await client.post("/api/jobs/url", json={"urls": [link]})).json()["added_jobs"]
+    [card] = (await client.get("/api/discovery/picks")).json()
+    assert card["job"]["id"] == added["id"]
+    assert await _send(client, headers, SITE_LINK) == ([], [added["id"]])
+    assert (await _agent_view(client, raw_conn, headers))[added["id"]] == ("user", None, True)
+
+
+async def test_only_a_user_source_makes_a_pick_theirs(client, raw_conn, monkeypatch):
+    pick, headers = await _picked(client, raw_conn, monkeypatch)
+    for source in ("agent", "discovery", None, ""):
+        await claim_for_user(pick, source)
+    assert await raw_conn.fetchval("SELECT is_discovery FROM jobs") is True
+    # משרה שהמשתמש ערך ידנית כבר רשומה כ-manual, וניסיון חוזר שלה לא סורק מחדש על חשבון הטקסט שלו
+    await update_manual_job(f"{ACME}/{POSTING}", "Acme", "CSM", "תיאור")
+    await claim_for_user(pick, "web")
+    assert tuple(await raw_conn.fetchrow("SELECT is_discovery, source FROM jobs")) == (False, "manual")
 
 
 async def test_agent_queue_counts_discovery_jobs_as_last(client, raw_conn, monkeypatch):

@@ -18,6 +18,7 @@ from db.jobs_repository import (
     mark_failed,
     pending_job_notifications,
     requeue_job,
+    save_resolved_link,
 )
 from services import notifier, whatsapp
 
@@ -376,15 +377,12 @@ async def test_notification_outside_the_24h_window_is_dropped(db, wa_env, sent, 
 @pytest.mark.db
 async def test_duplicate_job_hands_its_notification_to_the_original(db, wa_env, sent):
     """באג (סקירה): קישור HireMeTech שהתפענח למשרה קיימת קיבל 'לא הצלחתי לנתח' במקום הציון."""
-    from db.jobs_repository import move_job_notifications
-
     original = await add_new_job("https://jobs.lever.co/acme/orig")
     await requeue_job(original, "ANALYZING")  # finish_analysis כותב רק על משרה בניתוח
     await finish_analysis(original, {"company": "Acme", "job_title": "QA", "suitability_score": 91})
     dup = await add_new_job("https://hiremetech.com/job/5", source="whatsapp")
     await add_job_notification(dup, "whatsapp", OWNER)
-    await mark_failed(dup, "DUPLICATE", f"Exists as ID: {original}")
-    await move_job_notifications(dup, original)
+    assert await save_resolved_link(dup, "https://jobs.lever.co/acme/orig") == original
 
     await notifier.send_pending_notifications()
     [(to, body)] = sent
