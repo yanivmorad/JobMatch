@@ -83,6 +83,51 @@ async def test_rejected_job_survives_clear_history_over_http(db, raw_conn):
     assert await raw_conn.fetchval("SELECT COUNT(*) FROM application_events") == 0  # ON DELETE CASCADE
 
 
+# --- action=archive על הגשה: רק מעביר לארכיון ---
+
+
+@pytest.mark.parametrize("status", APPLIED_STATUSES)
+async def test_archive_action_keeps_the_application(db, raw_conn, status):
+    """באג: action=archive החזיר הגשה ל-pending ואיפס את applied_at, ומשם היא נמחקה בניקוי הארכיון."""
+    job_id = await _job()
+    await repo.update_user_action(URL, "applied")
+    await repo.agent_set_job_status(job_id, S(status), "הערה מהמייל")
+    await raw_conn.execute("UPDATE jobs SET is_archived = FALSE WHERE id = $1", job_id)
+    before, events = await repo.get_job_by_url(URL), await _events(raw_conn, job_id)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://test") as client:
+        r = await client.post("/api/jobs/action", json={"url": URL, "action": "archive"})
+    assert r.status_code == 200
+
+    after = await repo.get_job_by_url(URL)
+    assert {k for k in after if after[k] != before[k]} == {"is_archived", "updated_at"}
+    assert after["is_archived"] is True and after["applied_at"] is not None
+    assert await _events(raw_conn, job_id) == events
+    assert await repo.clear_archived_jobs() == 0
+
+
+@pytest.mark.parametrize("status", ["pending", "not_relevant", None])
+async def test_archive_action_on_other_jobs_is_unchanged(db, raw_conn, status):
+    job_id = await _job()
+    await raw_conn.execute("UPDATE jobs SET application_status = $2 WHERE id = $1", job_id, status)
+    assert await repo.update_user_action(URL, "archive") is True
+    job = await repo.get_job_by_url(URL)
+    assert (job["application_status"], job["user_action"], job["is_archived"]) == ("pending", "archive", True)
+
+
+async def test_archive_action_sees_an_application_saved_meanwhile(db, raw_conn):
+    """התנאי בתוך ה-UPDATE: הסוכן סימן "הוגש" בזמן שהארכוב חיכה לשורה, וההגשה לא נדרסת."""
+    job_id = await _job()
+    async with raw_conn.transaction():
+        await raw_conn.execute("UPDATE jobs SET application_status = 'applied', applied_at = NOW() WHERE id = $1", job_id)
+        archive = asyncio.create_task(repo.update_user_action(URL, "archive"))
+        await asyncio.sleep(0.2)
+        assert not archive.done()  # מחכה לנעילה
+    assert await archive is True
+    job = await repo.get_job_by_url(URL)
+    assert (job["application_status"], job["is_archived"]) == ("applied", True) and job["applied_at"]
+
+
 # --- אירוע לכל שינוי ---
 
 
