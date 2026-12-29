@@ -12,6 +12,7 @@ from db.jobs_repository import (
     find_existing_job,
     get_all_jobs,
     get_job_by_id,
+    list_application_events,
     manual_update_job_content,
     queue_snapshot,
     retry_job,
@@ -72,12 +73,13 @@ async def get_job(job_id: JobId):
     משרה אחת, מלאה: סטטוס, ציון, התיאור והניתוח המלא. הדשבורד טוען כאן את פרטי המשרה כשפותחים
     אותה (מה ש-/results לא מחזיר). לערוצים כמו בוט: שולחים הודעה ל-/jobs/raw, מקבלים added_jobs
     עם id, ושואלים כאן עד ש-status הוא COMPLETED (או סטטוס כישלון).
+    events: ההיסטוריה של סטטוס ההגשה, מהישן לחדש (T58). רק כאן, לא ב-/results.
     לא קיימת -> 404. id מחוץ לטווח של int32 (או 0) -> 422 (JobId).
     """
     job = await get_job_by_id(job_id)
     if not job:
         raise _job_not_found()
-    return job
+    return {**job, "events": await list_application_events(job_id)}
 
 
 @router.get("/jobs/queue")
@@ -177,7 +179,10 @@ async def update_action(req: ActionRequest):
 
 @router.delete("/history")
 async def clear_history():
-    """מחיקת כל המשרות שבארכיון. ארכיון ריק אינו שגיאה: 200 עם deleted=0."""
+    """
+    ניקוי הארכיון: מוחק את המשרות שבארכיון, חוץ מהגשות (הוגש, שיחה, ראיון, דחייה, ללא מענה), שנשארות
+    בזיכרון (T58). אין מה למחוק אינו שגיאה: 200 עם deleted=0.
+    """
     deleted = await clear_archived_jobs()
     return {"message": "History cleared from SQL", "deleted": deleted}
 

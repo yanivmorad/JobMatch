@@ -254,7 +254,7 @@ async def test_application_status_on_missing_job_returns_404(db):
 
 @pytest.mark.db
 async def test_clear_history_deletes_only_archived(db):
-    """מוחק את כל הארכיון (החלטה 2026-11-25) ומחזיר כמה נמחקו."""
+    """מוחק את הארכיון (חוץ מהגשות, T58: test_application_events.py) ומחזיר כמה נמחקו."""
     await _add("https://jobs.example.com/arch1", is_archived=True)
     await _add("https://jobs.example.com/arch2", is_archived=True)
     await _add("https://jobs.example.com/live")
