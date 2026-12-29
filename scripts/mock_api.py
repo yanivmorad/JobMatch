@@ -506,7 +506,7 @@ def update_action(body: ActionBody):
 @app.delete("/api/history")
 def clear_history():
     # הגשות נשארות, כמו בשרת (T58)
-    gone = [i for i, j in JOBS.items() if j["is_archived"] and j["application_status"] not in APPLIED]
+    gone = [i for i, j in JOBS.items() if j["is_archived"] and j["application_status"] not in APPLIED and not j["applied_at"]]
     for i in gone:
         del JOBS[i]
     return {"message": "History cleared from SQL", "deleted": len(gone)}
@@ -552,6 +552,8 @@ def update_job_status(body: StatusBody):
     job["agent_note"] = job["agent_updated_at"] = None  # שינוי ידני מאפס את הערת הסוכן, כמו בשרת. agent_reason נשאר
     if body.status == "applied" and not job["applied_at"]:
         job["applied_at"] = _iso(_now())
+    elif body.status == "pending":
+        job["applied_at"] = None
     if body.is_archived is not None:
         job["is_archived"] = body.is_archived
     job["updated_at"] = _iso(_now())
