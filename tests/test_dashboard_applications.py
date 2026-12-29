@@ -29,7 +29,7 @@ def _read(rel: str) -> str:
 
 
 @needs_node
-@pytest.mark.parametrize("test_file, min_passed", [("applications.test.mjs", 19), ("application_stats.test.mjs", 8)])
+@pytest.mark.parametrize("test_file, min_passed", [("applications.test.mjs", 20), ("application_stats.test.mjs", 8)])
 def test_logic_in_node(test_file, min_passed):
     proc = subprocess.run(
         ["node", "--test", str(JS_DIR / test_file)],
@@ -64,7 +64,7 @@ def test_every_source_the_server_writes_has_a_hebrew_label():
 
 def test_dashboard_has_one_definition_of_an_application():
     dash = _read("components/JobDashboard.jsx")
-    for name in ("isApplication", "isOnBoard", "isInArchive"):
+    for name in ("isApplication", "isOpen", "isInArchive"):
         assert name in dash, name
     # הכלל הישן, שהעלים דחיות: !is_archived ורשימת סטטוסים מקומית
     assert "['pending', 'not_relevant']" not in dash

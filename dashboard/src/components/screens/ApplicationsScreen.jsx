@@ -11,7 +11,7 @@ import ApplicationsList from './ApplicationsList';
 import ApplicationsSummary from './ApplicationsSummary';
 import { useExitingItems } from '../../hooks/useExitingItems';
 import { PIPELINE_STAGES, STATUS_CONFIG } from '../../constants/statusConfig';
-import { OUTCOMES, isOffBoard, isOnBoard, matchesOutcome, sortApplications } from '../../utils/applications';
+import { OUTCOMES, isOffBoard, isOnBoard, matchesOutcome, outcomeCounts, sortApplications } from '../../utils/applications';
 import { daysSince, isStaleApplication, jobHeading, jobKey } from '../../utils/jobView';
 
 const sinceLabel = (job, now) => {
@@ -96,11 +96,9 @@ const Board = ({ jobs, now, loading, onOpenJob, onUpdateStatus }) => {
 // לחיצה על הגשה פותחת את דף המשרה המשותף (onOpenJob, T28)
 const ApplicationsScreen = ({ jobs, allJobs, applications, now, loading, onUpdateStatus, onOpenJob, onNavigate, searching }) => {
   const [outcome, setOutcome] = useState('open');
-  const inOutcome = (id) => jobs.filter((j) => matchesOutcome(j, id));
   const board = jobs.filter(isOnBoard);
   const offBoard = sortApplications(jobs.filter(isOffBoard), 'open');
-  // המונה של "פתוחות" הוא מה שעל הלוח, כמו בתפריט ובסקירה. למה שהורד ממנו יש כותרת ומונה משלו
-  const counts = Object.fromEntries(OUTCOMES.map((o) => [o.id, o.id === 'open' ? board.length : inOutcome(o.id).length]));
+  const counts = outcomeCounts(jobs);
   const returnToBoard = (job) => onUpdateStatus(job.url, job.application_status, false);
 
   if (!loading && jobs.length === 0) {
@@ -131,11 +129,12 @@ const ApplicationsScreen = ({ jobs, allJobs, applications, now, loading, onUpdat
 
       {outcome === 'open' ? (
         <>
-          {loading || board.length > 0 ? (
+          {(loading || board.length > 0) && (
             <Board jobs={board} now={now} loading={loading} onOpenJob={onOpenJob} onUpdateStatus={onUpdateStatus} />
-          ) : (
-            <EmptyState icon={searching ? SearchX : Columns3} title={searching ? 'אין הגשות פתוחות שמתאימות לחיפוש' : 'אין הגשות פתוחות על הלוח'} action={showAll}>
-              {searching ? 'יש התאמות בהגשות אחרות.' : 'כל מה שהוגש כבר נסגר או הורד מהלוח.'}
+          )}
+          {!loading && counts.open === 0 && (
+            <EmptyState icon={searching ? SearchX : Columns3} title={searching ? 'אין הגשות פתוחות שמתאימות לחיפוש' : 'אין הגשות פתוחות'} action={showAll}>
+              {searching ? 'יש התאמות בהגשות אחרות.' : 'כל מה שהוגש כבר נסגר.'}
             </EmptyState>
           )}
           {offBoard.length > 0 && (
@@ -147,7 +146,7 @@ const ApplicationsScreen = ({ jobs, allJobs, applications, now, loading, onUpdat
         </>
       ) : counts[outcome] > 0 ? (
         <ApplicationsList
-          jobs={sortApplications(inOutcome(outcome), outcome)}
+          jobs={sortApplications(jobs.filter((j) => matchesOutcome(j, outcome)), outcome)}
           now={now}
           onOpen={onOpenJob}
           resetKey={outcome}

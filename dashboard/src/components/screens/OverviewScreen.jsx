@@ -4,7 +4,7 @@ import JobRow from '../job/JobRow';
 import { RunBar } from '../run/RunMini';
 import { runSummary } from '../../utils/queueView';
 import { feedRunCounts } from '../../utils/feed';
-import { isOnBoard, staleApplications } from '../../utils/applications';
+import { isOpen, staleApplications } from '../../utils/applications';
 import { PIPELINE_STAGES, STATUS_CONFIG } from '../../constants/statusConfig';
 import {
   SCORE_BANDS, STALE_APPLICATION_DAYS, isSameDay, runCounts, jobKey, relativeTime, scoreBand, sortForReview, verdictOf,
@@ -48,7 +48,7 @@ const OverviewScreen = ({ jobs, activeJobs, runJobs, failedCount, onNavigate, on
   const sorted = sortForReview(activeJobs);
   const recommended = sorted.filter((j) => verdictOf(j) === 'yes').length;
   const newToday = activeJobs.filter((j) => isSameDay(j.analyzed_at, now)).length;
-  const openApps = jobs.filter(isOnBoard);
+  const openApps = jobs.filter(isOpen);
   const stale = staleApplications(jobs, now).length;
   const ghosted = jobs.filter((j) => j.application_status === 'ghosted').length;
   const stageCounts = PIPELINE_STAGES.map((k) => ({ k, n: openApps.filter((j) => j.application_status === k).length }));

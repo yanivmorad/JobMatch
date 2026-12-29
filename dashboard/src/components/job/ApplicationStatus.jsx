@@ -6,19 +6,20 @@ import { applicationLabel, isApplication, isOffBoard, isOnBoard } from '../../ut
 
 // תפריט סגירה / העברה. הגשה (T59): דחייה, ללא מענה, ויתרתי, והורדה מהלוח או החזרה אליו. היא נשארת
 // ברשימת ההגשות תמיד, ולכן אין "החזרה לבדיקה": היא מאפסת את זמן ההגשה בשרת.
-// משרה שלא הוגשה: גם "לא רלוונטי", ארכיון והחזרה לבדיקה
-export const CloseMenu = ({ job, onUpdateStatus, label = 'סגירה', compact = false }) => {
+// משרה שלא הוגשה: גם "לא רלוונטי", ארכיון והחזרה לבדיקה. משרה שכבר נסגרה: אותו תפריט מחליף את הסיבה
+export const CloseMenu = ({ job, onUpdateStatus, compact = false }) => {
   const status = job.application_status || 'pending';
   const submitted = isApplication(job);
+  const closed = STATUS_CONFIG[status]?.closed;
   const hint = (k) => {
     if (submitted) return 'נשארת ברשימת ההגשות';
     return APPLICATION_STATUSES.includes(k) ? 'עוברת להגשות' : 'עוברת לארכיון';
   };
   return (
     <Menu
-      label={`סגירה או העברה של ${job.job_title || 'המשרה'}`}
+      label={`${closed ? 'שינוי סטטוס' : 'סגירה או העברה'} של ${job.job_title || 'המשרה'}`}
       triggerClassName={`inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-surface hover:bg-hover text-ink ${compact ? 'h-8 px-2.5 text-[13px]' : 'h-10 px-3 text-sm'} touch:h-11`}
-      trigger={<>{label}<ChevronDown size={14} aria-hidden /></>}
+      trigger={<>{closed ? 'שינוי סטטוס' : 'סגירה'}<ChevronDown size={14} aria-hidden /></>}
     >
       {(close) => (
         <>

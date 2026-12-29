@@ -64,6 +64,7 @@ const ApplicationsSummary = ({ jobs, applications, loading }) => {
             ? <>אחוז מענה: {SMALL_SAMPLE_TEXT}</>
             : <strong className="font-semibold text-ink">{view.answerRate}% מענה</strong>}
           {' · '}{view.waiting} ממתינות
+          {view.withdrawn > 0 && <span className="block text-xs text-ink-3">{view.withdrawn === 1 ? 'לא כולל אחת שוויתרת עליה' : `לא כולל ${view.withdrawn} שוויתרת עליהן`}</span>}
         </p>
         <button
           type="button"
@@ -84,7 +85,6 @@ const ApplicationsSummary = ({ jobs, applications, loading }) => {
           <p className="text-xs text-ink-3 leading-relaxed">
             נענו: בשיחה, בראיון או נדחו. "הגיעו לשיחה" כולל ראיון, וגם מה שנדחה אחר כך.
             {view.median && ` התשובה הראשונה מגיעה אחרי ${view.median} (חציון).`}
-            {view.withdrawn > 0 && ` לא נספר: ${view.withdrawn} שוויתרת עליהן.`}
           </p>
         </div>
       )}

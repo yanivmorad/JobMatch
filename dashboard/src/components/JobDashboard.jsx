@@ -26,7 +26,7 @@ import { describeError } from '../utils/errorLog';
 import { verdictOf, relativeTime, sortForReview } from '../utils/jobView';
 import { findJob } from '../utils/jobRoute';
 import { isInFeed } from '../utils/feed';
-import { isApplication, isInArchive, isOnBoard } from '../utils/applications';
+import { isApplication, isInArchive, isOpen } from '../utils/applications';
 import { DEV_SERVER_COMMAND, connectionErrorHint } from '../utils/screenView';
 import { aiPauseText } from '../utils/aiPause';
 
@@ -281,7 +281,7 @@ const Dashboard = () => {
   // כל מה שהוגש, גם סגור ובארכיון (T59). הארכיון: רק מה שלא הוגש. כלל אחד ב-utils/applications.js
   const appliedJobs = filteredJobs.filter(isApplication).sort(byRecent);
   const allApplications = jobs.filter(isApplication);
-  const openCount = allApplications.filter(isOnBoard).length;
+  const openCount = allApplications.filter(isOpen).length;
 
   const historyJobs = filteredJobs.filter(isInArchive).sort(byRecent);
 

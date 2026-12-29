@@ -171,3 +171,15 @@ test('rescanPlan: a job that is not in the loaded list needs an explicit confirm
   assert.deepEqual(app.rescanPlan(LOADED, { id: 99, url: 'https://x.co/99' }), { kind: 'unknown', job: null });
   assert.equal(app.rescanPlan([], { url: 'https://x.co/10' }).kind, 'unknown');
 });
+
+test('outcomeCounts: the exclusive groups add up to "all", also with an open application that left the board', () => {
+  const jobs = [
+    job({ application_status: 'applied' }), job({ application_status: 'applied' }), job({ application_status: 'interview' }),
+    job({ application_status: 'applied', is_archived: true }), // הורדה מהלוח: עדיין פתוחה
+    job({ application_status: 'rejected', is_archived: true }), job({ application_status: 'ghosted', is_archived: true }),
+    job({ application_status: 'not_relevant', is_archived: true, applied_at: '2026-12-01T10:00:00Z' }),
+  ];
+  const c = app.outcomeCounts(jobs);
+  assert.deepEqual(c, { open: 4, all: 7, in_talks: 1, rejected: 1, ghosted: 1, withdrawn: 1 });
+  assert.equal(c.open + c.rejected + c.ghosted + c.withdrawn, c.all);
+});

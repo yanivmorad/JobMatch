@@ -10,7 +10,8 @@ import { sortByClosed } from './screenView.js';
 export const isApplication = (job) =>
   Boolean(job) && (APPLICATION_STATUSES.includes(job.application_status) || Boolean(job.applied_at));
 
-const isOpen = (job) => isApplication(job) && PIPELINE_STAGES.includes(job.application_status);
+// פתוחה = עוד בתהליך, גם אם הורדה מהלוח. זה המספר בתפריט, בכותרת, בסקירה ובסינון "פתוחות"
+export const isOpen = (job) => isApplication(job) && PIPELINE_STAGES.includes(job.application_status);
 
 // הלוח: הגשות פתוחות. is_archived בהגשה = "הורדה מהלוח" (השלב נשמר), והיא נשארת ברשימה
 export const isOnBoard = (job) => isOpen(job) && !job.is_archived;
@@ -38,6 +39,9 @@ export const matchesOutcome = (job, outcome) => {
   if (outcome === 'withdrawn') return !APPLICATION_STATUSES.includes(job.application_status);
   return job.application_status === outcome;
 };
+
+// כמה בכל סינון. הקבוצות הבלעדיות מסתכמות תמיד ל"הכל"
+export const outcomeCounts = (jobs) => Object.fromEntries(OUTCOMES.map((o) => [o.id, jobs.filter((j) => matchesOutcome(j, o.id)).length]));
 
 const submittedTime = (job) => Date.parse(job.applied_at || job.updated_at) || 0;
 
