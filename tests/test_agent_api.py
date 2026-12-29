@@ -431,6 +431,7 @@ async def test_instructions_are_public_markdown():
         "next_check_in_seconds",
         "next_check_at",
         "24 hours after",
+        "groups of up to 50",
         "401",
         "403",
         "404",
