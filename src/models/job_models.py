@@ -350,6 +350,60 @@ class AgentJob(BaseModel):
     analyzed_at: Optional[datetime] = Field(None, description="When the analysis finished (ISO 8601); null until analyzed")
 
 
+# --- GET /agent/v1/queue (T55): האם הכל הסתיים, ומתי לבדוק שוב ---
+
+
+class AgentQueue(BaseModel):
+    all_done: bool = Field(
+        ...,
+        description=(
+            "True when none of the requested jobs is in progress (without ids: when the whole queue is empty). "
+            "Then read the results once with GET /agent/v1/jobs?ids=. provisional, failed and duplicate jobs count as "
+            "done: they do not change on their own"
+        ),
+    )
+    in_progress: int = Field(
+        ..., description="How many of the requested jobs are not done yet (without ids: in the whole queue)"
+    )
+    final: Optional[int] = Field(
+        None, description="How many of the requested jobs have score_status final. null without ids"
+    )
+    provisional: Optional[int] = Field(
+        None, description="How many of the requested jobs have only a temporary score. null without ids"
+    )
+    failed: Optional[int] = Field(
+        None, description="How many of the requested jobs stopped without a score. null without ids"
+    )
+    duplicate: Optional[int] = Field(
+        None, description="How many of the requested jobs already exist under another id. null without ids"
+    )
+    in_progress_ids: List[int] = Field(
+        ..., description="The ids of the jobs in progress, oldest first (max 50)"
+    )
+    missing_ids: List[int] = Field(
+        ..., description="Requested ids that do not exist (for example deleted jobs). They do not keep all_done false"
+    )
+    jobs_ahead: int = Field(
+        ...,
+        description=(
+            "About how many other jobs in progress will be handled before the last requested job that is in progress "
+            "(jobs are handled in order of arrival). 0 without ids"
+        ),
+    )
+    ai_paused_until: Optional[datetime] = Field(
+        None,
+        description=(
+            "When the AI analysis continues, if it is waiting now for its model (ISO 8601). null when it is not waiting"
+        ),
+    )
+    next_check_in_seconds: Optional[int] = Field(
+        None, description="Wait this many seconds before you check again. Do not check earlier. null when all_done"
+    )
+    next_check_at: Optional[datetime] = Field(
+        None, description="The same as next_check_in_seconds, as a time (ISO 8601). null when all_done"
+    )
+
+
 class AgentJobStatusResult(AgentJob):
     """התשובה של POST /agent/v1/jobs/{id}/status: שדות AgentJob, והסטטוס שלפני השינוי (כדי שהסוכן יוכל לתקן טעות)."""
 

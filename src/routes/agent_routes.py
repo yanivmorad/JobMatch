@@ -5,6 +5,7 @@
 אין כאן מחיקה, פרופיל או תיאור משרה. intake יש רק דרך POST /jobs (T43), עם scope נפרד ומכסה.
 GET /jobs (T45): מה קרה עם המשרות (שלב, ציון, המלצה קצרה), באותו scope, בשדות קבועים מ-list_agent_jobs.
 ready_to_apply (T51) הוא התנאי להגשה עצמאית של הסוכן, ומחושב רק בשרת.
+GET /queue (T55): האם הכל הסתיים, ומתי לבדוק שוב (next_check_seconds), כדי שהסוכן יביא דוח אחד עם ציונים סופיים.
 POST /jobs/{id}/applied (T46): סימון "הוגש" אחרי שההגשה נשלחה, ב-scope applications:write. לא דורס משרה
 שסומנה "לא רלוונטי" (409).
 POST /jobs/{id}/status (T47): הנתיב הכללי, כל משרה לכל סטטוס (כולל "לא רלוונטי" וחזרה ל-pending), באותו scope.
@@ -18,8 +19,9 @@ POST /jobs/{id}/status (T47): הנתיב הכללי, כל משרה לכל סטט
   אותם לפני שהוגדר לו secret. אין בהם נתונים או סודות, רק תיאור הנתיבים.
 """
 import asyncio
+import math
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import List, Optional
@@ -32,6 +34,7 @@ from db.jobs_repository import (
     AGENT_SOURCE,
     ApplicationStatus,
     agent_mark_applied,
+    agent_queue,
     agent_set_job_status,
     agent_update_application_status,
     count_recent_jobs_by_source,
@@ -54,6 +57,7 @@ from models.job_models import (
     AgentJobStatusResult,
     AgentJobStatusUpdate,
     AgentMarkApplied,
+    AgentQueue,
     AgentStatusOption,
     AgentStatusUpdate,
     JobId,
@@ -61,6 +65,8 @@ from models.job_models import (
 from services.auth import require_agent_scope, require_agent_token
 from services.intake import ingest_text
 from services.link_extractor import extract_job_links
+from workers.rate_limiter import FALLBACK_AFTER_SECONDS
+from workers.worker_manager import ai_availability
 
 AGENT_PREFIX = "/agent/v1"
 
@@ -322,6 +328,79 @@ async def get_jobs(
         ready_to_apply=ready_to_apply,
         limit=limit,
     )
+
+
+# --- GET /queue (T55) ---
+
+# הערכה גסה בכוונה, לא מדידה: פענוח וסריקה, בקשה אחת או שתיים ל-Gemini (ציון גבוה נבדק שוב) והמרווח ביניהן.
+# טעות בה רק משנה כמה בדיקות הסוכן עושה עד all_done.
+ESTIMATED_SECONDS_PER_JOB = 60
+# לא מוקדם מזה: גם משרה אחת צריכה לעבור שלושה שלבים
+MIN_CHECK_SECONDS = 120
+# לא מאוחר מזה: Render Free נרדם אחרי 15 דקות בלי בקשות, והניתוח נעצר איתו. הבדיקות של הסוכן מחזיקות אותו ער
+MAX_CHECK_SECONDS = 600
+# כמה אחרי סוף המתנה ארוכה ל-AI לחזור
+AFTER_LONG_PAUSE_SECONDS = 120
+
+
+def next_check_seconds(
+    jobs_until_last: int, ai_paused_until: Optional[datetime], all_waiting_for_ai: bool, now: datetime
+) -> int:
+    """
+    בעוד כמה שניות כדאי לסוכן לבדוק שוב. jobs_until_last: כמה משרות יטופלו עד שהאחרונה מהמבוקשות תסתיים, כולל.
+    - בדרך כלל: ההערכה (ועוד מה שנשאר מהמתנה קצרה ל-AI), בין MIN_CHECK_SECONDS ל-MAX_CHECK_SECONDS.
+      גם בהמתנה של עד שעה לא חורגים מהתקרה: אם השירות יירדם, שעון המעבר למודל הגיבוי (unavailable_since,
+      בזיכרון) מתאפס, וההמתנה מתחילה מההתחלה.
+    - המתנה ארוכה מ-FALLBACK_AFTER_SECONDS (נגמרה המכסה היומית של כל המודלים) וכל המשרות כבר מחכות ל-AI: אין מה
+      לבדוק עד סופה, ומותר לשירות לישון. אם חלק מהן עוד לפני ה-AI, התקרה הרגילה: הפענוח והסריקה צריכים שירות ער.
+    """
+    pause = max(math.ceil((ai_paused_until - now).total_seconds()), 0) if ai_paused_until else 0
+    if pause > FALLBACK_AFTER_SECONDS and all_waiting_for_ai:
+        return pause + AFTER_LONG_PAUSE_SECONDS
+    estimate = pause + jobs_until_last * ESTIMATED_SECONDS_PER_JOB
+    return min(max(estimate, MIN_CHECK_SECONDS), MAX_CHECK_SECONDS)
+
+
+@router.get("/queue", response_model=AgentQueue, dependencies=_jobs_write)
+async def get_queue(
+    ids: Optional[str] = Query(
+        None,
+        description=(
+            "Comma-separated job ids: the added and existing ids from POST /agent/v1/jobs (max 50). 422 if invalid. "
+            "Omit for the whole queue."
+        ),
+    ),
+):
+    """
+    Check whether the analysis of jobs is done, and when to check again.
+    After POST /agent/v1/jobs: call it with the returned ids, wait next_check_in_seconds, and repeat until all_done is
+    true. Do not check earlier. Then read all the results once with GET /agent/v1/jobs?ids= and report once.
+    If you cannot wait inside this run, schedule a follow-up for next_check_at, or tell the user when to ask again.
+    There are no scores here. Requires the jobs:write scope.
+    """
+    wanted = _parse_ids(ids)
+    queue = await agent_queue(wanted)
+    counts = queue["counts"]
+    in_progress = counts.get("in_progress", 0)
+    paused_until = ai_availability()["paused_until"]  # reason הוא שגיאה פנימית: לא נשלח לסוכן
+    paused_until = datetime.fromisoformat(paused_until) if paused_until else None
+    result = {
+        "all_done": in_progress == 0,
+        "in_progress": in_progress,
+        "in_progress_ids": queue["in_progress_ids"][:AGENT_JOBS_MAX_IDS],
+        "missing_ids": queue["missing_ids"],
+        "jobs_ahead": queue["jobs_ahead"],
+        "ai_paused_until": paused_until,
+    }
+    if wanted is not None:
+        result.update({key: counts.get(key, 0) for key in ("final", "provisional", "failed", "duplicate")})
+    if in_progress:
+        now = datetime.now(timezone.utc)
+        seconds = next_check_seconds(
+            queue["jobs_ahead"] + in_progress, paused_until, queue["all_waiting_for_ai"], now
+        )
+        result.update(next_check_in_seconds=seconds, next_check_at=now + timedelta(seconds=seconds))
+    return result
 
 
 # --- נתיבים פתוחים (T40): הוראות ל-Manus ו-OpenAPI מצומצם ---

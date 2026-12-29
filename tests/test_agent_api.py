@@ -294,7 +294,7 @@ async def test_update_status_validation(db):
 
 async def test_agent_has_no_other_routes(db):
     """אין delete ואין גישה לפרופיל דרך /agent/v1. instructions ו-openapi.json פתוחים (T40). intake: רק POST /jobs (T43).
-    סימון "הוגש": POST /jobs/{id}/applied (T46). כל סטטוס לכל משרה: POST /jobs/{id}/status (T47)."""
+    מצב התור: GET /queue (T55). סימון "הוגש": POST /jobs/{id}/applied (T46). כל סטטוס לכל משרה: POST /jobs/{id}/status (T47)."""
     agent_paths = {
         (m, r.path) for r in server.app.routes if getattr(r, "path", "").startswith("/agent/")
         for m in getattr(r, "methods", ())
@@ -305,6 +305,7 @@ async def test_agent_has_no_other_routes(db):
         ("POST", "/agent/v1/applications/{job_id}/status"),
         ("POST", "/agent/v1/jobs"),
         ("GET", "/agent/v1/jobs"),
+        ("GET", "/agent/v1/queue"),
         ("POST", "/agent/v1/jobs/{job_id}/applied"),
         ("POST", "/agent/v1/jobs/{job_id}/status"),
         ("GET", "/agent/v1/instructions"),
@@ -320,7 +321,7 @@ def test_agent_routes_are_documented():
             for op in ops.values():
                 assert op.get("description") or op.get("summary"), path
     for model in ("AgentStatusUpdate", "AgentMarkApplied", "AgentJobStatusUpdate", "AgentJobsSubmit", "AgentJob",
-                  "AgentJobStatusResult"):
+                  "AgentJobStatusResult", "AgentQueue"):
         body = schema["components"]["schemas"][model]["properties"]
         assert all(field.get("description") for field in body.values()), model
 
@@ -471,6 +472,7 @@ async def test_agent_openapi_is_public_and_only_agent_routes():
         "/agent/v1/application-statuses",
         "/agent/v1/applications/{job_id}/status",
         "/agent/v1/jobs",
+        "/agent/v1/queue",
         "/agent/v1/jobs/{job_id}/applied",
         "/agent/v1/jobs/{job_id}/status",
     }
@@ -492,7 +494,7 @@ async def test_protected_agent_routes_still_need_token():
             if getattr(r, "path", "").startswith("/agent/v1") and r.path not in PUBLIC_AGENT_PATHS
             for m in getattr(r, "methods", ())
         ]
-        assert len(protected) == 7
+        assert len(protected) == 8
         for method, path in protected:
             url = path.replace("{job_id}", "1")
             body = {"status": "rejected", "text": "https://jobs.example.com/x"} if method == "POST" else None

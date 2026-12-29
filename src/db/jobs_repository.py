@@ -788,6 +788,60 @@ async def list_agent_jobs(
     return [_agent_job_row(r) for r in rows]
 
 
+async def agent_queue(ids: Optional[List[int]] = None) -> dict:
+    """
+    מצב התור לסוכן (GET /agent/v1/queue, T55), בהגדרות של score_status (_AGENT_SCORE_STATUS_SQL).
+    עם ids: counts לפי score_status, in_progress_ids לפי סדר התור, missing_ids (לא קיימות), all_waiting_for_ai
+    (כל המשרות שבתהליך כבר ב-WAITING_FOR_AI), ו-jobs_ahead: כמה משרות אחרות בתהליך נוצרו לפני האחרונה מהמבוקשות
+    שעוד בתהליך. זו הערכה: הסדר created_at ASC (fetch_next_job) הוא בתוך כל שלב, ולא בין השלבים.
+    בלי ids: כל התור, ו-counts כולל רק in_progress. ספירת כל המשרות שהסתיימו אי פעם לא עוזרת לסוכן, ומחייבת
+    לקרוא את analysis_result של כל הטבלה.
+    המשרות שבתהליך נשלפות לפי status (idx_jobs_status), והמבוקשות לפי המפתח הראשי: לא צריך אינדקס נוסף.
+    """
+    pool = await get_pool()
+    pending_statuses = list(AGENT_IN_PROGRESS_STATUSES)
+    if ids is None:
+        rows = await pool.fetch(
+            """
+            SELECT id, status::text AS status, 'in_progress' AS score_status FROM jobs
+            WHERE status = ANY($1::text[]::job_status[]) ORDER BY created_at, id
+            """,
+            pending_statuses,
+        )
+    else:
+        rows = await pool.fetch(
+            f"""
+            SELECT id, status::text AS status, {_AGENT_SCORE_STATUS_SQL} AS score_status FROM jobs
+            WHERE id = ANY($1::int[]) ORDER BY created_at, id
+            """,
+            ids,
+        )
+    counts = {}
+    for r in rows:
+        counts[r["score_status"]] = counts.get(r["score_status"], 0) + 1
+    pending = [r for r in rows if r["score_status"] == "in_progress"]
+    jobs_ahead = 0
+    if ids is not None and pending:
+        jobs_ahead = await pool.fetchval(
+            """
+            SELECT COUNT(*) FROM jobs j JOIN jobs last ON last.id = $1
+            WHERE j.status = ANY($2::text[]::job_status[]) AND j.id <> ALL($3::int[])
+              AND (j.created_at, j.id) < (last.created_at, last.id)
+            """,
+            pending[-1]["id"],
+            pending_statuses,
+            ids,
+        )
+    found = {r["id"] for r in rows}
+    return {
+        "counts": counts,
+        "in_progress_ids": [r["id"] for r in pending],
+        "missing_ids": [i for i in dict.fromkeys(ids or []) if i not in found],
+        "jobs_ahead": jobs_ahead,
+        "all_waiting_for_ai": bool(pending) and all(r["status"] == "WAITING_FOR_AI" for r in pending),
+    }
+
+
 async def agent_set_job_status(
     job_id: int, status: ApplicationStatus, note: Optional[str] = None
 ) -> Optional[dict]:
