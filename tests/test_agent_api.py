@@ -17,6 +17,8 @@ from db.jobs_repository import (
     AGENT_ANALYSIS_TEXT_MAX,
     AGENT_BLOCKER_TEXT_MAX,
     AGENT_BLOCKERS_MAX,
+    AGENT_IN_PROGRESS_STATUSES,
+    NOTIFY_FINAL_STATUSES,
     ApplicationStatus,
     add_new_job,
     finish_analysis,
@@ -758,7 +760,7 @@ async def test_submit_jobs_validation(db):
 AGENT_JOB_FIELDS = {
     "id", "title", "company", "url", "status", "score", "recommendation", "summary", "applied",
     "application_status", "user_action", "sent_by_agent", "agent_reason", "created_at", "analyzed_at",
-    "acceptance_probability", "blockers", "provisional", "ready_to_apply",
+    "acceptance_probability", "blockers", "provisional", "ready_to_apply", "score_status",
 }
 # ערכים שנשמרים במשרה ואסור שיופיעו בתשובה לסוכן (תיאור, ניתוח מלא, פערים, הודעה מעוצבת, שגיאה פנימית)
 SECRET_DESCRIPTION = "SECRET-DESCRIPTION-TEXT"
@@ -1259,8 +1261,61 @@ async def test_old_score_is_hidden_until_new_analysis_is_done(db, send_back):
         assert {k: job[k] for k in NOT_READY} == NOT_READY
     assert filtered == []
     # ההסתרה רק בתשובה לסוכן: הדשבורד ממשיך לראות את הניתוח הקודם
-    stored = await get_job_by_url(url)
-    assert stored["suitability_score"] == 88 and stored["analyzed_at"] is not None
+    pool = await postgres.get_pool()
+    stored = await pool.fetchrow("SELECT analysis_result, analyzed_at FROM jobs WHERE id = $1", job_id)
+    assert json.loads(stored["analysis_result"])["suitability_score"] == 88 and stored["analyzed_at"] is not None
+
+
+EXPECTED_SCORE_STATUS = {
+    "NEW": "in_progress", "PENDING_RESOLVE": "in_progress", "RESOLVING": "in_progress",
+    "WAITING_FOR_SCRAPE": "in_progress", "SCRAPING": "in_progress", "WAITING_FOR_AI": "in_progress",
+    "ANALYZING": "in_progress", "COMPLETED": "final", "FAILED_RESOLVE": "failed", "FAILED_SCRAPE": "failed",
+    "FAILED_ANALYSIS": "failed", "NO_DATA": "failed", "DUPLICATE": "duplicate",
+}
+
+
+async def test_score_status_of_every_job_status(db):
+    """סטטוס חדש ב-JOB_STATUSES מפיל את הבדיקה עד שמחליטים מה הסוכן אומר עליו. ניתוח שמור לא משנה כלום."""
+    assert set(EXPECTED_SCORE_STATUS) == set(postgres.JOB_STATUSES)
+    in_progress = {s for s, expected in EXPECTED_SCORE_STATUS.items() if expected == "in_progress"}
+    assert set(AGENT_IN_PROGRESS_STATUSES) == in_progress
+    assert in_progress.isdisjoint(NOTIFY_FINAL_STATUSES)  # אותה הגדרה של "גמור" כמו בבוטים
+    ids = {}
+    pool = await postgres.get_pool()
+    for status in postgres.JOB_STATUSES:
+        ids[status] = await _job_with_analysis(f"https://jobs.example.com/st/{status}", _new_analysis())
+        await pool.execute("UPDATE jobs SET status = $2 WHERE id = $1", ids[status], status)
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        jobs = {j["id"]: j for j in (await _get_jobs(client, token)).json()}
+        filtered = (await _get_jobs(client, token, min_score=0)).json()
+    assert {s: jobs[i]["score_status"] for s, i in ids.items()} == EXPECTED_SCORE_STATUS
+    for status, job_id in ids.items():
+        if status != "COMPLETED":
+            assert {k: jobs[job_id][k] for k in NOT_READY} == NOT_READY, status
+    assert [j["id"] for j in filtered] == [ids["COMPLETED"]]
+
+
+async def test_provisional_score_is_marked_and_not_in_min_score(db):
+    final = await _job_with_analysis("https://jobs.example.com/ps/final", _new_analysis())
+    temp = await _job_with_analysis("https://jobs.example.com/ps/temp", _new_analysis(provisional=True))
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        job = await _job(client, token, temp)
+        from_status = (await _set_status(client, token, temp, "pending")).json()
+        filtered = (await _get_jobs(client, token, min_score=80)).json()
+    for j in (job, from_status):
+        assert j["score_status"] == "provisional" and j["score"] == 88 and j["provisional"] is True
+    assert [j["id"] for j in filtered] == [final]
+
+
+@pytest.mark.parametrize("score", [None, "88", 1e30, -1, 101])
+async def test_completed_without_valid_score_is_failed(db, score):
+    job_id = await _job_with_analysis("https://jobs.example.com/ps/bad", _new_analysis(suitability_score=score))
+    async with _client() as client:
+        token = (await _create_token(client))["token"]
+        job = await _job(client, token, job_id)
+    assert job["status"] == "COMPLETED" and job["score_status"] == "failed" and job["score"] is None
 
 
 async def test_get_jobs_filter_ready_to_apply_with_limit(db):

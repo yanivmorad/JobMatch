@@ -3,7 +3,7 @@ import logging
 from enum import Enum
 from typing import List, Optional
 
-from db.postgres import APPLIED_STATUSES, get_pool
+from db.postgres import APPLIED_STATUSES, JOB_STATUSES, get_pool
 from services.job_fields import PLACEHOLDER_VALUES, clean_field
 
 logger = logging.getLogger("Repository")
@@ -630,7 +630,8 @@ async def agent_mark_applied(job_id: int, note: Optional[str] = None) -> Optiona
 # GET /agent/v1/jobs (T45): מה קרה עם המשרות (שלב בצינור, ציון, המלצה), כדי שהסוכן יענה למשתמש.
 # רשימה קבועה: בלי תיאור, בלי הניתוח המלא (פערים, ההודעה המעוצבת), בלי manual_text, בלי error_log ובלי
 # agent_note. מתוך analysis_result: ציון, סיכוי, המלצה וסיכום (מקוצרים ב-SQL), חוסמים (_agent_job_row),
-# provisional ו-ready_to_apply (T51).
+# provisional ו-ready_to_apply (T51). תוצאות הניתוח נשלחות רק כשהמשרה COMPLETED (T54): בניתוח חוזר, ובכישלון
+# אחריו, analysis_result הישן עוד שמור ב-DB (הדשבורד מציג אותו), ואסור שיגיע לסוכן כציון נוכחי.
 AGENT_ANALYSIS_TEXT_MAX = 300
 AGENT_BLOCKERS_MAX = 5  # חוסמים למשרה בתשובה לסוכן (T51)
 AGENT_BLOCKER_TEXT_MAX = 200
@@ -659,13 +660,37 @@ def _agent_int_sql(key: str, low: int = -(2**31), high: int = 2**31 - 1) -> str:
     )
 
 
-_AGENT_SCORE_SQL = _agent_int_sql("suitability_score")
+_AGENT_SCORE_SQL = _agent_int_sql("suitability_score", 0, 100)
 _AGENT_CHANCE_SQL = _agent_int_sql("acceptance_probability", 0, 100)
 # provisional: NULL לפני ניתוח. בניתוח ישן השדה חסר -> FALSE
 _AGENT_PROVISIONAL_SQL = (
     "(CASE WHEN jsonb_typeof(analysis_result) = 'object' "
     "THEN COALESCE(analysis_result -> 'provisional' = 'true'::jsonb, FALSE) END)"
 )
+
+# score_status (T54): מה אפשר לומר על הציון של המשרה. המקור היחיד להגדרה, גם ל-GET /jobs וגם ל-GET /queue (T55).
+#   final       - COMPLETED עם ציון של המודל הראשי. רק את זה מדווחים כציון.
+#   provisional - COMPLETED עם ציון ממודל גיבוי. לא ישתנה לבד, רק בניתוח מחדש.
+#   failed      - הצינור נעצר בלי ציון. גם COMPLETED בלי ציון תקין (נתונים ישנים או פגומים).
+#   duplicate   - אותה משרה כבר קיימת תחת id אחר.
+#   in_progress - כל סטטוס אחר. סטטוס חדש ב-JOB_STATUSES חייב להתווסף גם לבדיקה test_score_status_of_every_job_status.
+AGENT_FAILED_STATUSES = ("FAILED_RESOLVE", "FAILED_SCRAPE", "FAILED_ANALYSIS", "NO_DATA")
+AGENT_IN_PROGRESS_STATUSES = tuple(
+    s for s in JOB_STATUSES if s not in ("COMPLETED", "DUPLICATE", *AGENT_FAILED_STATUSES)
+)
+_AGENT_SCORE_STATUS_SQL = (
+    "(CASE WHEN status = 'COMPLETED' THEN "
+    f"CASE WHEN {_AGENT_SCORE_SQL} IS NULL THEN 'failed' WHEN {_AGENT_PROVISIONAL_SQL} THEN 'provisional' ELSE 'final' END "
+    f"WHEN status IN ({', '.join(repr(s) for s in AGENT_FAILED_STATUSES)}) THEN 'failed' "
+    "WHEN status = 'DUPLICATE' THEN 'duplicate' ELSE 'in_progress' END)"
+)
+
+
+def _when_completed_sql(value: str) -> str:
+    """תוצאה של הניתוח, רק כשהוא הסתיים. בכל סטטוס אחר NULL: הערך השמור שייך לניתוח קודם."""
+    return f"(CASE WHEN status = 'COMPLETED' THEN {value} END)"
+
+
 # מוכן להגשה (T51): הסוכן מגיש לבד רק לפי השדה הזה, ולכן הוא נכשל בצד הבטוח. TRUE רק כשהניתוח אמר true
 # בוליאני, המשרה COMPLETED (ולא בניתוח חוזר, כשהתוצאה הישנה עוד שמורה), ואין שום החלטה או ארכיון.
 # הגנה בעומק: גם שאר הניתוח חייב להסכים (לא זמני, בלי חוסם קשיח, ההמלצה "להגיש"). provisional ו-hard_filter_hits
@@ -685,16 +710,18 @@ _AGENT_READY_SQL = (
 )
 _AGENT_JOB_COLUMNS = (
     "id, job_title AS title, company, url, status::text AS status, "
-    f"{_AGENT_SCORE_SQL} AS score, "
-    f"{_agent_short_text_sql('recommendation')} AS recommendation, "
-    f"{_agent_short_text_sql('job_summary_hebrew')} AS summary, "
-    f"{_AGENT_CHANCE_SQL} AS acceptance_probability, "
-    "analysis_result -> 'showstoppers' AS showstoppers, analysis_result -> 'hard_filter_hits' AS hard_filter_hits, "
-    f"{_AGENT_PROVISIONAL_SQL} AS provisional, {_AGENT_READY_SQL} AS ready_to_apply, "
+    f"{_AGENT_SCORE_STATUS_SQL} AS score_status, "
+    f"{_when_completed_sql(_AGENT_SCORE_SQL)} AS score, "
+    f"{_when_completed_sql(_agent_short_text_sql('recommendation'))} AS recommendation, "
+    f"{_when_completed_sql(_agent_short_text_sql('job_summary_hebrew'))} AS summary, "
+    f"{_when_completed_sql(_AGENT_CHANCE_SQL)} AS acceptance_probability, "
+    f"""{_when_completed_sql("analysis_result -> 'showstoppers'")} AS showstoppers, """
+    f"""{_when_completed_sql("analysis_result -> 'hard_filter_hits'")} AS hard_filter_hits, """
+    f"{_when_completed_sql(_AGENT_PROVISIONAL_SQL)} AS provisional, {_AGENT_READY_SQL} AS ready_to_apply, "
     "COALESCE(application_status = ANY($1::text[]), FALSE) AS applied, "
     "application_status, user_action, "
     f"(source IS NOT DISTINCT FROM '{AGENT_SOURCE}') AS sent_by_agent, "
-    "agent_reason, created_at, analyzed_at"
+    f"agent_reason, created_at, {_when_completed_sql('analyzed_at')} AS analyzed_at"
 )
 
 
@@ -730,7 +757,7 @@ async def list_agent_jobs(
     """
     המשרות בשדות שהסוכן רשאי לראות (_AGENT_JOB_COLUMNS), החדשות קודם (created_at). כל הסינונים מצטברים:
     ids: רק המשרות האלה. sent_by_agent: True = רק משרות שסוכן שלח, False = רק משרות אחרות.
-    since: נוצרו מהזמן הזה. min_score: ציון לפחות כזה (משרה בלי ציון לא עוברת).
+    since: נוצרו מהזמן הזה. min_score: ציון סופי (score_status = final) לפחות כזה.
     not_applied: רק משרות שלא הוגשו וגם לא סומנו "לא רלוונטי". ready_to_apply: רק משרות מוכנות להגשה
     (_AGENT_READY_SQL). המערכת של משתמש יחיד: אין סינון לפי משתמש.
     """
@@ -741,7 +768,7 @@ async def list_agent_jobs(
         WHERE ($2::int[] IS NULL OR id = ANY($2::int[]))
           AND ($3::bool IS NULL OR (source IS NOT DISTINCT FROM '{AGENT_SOURCE}') = $3)
           AND ($4::timestamptz IS NULL OR created_at >= $4)
-          AND ($5::int IS NULL OR {_AGENT_SCORE_SQL} >= $5)
+          AND ($5::int IS NULL OR ({_AGENT_SCORE_STATUS_SQL} = 'final' AND {_AGENT_SCORE_SQL} >= $5))
           AND (NOT $6::bool OR (
                 COALESCE(application_status, 'pending') <> ALL($1::text[] || ARRAY['not_relevant'])
                 AND COALESCE(user_action, 'none') <> 'ignored'))

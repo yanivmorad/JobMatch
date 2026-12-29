@@ -260,6 +260,10 @@ AGENT_JOBS_DEFAULT_LIMIT = 50
 AGENT_JOBS_MAX_LIMIT = 200
 
 
+# מה אפשר לומר על הציון (T54). ההגדרה: _AGENT_SCORE_STATUS_SQL ב-jobs_repository
+AgentScoreStatus = Literal["final", "provisional", "in_progress", "failed", "duplicate"]
+
+
 class AgentJob(BaseModel):
     id: int = Field(..., description="Job id in JobMatch (the id returned by POST /agent/v1/jobs)")
     title: Optional[str] = Field(None, description="Job title ('Identifying...' until the job is scanned)")
@@ -268,14 +272,30 @@ class AgentJob(BaseModel):
     status: str = Field(
         ...,
         description=(
-            "Processing stage in JobMatch. COMPLETED: analyzed, score is ready. "
+            "Processing stage in JobMatch. COMPLETED: the analysis is done (see score_status for what the score is worth). "
             "FAILED_RESOLVE, FAILED_SCRAPE, FAILED_ANALYSIS, NO_DATA: failed, tell the user. "
             "DUPLICATE: the same job already exists under another id. "
             "Any other value (NEW, PENDING_RESOLVE, RESOLVING, WAITING_FOR_SCRAPE, SCRAPING, WAITING_FOR_AI, "
-            "ANALYZING): still in progress, can take up to about an hour."
+            "ANALYZING): still in progress. GET /agent/v1/queue says when to check again."
         ),
     )
-    score: Optional[int] = Field(None, description="Match score against the user's resume, 0-100. null until analyzed")
+    score_status: AgentScoreStatus = Field(
+        ...,
+        description=(
+            "Whether the score can be reported. final: the analysis is done, report the score. "
+            "provisional: done, but a temporary score from a backup model; do not report the number as a score. It does "
+            "not become final on its own, only if the user re-analyzes the job in JobMatch. "
+            "in_progress: not done yet, no score. failed: processing stopped without a score. "
+            "duplicate: the same job already exists under another id"
+        ),
+    )
+    score: Optional[int] = Field(
+        None,
+        description=(
+            "Match score against the user's resume, 0-100. null unless the analysis is done (status COMPLETED), also "
+            "while a job is analyzed again. Report it only when score_status is final"
+        ),
+    )
     recommendation: Optional[str] = Field(
         None, description="The analysis recommendation in Hebrew: 'להגיש' (apply) or 'לא להגיש' (don't apply). null until analyzed"
     )

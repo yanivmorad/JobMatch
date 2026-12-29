@@ -287,7 +287,7 @@ async def get_jobs(
         None, description="Only jobs added at or after this time (ISO 8601 date or date-time, UTC if no timezone)."
     ),
     min_score: Optional[int] = Query(
-        None, ge=0, le=100, description="Only jobs with a match score of at least this value (jobs without a score are left out)."
+        None, ge=0, le=100, description="Only jobs with a final score (score_status is final) of at least this value."
     ),
     not_applied: bool = Query(
         False, description="true: only jobs the user did not apply to and did not mark as not relevant."
