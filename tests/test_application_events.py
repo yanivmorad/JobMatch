@@ -70,6 +70,26 @@ async def test_archive_cleanup_never_deletes_an_application(db, raw_conn, clear)
     assert await clear() == 0
 
 
+@pytest.mark.parametrize(
+    "clear", [repo.clear_archived_jobs, lambda: repo.delete_archived_older_than(90)], ids=["clear", "retention"]
+)
+async def test_archive_cleanup_keeps_an_application_marked_not_relevant(db, raw_conn, clear):
+    """באג: הגשה שסומנה אחר כך "לא רלוונטי" נמחקה, למרות שהוגשה (applied_at). הגשה שבוטלה נמחקת כרגיל."""
+    submitted, undone, skipped = (f"https://jobs.example.com/{n}" for n in ("submitted", "undone", "skipped"))
+    for url, actions in (
+        (submitted, ("applied", "ignored")), (undone, ("applied", "none", "ignored")), (skipped, ("ignored",))
+    ):
+        await _job(url)
+        for action in actions:
+            await repo.update_user_action(url, action)
+    # 200 יום בארכיון. בלי הטריגר, שמעדכן את updated_at לעכשיו
+    await raw_conn.execute("ALTER TABLE jobs DISABLE TRIGGER update_jobs_updated_at")
+    await raw_conn.execute("UPDATE jobs SET updated_at = NOW() - INTERVAL '200 days'")
+
+    assert await clear() == 2
+    assert await _urls(raw_conn) == {submitted}
+
+
 async def test_rejected_job_survives_clear_history_over_http(db, raw_conn):
     await _job()
     await repo.update_user_action(URL, "applied")

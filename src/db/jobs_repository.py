@@ -589,7 +589,8 @@ async def application_stats() -> dict:
     נספרות רק משרות שעכשיו ב-APPLIED_STATUSES. ההגשה הנוכחית = האירועים מאז החזרה האחרונה ל-pending, כמו
     applied_at: ביטול של "הגשתי" מוחק גם את מה שנרשם לפניו.
     - reached_*: הגיעה אי פעם לשלב בהגשה הזו, או נמצאת בו עכשיו. כל שלב נספר לבד: ראיון בלי שיחת טלפון
-      לא נספר ב-reached_phone_screen. responded_positive = הגיעה לאחד מהם, גם אם נדחתה אחר כך.
+      לא נספר ב-reached_phone_screen. סטטוס שתוקן אחורה (interview -> applied) עדיין נספר; רק חזרה
+      ל-pending מאפסת. responded_positive = הגיעה לאחד מהם, גם אם נדחתה אחר כך.
     - הציון: ברגע ההגשה (האירוע הראשון). משרה שהוגשה בלי ציון -> unknown.
     - median_days_to_response: רק הגשה שהתחילה ב-applied אמיתי. backfill לא נספר, כי הזמנים שלו משוערים, וגם לא
       משרה שסומנה ישר כדחייה / ראיון, כי לא ידוע מתי הוגשה.
@@ -1200,9 +1201,11 @@ async def auto_archive_stale_feed_jobs(days: int = 7) -> int:
 
 
 # T58: ניקוי הארכיון (ידני ואוטומטי) לא מוחק הגשה: דחייה וללא מענה נכנסות לארכיון, והן הזיכרון של מה
-# שהוגש. NULL נחשב pending ונמחק. הגשה נמחקת רק במחיקה מפורשת של המשרה (delete_job_by_url).
+# שהוגש. applied_at: גם משרה שהוגשה ואחר כך סומנה not_relevant נשארת ("הגשתי" שבוטל מאפס אותו, ונמחק).
+# NULL נחשב pending ונמחק. הגשה נמחקת רק במחיקה מפורשת של המשרה (delete_job_by_url).
 _NOT_APPLIED_SQL = (
-    f"COALESCE(application_status, 'pending') NOT IN ({', '.join(repr(s) for s in APPLIED_STATUSES)})"
+    f"COALESCE(application_status, 'pending') NOT IN ({', '.join(repr(s) for s in APPLIED_STATUSES)}) "
+    "AND applied_at IS NULL"
 )
 
 
