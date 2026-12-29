@@ -96,7 +96,7 @@ test('applicationMeta: outcome, when it happened, and when it was submitted (onc
   assert.deepEqual(app.applicationMeta(MIX[3], NOW), ['דחייה', 'לפני 5 ימים', 'הוגש 29 בנוב׳']);
   assert.deepEqual(app.applicationMeta(MIX[0], NOW), ['הוגש', 'לפני 3 ימים']);
   assert.deepEqual(app.applicationMeta(job({ application_status: 'interview', is_archived: true, applied_at: daysAgo(4), updated_at: daysAgo(1) }), NOW),
-    ['ראיון', 'אתמול', 'הוגש לפני 4 ימים', 'לא בלוח']);
+    ['ראיון', 'אתמול', 'הוגש לפני 4 ימים']);
   assert.deepEqual(app.applicationMeta(job({ application_status: 'rejected' }), NOW), ['דחייה']);
 });
 

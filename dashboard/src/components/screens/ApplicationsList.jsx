@@ -19,6 +19,7 @@ export const OutcomeIcon = ({ status, size = 13 }) => {
 const Row = ({ job, now, onOpen, onReturnToBoard }) => {
   const { title, sub, titleIsUrl } = jobHeading(job);
   const [label, ...rest] = applicationMeta(job, now);
+  if (!onReturnToBoard && isOffBoard(job)) rest.push('לא בלוח');
   return (
     <div className="flex items-center gap-2 pe-5 max-sm:pe-3 hover:bg-hover">
       <button type="button" onClick={() => onOpen(job)} className="flex-1 min-w-0 min-h-[60px] flex items-center gap-4 max-sm:gap-2.5 ps-5 max-sm:ps-3 py-2.5 text-start active:bg-line/60 focus-visible:-outline-offset-2">
@@ -32,9 +33,9 @@ const Row = ({ job, now, onOpen, onReturnToBoard }) => {
           </span>
         </span>
       </button>
-      {onReturnToBoard && isOffBoard(job) && (
-        <Button size="sm" variant="secondary" className="max-sm:min-w-11 max-sm:justify-center" onClick={() => onReturnToBoard(job)} aria-label={`החזרה ללוח: ${title}`}>
-          <Columns3 size={15} aria-hidden /><span className="max-sm:hidden">החזרה ללוח</span>
+      {onReturnToBoard && (
+        <Button size="sm" variant="secondary" onClick={() => onReturnToBoard(job)} aria-label={`החזרה ללוח: ${title}`}>
+          <Columns3 size={15} aria-hidden />ללוח
         </Button>
       )}
     </div>
@@ -42,7 +43,7 @@ const Row = ({ job, now, onOpen, onReturnToBoard }) => {
 };
 
 // כל הגשה, פתוחה או סגורה (T59). לחיצה פותחת את דף המשרה המשותף, וחזרה מובילה לכאן.
-// resetKey: מעבר בין סינונים מחליף את השורות מיד, בלי אנימציית יציאה
+// onReturnToBoard: כפתור בכל שורה, ברשימה של מה שהורד מהלוח. resetKey: מעבר בין סינונים מחליף את השורות מיד, בלי אנימציית יציאה
 const ApplicationsList = ({ jobs, now, onOpen, onReturnToBoard, resetKey }) => {
   const rows = useExitingItems(jobs, jobKey, resetKey);
   return (

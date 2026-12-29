@@ -63,7 +63,6 @@ export const applicationMeta = (job, now = Date.now()) => {
     applicationLabel(job),
     waiting ? submitted || relativeTime(job.updated_at, now) : relativeTime(job.updated_at, now),
     !waiting && submitted && `הוגש ${submitted}`,
-    isOffBoard(job) && 'לא בלוח',
   ].filter(Boolean);
 };
 

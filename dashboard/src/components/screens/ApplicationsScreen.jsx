@@ -42,7 +42,7 @@ const AppCard = ({ job, now, onOpen, onUpdateStatus }) => {
       <AgentSentMark job={job} />
       <AgentNote job={job} now={now} compact />
       <div className="flex items-center gap-1.5 touch:gap-2">
-        <span className="flex-1 min-w-0 text-[13px] text-ink-2 truncate">
+        <span className="flex-1 min-w-0 text-[13px] text-ink-2 leading-snug">
           {sinceLabel(job, now)}{!next && ' · השלב האחרון'}
         </span>
         {next && (
@@ -118,7 +118,7 @@ const ApplicationsScreen = ({ jobs, allJobs, applications, now, loading, onUpdat
     );
   }
 
-  const showAll = <Button variant="secondary" onClick={() => setOutcome('all')}><ListChecks size={16} aria-hidden />לכל ההגשות · <span className="num">{counts.all}</span></Button>;
+  const showAll = <Button variant="secondary" onClick={() => setOutcome('all')}><ListChecks size={16} aria-hidden />{`לכל ההגשות · ${counts.all}`}</Button>;
   return (
     <div className="px-7 max-sm:px-4 py-5 max-sm:py-4 flex flex-col gap-4">
       {!searching && <ApplicationsSummary jobs={allJobs} applications={applications} loading={loading} />}
@@ -150,7 +150,6 @@ const ApplicationsScreen = ({ jobs, allJobs, applications, now, loading, onUpdat
           jobs={sortApplications(inOutcome(outcome), outcome)}
           now={now}
           onOpen={onOpenJob}
-          onReturnToBoard={returnToBoard}
           resetKey={outcome}
         />
       ) : (

@@ -45,9 +45,9 @@ npm run build     # dist/: השרת מגיש אותה ב-/ (ראו DASHBOARD_DIR
 | `src/constants/jobStatus.js` | סטטוסי הצינור. כל ערך ב-`JOB_STATUSES` (`src/db/postgres.py`) חייב להופיע כאן בדיוק בקבוצה אחת ועם תווית |
 | `src/constants/statusConfig.js` | סטטוס ההגשה (`application_status`): זהה ל-`ApplicationStatus` בשרת |
 | `src/styles/tokens.css` | טוקני העיצוב: צבעים, מרווחים, ערכת בהיר וכהה (`data-theme`) |
-| `src/utils/` | לוגיקה טהורה בלי React (`apiErrors.js`, `queueView.js`, `jobView.js` ועוד), שנבדקת ב-Node |
+| `src/utils/` | לוגיקה טהורה בלי React (`apiErrors.js`, `queueView.js`, `jobView.js`, `applications.js` = מה נחשב הגשה, ועוד), שנבדקת ב-Node |
 | `src/components/screens/` | המסכים (סקירה, לבדיקה, הגשות, קליטה, ארכיון, פרופיל) |
-| `src/hooks/` | `useJobActions`, `useToast`, `useConfirm`, `useMediaQuery` |
+| `src/hooks/` | `useJobActions`, `useApplicationStats`, `useToast`, `useConfirm`, `useMediaQuery` |
 
 ## כללים
 

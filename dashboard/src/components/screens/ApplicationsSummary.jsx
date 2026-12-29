@@ -49,11 +49,6 @@ const ApplicationsSummary = ({ jobs, applications, loading }) => {
     );
   }
 
-  const facts = [
-    `${view.waiting} עוד ממתינות`,
-    view.median && `תשובה ראשונה אחרי ${view.median} (חציון)`,
-  ].filter(Boolean);
-
   return (
     <section aria-labelledby="summary-h" className="bg-surface rounded-lg shadow-[0_0_0_1px_var(--line)]">
       <h2 id="summary-h" className="sr-only">סיכום ההגשות</h2>
@@ -68,7 +63,7 @@ const ApplicationsSummary = ({ jobs, applications, loading }) => {
           {view.answerRate === null
             ? <>אחוז מענה: {SMALL_SAMPLE_TEXT}</>
             : <strong className="font-semibold text-ink">{view.answerRate}% מענה</strong>}
-          {facts.map((f) => <React.Fragment key={f}> · <bdi>{f}</bdi></React.Fragment>)}
+          {' · '}{view.waiting} ממתינות
         </p>
         <button
           type="button"
@@ -88,6 +83,7 @@ const ApplicationsSummary = ({ jobs, applications, loading }) => {
           </div>
           <p className="text-xs text-ink-3 leading-relaxed">
             נענו: בשיחה, בראיון או נדחו. "הגיעו לשיחה" כולל ראיון, וגם מה שנדחה אחר כך.
+            {view.median && ` התשובה הראשונה מגיעה אחרי ${view.median} (חציון).`}
             {view.withdrawn > 0 && ` לא נספר: ${view.withdrawn} שוויתרת עליהן.`}
           </p>
         </div>

@@ -260,8 +260,9 @@ const IntakeScreen = ({ jobs, pendingJobs, runJobs, now, onJobAdded, onOpenJob }
 
   const retry = async (url) => {
     setBusyUrl(url);
-    await handleRetry(url);
+    const sent = await handleRetry(url);
     setBusyUrl(null);
+    return sent;
   };
   // T59: סריקה מחדש מוחקת את המשרה ומוסיפה אותה מחדש. הגשה לא נמחקת כך לעולם, ומשרה שלא ברשימה
   // שנטענה (אולי הוגשה) רק באישור מפורש. הבדיקה חוזרת בלחיצה, מול הרשימה העדכנית
@@ -281,8 +282,7 @@ const IntakeScreen = ({ jobs, pendingJobs, runJobs, now, onJobAdded, onOpenJob }
     handleDismissDuplicate(link.url);
   };
   const retryApplied = async (dup, url) => {
-    await retry(url);
-    handleDismissDuplicate(dup.url);
+    if (await retry(url)) handleDismissDuplicate(dup.url);
   };
   const remove = async (job) => {
     const submitted = rescanPlan(jobs, job).kind === 'applied';

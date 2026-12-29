@@ -464,7 +464,8 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
           label="עוד פעולות"
           align="end"
           placement="up"
-          triggerClassName={`h-10 touch:h-11 inline-flex items-center justify-center gap-1.5 px-3 rounded-md border border-line-strong bg-surface text-sm font-medium text-ink-2 hover:bg-hover ${secondaryStacked ? stackedCls : 'max-sm:ms-auto'}`}
+          className={secondaryStacked ? '' : 'max-sm:ms-auto'} // בקצה השורה גם בלי "לאתר המשרה": אחרת התפריט נחתך
+          triggerClassName={`h-10 touch:h-11 inline-flex items-center justify-center gap-1.5 px-3 rounded-md border border-line-strong bg-surface text-sm font-medium text-ink-2 hover:bg-hover ${secondaryStacked ? stackedCls : ''}`}
           trigger={<><MoreHorizontal size={18} aria-hidden /><span aria-hidden>עוד</span></>}
         >
           {(close) => (

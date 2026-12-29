@@ -81,7 +81,7 @@ export const EmptyState = ({ icon: Icon, tone = 'neutral', title, children, acti
 );
 
 // ---------- Menu: תפריט נפתח קטן, נסגר ב-Esc / קליק בחוץ ----------
-export const Menu = ({ label, trigger, children, align = 'end', placement = 'down', triggerClassName = '' }) => {
+export const Menu = ({ label, trigger, children, align = 'end', placement = 'down', className = '', triggerClassName = '' }) => {
   const [open, setOpen] = useState(false);
   const root = useRef(null);
   useEffect(() => {
@@ -106,7 +106,7 @@ export const Menu = ({ label, trigger, children, align = 'end', placement = 'dow
     items[next]?.focus();
   };
   return (
-    <div ref={root} className="relative" onClick={(e) => e.stopPropagation()}>
+    <div ref={root} className={`relative ${className}`} onClick={(e) => e.stopPropagation()}>
       <button
         type="button"
         aria-haspopup="menu"

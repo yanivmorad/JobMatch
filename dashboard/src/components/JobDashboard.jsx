@@ -344,7 +344,7 @@ const Dashboard = () => {
   const subtitles = {
     dashboard: `${syncedLabel}${hasProcessing ? ' · מתעדכן כל 5 שניות' : ''}`,
     active: `${activeJobs.length} משרות מחכות להחלטה${recommendedCount ? ` · ${recommendedCount} מומלצות להגשה` : ''}${filtered}`,
-    applied: s ? `${appliedJobs.length} הגשות${filtered}` : `${openCount} פתוחות מתוך ${allApplications.length} הגשות`,
+    applied: s ? `${appliedJobs.length === 1 ? 'הגשה אחת' : `${appliedJobs.length} הגשות`}${filtered}` : `${openCount} פתוחות מתוך ${allApplications.length} הגשות`,
     add: 'מדביקים הודעות או קישורים. המערכת מוצאת את המשרות ומנתחת כל אחת מהן.',
     history: `משרות שלא הגשת אליהן. אפשר להחזיר כל אחת לבדיקה.${filtered}`,
     profile: 'על זה הניתוח נשען. שינוי משפיע רק על משרות שינותחו מעכשיו.',
