@@ -14,6 +14,7 @@
 """
 import argparse
 import re
+import statistics
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -44,6 +45,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# סטטוסים שמשמעותם "הוגש" (כמו APPLIED_STATUSES בשרת)
+APPLIED = ("applied", "phone_screen", "interview", "rejected", "ghosted")
+
 _STARTED = time.time()
 JOBS: Dict[int, Dict[str, Any]] = {}
 PROFILE: Dict[str, Dict[str, Any]] = {}
@@ -59,7 +63,8 @@ def _iso(dt: Optional[datetime]) -> Optional[str]:
     return dt.isoformat() if dt else None
 
 
-def _analysis(score: int, prob: int, rec: str, summary: str, blockers: List[str], gaps: List[str]) -> dict:
+def _analysis(score: int, prob: int, rec: str, summary: str, blockers: List[str], gaps: List[str], **market) -> dict:
+    """market: השדות של T64 (salary_quote, conditions, career_step, career_step_reason). בלעדיהם: ברירות המחדל."""
     return {
         "suitability_score": score,
         "acceptance_probability": prob,
@@ -67,7 +72,9 @@ def _analysis(score: int, prob: int, rec: str, summary: str, blockers: List[str]
         "showstoppers": blockers,
         "gap_analysis": gaps,
         "job_summary_hebrew": summary,
-        "formatted_message": f"*{summary}*\nציון התאמה: {score}\nסיכוי קבלה: {prob}%",
+        "formatted_message": f"*{summary}*\nציון התאמה: {score}\nסיכוי לראיון: {prob}%",
+        "salary_quote": None, "conditions": [], "career_step": "unclear", "career_step_reason": None,
+        **market,
     }
 
 
@@ -96,12 +103,15 @@ def _add(url: str, status: str, company: str, title: str, *, days_ago: float = 0
         "agent_note": None,
         "agent_updated_at": None,
         "agent_reason": None,
+        "is_discovery": source == "discovery",
+        "agent_apply_approved": False,
         "created_at": _iso(created),
         "updated_at": _iso(created),
         "scraped_at": _iso(created) if status not in ("NEW", "PENDING_RESOLVE", "RESOLVING", "FAILED_RESOLVE") else None,
         "analyzed_at": _iso(created) if status == "COMPLETED" else None,
         "full_description": description or f"תיאור משרה פיקטיבי עבור {title} ב-{company}.\nדרישות: ניסיון, עבודת צוות, אנגלית.",
         "_analysis": analysis,
+        "_events": [],
         "_final": status,
         "_anim_t0": None,
     }
@@ -113,31 +123,134 @@ def _add(url: str, status: str, company: str, title: str, *, days_ago: float = 0
     return job
 
 
+def _set_status(job: dict, status: str, source: str = "user", days_ago: float = 0) -> None:
+    """משנה את סטטוס ההגשה ורושם אירוע (T58), כמו הטריגר בשרת: אותו סטטוס שוב לא נרשם."""
+    if job["application_status"] != status:
+        job["_events"].append({
+            "from_status": job["application_status"], "to_status": status,
+            "score": (job["_analysis"] or {}).get("suitability_score"), "source": source,
+            "created_at": _iso(_now() - timedelta(days=days_ago)),
+        })
+    job["application_status"] = status
+
+
+def _history(job: dict, *steps) -> dict:
+    """ההיסטוריה של הגשה בנתוני הדוגמה: (סטטוס, source, לפני כמה ימים), מהישן לחדש. האחרון = הסטטוס הנוכחי."""
+    job["application_status"] = "pending"
+    for status, source, days_ago in steps:
+        _set_status(job, status, source, days_ago)
+    return job
+
+
+# --- משרות נבחרות (T61): אותו מבנה כמו ב-src/models/discovery_models.py ---
+
+DISCOVERY: Dict[str, Any] = {}
+_MOCK_RUN_SECONDS = 5
+_MOCK_MAX_COMPANIES = 60
+_MOCK_BOARDS = {  # host -> פלטפורמה. המוק לא בודק את הלוח באמת
+    "boards.greenhouse.io": "greenhouse", "job-boards.greenhouse.io": "greenhouse", "jobs.lever.co": "lever",
+    "jobs.ashbyhq.com": "ashby", "jobs.smartrecruiters.com": "smartrecruiters", "careers.smartrecruiters.com": "smartrecruiters",
+    "www.comeet.com": "comeet",
+}
+
+
+def _role(title, tier, chance, terms, why, evidence=None, gap=None) -> dict:
+    return {"title": title, "search_terms": terms, "evidence": evidence, "why": why, "gap": gap, "tier": tier, "chance": chance}
+
+
+def _seed_discovery(good: dict, mid: dict) -> None:
+    now = _now()
+
+    def company(cid, name, platform, open_count, matched, error=None, active=True, ok_hours=6):
+        return {"id": cid, "name": name, "platform": platform, "active": active, "open_count": open_count,
+                "matched_count": matched, "last_ok_at": _iso(now - timedelta(hours=ok_hours)) if ok_hours else None, "last_error": error,
+                "_key": name.lower()}
+
+    def pick(pid, cid, title, state, chance, interest, reason, *, hours, skip=None, step="parallel", job=None, location="תל אביב, ישראל"):
+        name = DISCOVERY["companies"][cid]["name"]
+        return {"id": pid, "company_id": cid, "company": name, "title": title, "location": location,
+                "url": f"https://example-jobs.test/board/{pid}", "published_at": _iso(now - timedelta(days=2, hours=hours)),
+                "first_seen_at": _iso(now - timedelta(hours=hours)), "decided_at": _iso(now - timedelta(hours=hours)),
+                "state": state, "skip_reason": skip, "chance": chance, "interest": interest, "career_step": step,
+                "reason": reason, "_job": job}
+
+    DISCOVERY.clear()
+    DISCOVERY.update({
+        "settings": {"enabled": True, "include": ["Customer Success"], "exclude": ["Intern", "סטודנט"], "locations": ["ישראל"],
+                     "allow_remote": True, "daily_limit": 5, "roles": ["מנהל/ת הצלחת לקוחות"]},
+        "suggested": [
+            _role("מנהל/ת הצלחת לקוחות", "core", 65, ["Customer Success Manager", "CSM", "מנהל הצלחת לקוחות"],
+                  "עבד/ה מול לקוחות עסקיים וליווה/תה הטמעות.", "ליווי לקוחות בהטמעת המערכת"),
+            _role("מהנדס/ת פתרונות", "adjacent", 45, ["Solutions Engineer", "Sales Engineer", "מהנדס פתרונות"],
+                  "רקע טכני ועבודה מול לקוחות.", "חיבור API של לקוחות", "ניסיון במכירה טכנית"),
+            _role("מנהל/ת מוצר", "stretch", 25, ["Product Manager", "מנהל מוצר"], "מכיר/ה את הלקוחות ואת המוצר.", None,
+                  "אין ניסיון בהובלת מוצר"),
+        ],
+        "suggested_at": _iso(now - timedelta(days=3)),
+        "companies": {c["id"]: c for c in (
+            company(1, "חברת אלמוג", "greenhouse", 42, 4), company(2, "חברת ברקת", "comeet", 17, 2),
+            company(3, "חברת גלעד", "ashby", None, None, "הלוח לא נמצא. ייתכן שהחברה עברה למערכת אחרת.", ok_hours=0),
+            company(4, "חברת דולב", "lever", 88, 0, active=False, ok_hours=70))},
+        "run_at": time.time() - 6 * 3600, "run_seconds": 90,
+        "counts": {"scanned": 59, "new": 6, "matched": 6, "selected": 2}, "error": None,
+        "note": "2 משרות מחכות להרצה הבאה.",
+    })
+    cs = _add("https://example-jobs.test/board/1", "COMPLETED", "חברת אלמוג", "Customer Success Manager", days_ago=0.25,
+              source="discovery", analysis=good)
+    ob = _add("https://example-jobs.test/board/2", "COMPLETED", "חברת ברקת", "Onboarding Manager", days_ago=1.2,
+              source="discovery", analysis=mid)
+    ob["agent_apply_approved"] = True
+    waiting = _add("https://example-jobs.test/board/3", "WAITING_FOR_AI", "חברת אלמוג", "Technical Account Manager",
+                   days_ago=0.24, source="discovery")
+    DISCOVERY["picks"] = [
+        pick(1, 1, "Customer Success Manager", "selected", 72, 85, "ניסיון ישיר בליווי לקוחות", hours=6, step="upgrade", job=cs["id"]),
+        pick(3, 1, "Technical Account Manager", "selected", 61, 70, "רקע טכני ולקוחות", hours=6, job=waiting["id"]),
+        pick(2, 2, "Onboarding Manager", "selected", 58, 60, "הטמעות דומות", hours=29, job=ob["id"]),
+        pick(4, 2, "Implementation Specialist", "selected", 55, 50, "המשרה נמחקה מהרשימה שלך", hours=100, step="step_down"),
+        pick(5, 1, "Director of Customer Success", "skipped", 25, 80, "נדרשות 7 שנות ניהול צוות", hours=6, skip="blocker", step="upgrade"),
+        pick(6, 1, "Enterprise CSM, DACH", "skipped", 22, 40, "נדרשת גרמנית ברמת שפת אם", hours=6, skip="low_chance"),
+        pick(7, 2, "Customer Support Representative", "skipped", 80, 20, "משמרות, זוטר מהתפקיד הנוכחי", hours=6, skip="low_interest", step="step_down"),
+        pick(8, 1, "CS Operations Manager", "new", 52, 55, "מתאימה, היו טובות ממנה", hours=6, skip="over_limit"),
+        pick(9, 2, "Customer Success Lead", "new", None, None, "לא דורגה: חסרה בתשובת המודל", hours=6, skip="unranked", step=None, location=None),
+        pick(10, 2, "Customer Success Engineer", "skipped", None, None, "כבר נמצאת אצלך", hours=30, skip="duplicate", step=None),
+    ]
+
+
 def _seed() -> None:
     JOBS.clear()
     PROFILE.clear()
     AGENT_TOKENS.clear()
     global _next_id
     _next_id = 1
-    good = _analysis(88, 72, "להגיש", "משרת פיתוח Backend בחברת מוצר, התאמה גבוהה לניסיון.", [], ["ניסיון ב-Kubernetes"])
-    mid = _analysis(61, 40, "להגיש", "תפקיד מעורב: חצי פיתוח וחצי תמיכה.", [], ["ניסיון ניהולי", "Go"])
+    good = _analysis(88, 72, "להגיש", "משרת פיתוח Backend בחברת מוצר, התאמה גבוהה לניסיון.", [], ["ניסיון ב-Kubernetes"],
+                     salary_quote="28,000-34,000 ₪", conditions=["היברידי, 3 ימים במשרד", "קרן השתלמות", "אופציות"],
+                     career_step="upgrade", career_step_reason="אחריות על צוות קטן, לעומת תפקיד בלי ניהול היום.")
+    mid = _analysis(61, 40, "להגיש", "תפקיד מעורב: חצי פיתוח וחצי תמיכה.", [], ["ניסיון ניהולי", "Go"],
+                    conditions=["משרה מלאה מהמשרד"],
+                    career_step="parallel", career_step_reason="אותו דרג ותחומי אחריות דומים.")
     bad = _analysis(32, 8, "לא להגיש", "דורש 8 שנות ניסיון ותואר שני.", ["8 שנות ניסיון"], ["תואר שני", "ניסיון ניהולי"])
     # מנותחות, ממתינות להחלטה
     _add("https://example-jobs.test/jobs/1001", "COMPLETED", "אלפא טק", "מפתח/ת Backend", days_ago=1, analysis=good)
     _add("https://example-jobs.test/jobs/1002", "COMPLETED", "בטא סיסטמס", "מפתח/ת Full Stack", days_ago=2, analysis=mid)
     _add("https://example-jobs.test/jobs/1003", "COMPLETED", "גמא דאטה", "מהנדס/ת נתונים בכיר/ה", days_ago=3, analysis=bad)
     # הוגשו: אחת טרייה, אחת ישנה (מעל 14 יום) ללא עדכון, אחת בראיון
-    _add("https://example-jobs.test/jobs/1004", "COMPLETED", "דלתא סופט", "מפתח/ת Python", days_ago=5, analysis=good,
-         application_status="applied", user_action="applied", applied_days_ago=3, archived=True)
-    _add("https://example-jobs.test/jobs/1005", "COMPLETED", "אפסילון", "מפתח/ת Node.js", days_ago=30, analysis=good,
-         application_status="applied", user_action="applied", applied_days_ago=21, archived=True)
-    _add("https://example-jobs.test/jobs/1006", "COMPLETED", "זטא לבס", "מהנדס/ת תוכנה", days_ago=12, analysis=good,
-         application_status="interview", user_action="applied", applied_days_ago=9, archived=True)
+    _history(_add("https://example-jobs.test/jobs/1004", "COMPLETED", "דלתא סופט", "מפתח/ת Python", days_ago=5,
+                  analysis=good, user_action="applied", applied_days_ago=3, archived=True), ("applied", "user", 3))
+    _history(_add("https://example-jobs.test/jobs/1005", "COMPLETED", "אפסילון", "מפתח/ת Node.js", days_ago=30,
+                  analysis=good, user_action="applied", applied_days_ago=21, archived=True), ("applied", "backfill", 21))
+    _history(_add("https://example-jobs.test/jobs/1006", "COMPLETED", "זטא לבס", "מהנדס/ת תוכנה", days_ago=12,
+                  analysis=good, user_action="applied", applied_days_ago=9, archived=True),
+             ("applied", "agent", 9), ("phone_screen", "agent", 5), ("interview", "user", 1))
     rejected = _add("https://example-jobs.test/jobs/1007", "COMPLETED", "אתא רשת", "מפתח/ת Frontend", days_ago=20,
-                    analysis=mid, application_status="rejected", user_action="applied", applied_days_ago=15, archived=True)
+                    analysis=mid, user_action="applied", applied_days_ago=15, archived=True)
+    _history(rejected, ("applied", "user", 15), ("rejected", "agent", 2))
     # דחייה שסוכן חיצוני (Manus) מצא במייל ועדכן (T37)
     rejected["agent_note"] = f"{(_now() - timedelta(days=2)).date().isoformat()}: מייל דחייה ממחלקת הגיוס של אתא רשת"
     rejected["agent_updated_at"] = _iso(_now() - timedelta(days=2))
+    # ללא מענה: התחזוקה היומית סימנה אחרי 30 יום (T58)
+    _history(_add("https://example-jobs.test/jobs/1010", "COMPLETED", "כף נתונים", "מפתח/ת Backend", days_ago=50,
+                  analysis=bad, user_action="applied", applied_days_ago=45, archived=True),
+             ("applied", "user", 45), ("ghosted", "auto", 15))
     # משרה שהסוכן מצא בעצמו ושלח (T43): עוד לא הוגשה, עם ההסבר שלו (agent_reason, T44)
     found = _add("https://example-jobs.test/jobs/1009", "COMPLETED", "יוד ענן", "מהנדס/ת Platform", days_ago=0.2,
                  analysis=good, source="agent")
@@ -163,6 +276,7 @@ def _seed() -> None:
     dup = _add("https://example-jobs.test/jobs/1001?ref=dup", "DUPLICATE", "אלפא טק", "מפתח/ת Backend", days_ago=0.5,
                error_log="משרה כפולה")
     dup["source_url"] = "https://example-jobs.test/jobs/1001"
+    _seed_discovery(good, mid)
     # ידנית
     _add("manual://seed-1", "COMPLETED", "מו חברה", "משרה ידנית", days_ago=4, source="manual", analysis=mid)
     PROFILE["resume"] = {"content": "קורות חיים פיקטיביים.\nמפתח/ת תוכנה, 5 שנות ניסיון ב-Python וב-React.", "updated_at": _iso(_now() - timedelta(days=2))}
@@ -347,7 +461,58 @@ def get_job(job_id: int):
     if not job:
         raise _not_found()
     _tick(job)
-    return _public(job, True)
+    return {**_public(job, True), "events": job["_events"]}
+
+
+def _stats_group(jobs: List[dict]) -> dict:
+    """השורה של by_score / by_source: כמה הוגשו, כמה הגיעו לשיחה או ראיון, כמה נדחו וכמה בלי מענה."""
+    return {
+        "total": len(jobs),
+        "responded_positive": sum(_reached(j, "phone_screen") or _reached(j, "interview") for j in jobs),
+        "rejected": sum(j["application_status"] == "rejected" for j in jobs),
+        "no_response": sum(j["application_status"] == "ghosted" for j in jobs),
+    }
+
+
+def _reached(job: dict, status: str) -> bool:
+    return any(e["to_status"] == status for e in job["_events"])
+
+
+def _score_band(job: dict) -> str:
+    score = job["_events"][0]["score"] if job["_events"] else None
+    return "unknown" if score is None else "80+" if score >= 80 else "60-79" if score >= 60 else "<60"
+
+
+def _response_days(job: dict) -> Optional[float]:
+    """ימים מההגשה עד התגובה הראשונה. backfill = זמן משוער, לא נספר."""
+    events = job["_events"]
+    answer = next((e for e in events if e["to_status"] in ("phone_screen", "interview", "rejected")), None)
+    if not answer or events[0]["to_status"] != "applied" or events[0]["source"] == "backfill":
+        return None
+    return (datetime.fromisoformat(answer["created_at"]) - datetime.fromisoformat(events[0]["created_at"])).total_seconds() / 86400
+
+
+# T58: אותו מבנה כמו application_stats בשרת, בחישוב פשוט (בלי הטיפול של השרת בהגשה שבוטלה והוגשה שוב)
+@app.get("/api/applications/stats")
+def application_stats():
+    jobs = [j for j in JOBS.values() if j["application_status"] in APPLIED]
+    days = [d for d in map(_response_days, jobs) if d is not None]
+    month_ago = _iso(_now() - timedelta(days=30))
+    sources = sorted({j["source"] for j in jobs}, key=lambda s: (-sum(j["source"] == s for j in jobs), s))
+    totals = _stats_group(jobs)
+    return {
+        "total": totals["total"],
+        "open": totals["total"] - totals["rejected"] - totals["no_response"],
+        "no_response": totals["no_response"],
+        "rejected": totals["rejected"],
+        "reached_phone_screen": sum(_reached(j, "phone_screen") for j in jobs),
+        "reached_interview": sum(_reached(j, "interview") for j in jobs),
+        "last_30_days": sum(bool(j["applied_at"]) and j["applied_at"] >= month_ago for j in jobs),
+        "median_days_to_response": round(statistics.median(days), 1) if days else None,
+        "by_score": [{"band": b, **_stats_group([j for j in jobs if _score_band(j) == b])}
+                     for b in ("80+", "60-79", "<60", "unknown")],
+        "by_source": [{"source": s, **_stats_group([j for j in jobs if j["source"] == s])} for s in sources],
+    }
 
 
 @app.post("/api/jobs/url")
@@ -404,22 +569,28 @@ def update_action(body: ActionBody):
         raise _not_found()
     if body.action not in ("applied", "ignored", "archive", "none"):
         raise HTTPException(422, detail="invalid action")
+    if body.action == "archive" and job["application_status"] in APPLIED:  # הגשה: רק לארכיון, כמו בשרת (T58)
+        job["is_archived"], job["updated_at"] = True, _iso(_now())
+        return {"message": "Status updated successfully"}
     job["user_action"] = body.action
     job["is_archived"] = body.action != "none"
     job["agent_note"] = job["agent_updated_at"] = None  # agent_reason נשאר (T44)
     if body.action == "applied":
-        job["application_status"], job["applied_at"] = "applied", _iso(_now())
+        _set_status(job, "applied")
+        job["applied_at"] = _iso(_now())
     elif body.action == "ignored":
-        job["application_status"] = "not_relevant"
+        _set_status(job, "not_relevant")
     elif body.action == "none":
-        job["application_status"], job["applied_at"] = "pending", None
+        _set_status(job, "pending")
+        job["applied_at"] = None
     job["updated_at"] = _iso(_now())
     return {"message": "Status updated successfully"}
 
 
 @app.delete("/api/history")
 def clear_history():
-    gone = [i for i, j in JOBS.items() if j["is_archived"]]
+    # הגשות נשארות, כמו בשרת (T58)
+    gone = [i for i, j in JOBS.items() if j["is_archived"] and j["application_status"] not in APPLIED and not j["applied_at"]]
     for i in gone:
         del JOBS[i]
     return {"message": "History cleared from SQL", "deleted": len(gone)}
@@ -461,10 +632,12 @@ def update_job_status(body: StatusBody):
     job = _by_url(body.url)
     if not job:
         raise _not_found()
-    job["application_status"] = body.status
+    _set_status(job, body.status)
     job["agent_note"] = job["agent_updated_at"] = None  # שינוי ידני מאפס את הערת הסוכן, כמו בשרת. agent_reason נשאר
     if body.status == "applied" and not job["applied_at"]:
         job["applied_at"] = _iso(_now())
+    elif body.status == "pending":
+        job["applied_at"] = None
     if body.is_archived is not None:
         job["is_archived"] = body.is_archived
     job["updated_at"] = _iso(_now())
@@ -480,6 +653,197 @@ def update_job_manually(job_id: int, content: str = Body(..., embed=True)):
     _restart(job)
     job["_anim_t0"] -= 2 * STEP_SECONDS
     return {"status": "success", "message": "Job moved to AI analysis"}
+
+
+# --- משרות נבחרות (T61) ---
+
+class DiscoverySettingsBody(BaseModel):
+    enabled: Optional[bool] = None
+    include: Optional[List[str]] = Field(None, max_length=30)
+    exclude: Optional[List[str]] = Field(None, max_length=30)
+    locations: Optional[List[str]] = Field(None, max_length=20)
+    allow_remote: Optional[bool] = None
+    daily_limit: Optional[int] = Field(None, ge=1, le=10)
+    roles: Optional[List[str]] = Field(None, max_length=20)
+
+
+class CompanyBody(BaseModel):
+    url: str = Field(..., min_length=1, max_length=2048)
+    name: Optional[str] = Field(None, max_length=100)
+
+
+class ActiveBody(BaseModel):
+    active: bool
+
+
+class ApprovalBody(BaseModel):
+    approved: bool
+
+
+def _hidden(item: dict) -> dict:
+    return {k: v for k, v in item.items() if not k.startswith("_")}
+
+
+def _discovery_roles() -> List[dict]:
+    chosen = DISCOVERY["settings"]["roles"]
+    return [{**r, "selected": r["title"] in chosen} for r in DISCOVERY["suggested"]]
+
+
+def _discovery_running() -> bool:
+    return time.time() - DISCOVERY["run_at"] < DISCOVERY["run_seconds"]
+
+
+def _discovery_blocked() -> Optional[str]:
+    settings = DISCOVERY["settings"]
+    if not settings["enabled"]:
+        return "disabled"
+    if not settings["include"] and not settings["roles"]:
+        return "no_terms"
+    return None if any(c["active"] for c in DISCOVERY["companies"].values()) else "no_companies"
+
+
+@app.get("/api/discovery")
+def get_discovery():
+    started = datetime.fromtimestamp(DISCOVERY["run_at"], timezone.utc)
+    running, blocked = _discovery_running(), _discovery_blocked()
+    day_ago = _iso(_now() - timedelta(hours=12))
+    return {
+        "settings": DISCOVERY["settings"], "roles": _discovery_roles(), "roles_suggested_at": DISCOVERY["suggested_at"],
+        "companies": [_hidden(c) for c in DISCOVERY["companies"].values()], "max_companies": _MOCK_MAX_COMPANIES,
+        "last_run": {"started_at": _iso(started),
+                     "finished_at": None if running else _iso(started + timedelta(seconds=DISCOVERY["run_seconds"])),
+                     **DISCOVERY["counts"], "error": DISCOVERY["error"], "note": DISCOVERY["note"]},
+        "next_run_at": None if blocked else _iso(max(started + timedelta(hours=20), _now())),
+        "running": running, "blocked_by": blocked,
+        "selected_today": sum(p["state"] == "selected" and p["decided_at"] > day_ago for p in DISCOVERY["picks"]),
+    }
+
+
+@app.put("/api/discovery/settings")
+def update_discovery_settings(body: DiscoverySettingsBody):
+    changes = body.model_dump(exclude_unset=True)
+    if any(v is None for v in changes.values()):
+        raise HTTPException(422, detail="ערך חסר")
+    unknown = set(changes.get("roles", [])) - {r["title"] for r in DISCOVERY["suggested"]}
+    if unknown:
+        raise HTTPException(422, detail=f"כיוון שלא נמצא ברשימת ההצעות: {min(unknown)}")
+    DISCOVERY["settings"].update(changes)
+    return DISCOVERY["settings"]
+
+
+@app.post("/api/discovery/companies")
+def add_discovery_company(body: CompanyBody):
+    parts = urlsplit(body.url if "://" in body.url else f"https://{body.url}")
+    platform = _MOCK_BOARDS.get(parts.hostname or "")
+    slug = next((p for p in parts.path.split("/") if p and p != "jobs"), None)
+    if not platform or not slug:
+        raise HTTPException(422, detail="הקישור לא מוכר. צריך קישור ללוח המשרות של החברה ב-Greenhouse, Lever, Ashby, SmartRecruiters, Comeet או Workday.")
+    if "missing" in slug:
+        raise HTTPException(422, detail="הלוח לא נמצא. ייתכן שהחברה עברה למערכת אחרת.")
+    if "fail" in slug:
+        raise HTTPException(502, detail="הלוח לא ענה. אפשר לנסות שוב בעוד כמה דקות.")
+    companies = DISCOVERY["companies"]
+    if any(c["_key"] == slug.lower() for c in companies.values()):
+        raise HTTPException(409, detail="החברה כבר במעקב.")
+    if len(companies) >= _MOCK_MAX_COMPANIES:
+        raise HTTPException(422, detail=f"אפשר לעקוב אחרי עד {_MOCK_MAX_COMPANIES} חברות. צריך להסיר אחת קודם.")
+    cid = max(companies, default=0) + 1
+    companies[cid] = {"id": cid, "name": (body.name or "").strip() or slug, "platform": platform, "active": True, "open_count": 12,
+                      "matched_count": None, "last_ok_at": _iso(_now()), "last_error": None, "_key": slug.lower()}
+    return _hidden(companies[cid])
+
+
+def _discovery_company(company_id: int) -> dict:
+    company = DISCOVERY["companies"].get(company_id)
+    if not company:
+        raise HTTPException(404, detail="החברה לא נמצאה במעקב.")
+    return company
+
+
+@app.patch("/api/discovery/companies/{company_id}")
+def update_discovery_company(company_id: int, body: ActiveBody):
+    company = _discovery_company(company_id)
+    company["active"] = body.active
+    return _hidden(company)
+
+
+@app.delete("/api/discovery/companies/{company_id}")
+def delete_discovery_company(company_id: int):
+    _discovery_company(company_id)
+    del DISCOVERY["companies"][company_id]
+    DISCOVERY["picks"] = [p for p in DISCOVERY["picks"] if p["company_id"] != company_id]
+    return {"message": "Company removed"}
+
+
+@app.get("/api/discovery/suggestions")
+def discovery_suggestions():
+    tracked = {c["_key"] for c in DISCOVERY["companies"].values()}
+    from_jobs = [
+        {"name": "אלפא טק", "platform": "greenhouse", "url": "https://boards.greenhouse.io/alphatech", "jobs_count": 3, "best_score": 88, "applied": True},
+        {"name": "בטא סיסטמס", "platform": "comeet", "url": "https://www.comeet.com/jobs/betasystems/11.111", "jobs_count": 1, "best_score": 61, "applied": False},
+        {"name": "גמא דאטה", "platform": "lever", "url": "https://jobs.lever.co/gammadata", "jobs_count": 1, "best_score": None, "applied": False},
+    ]
+    starter = [
+        {"name": "חברה לדוגמה א", "platform": "ashby", "url": "https://jobs.ashbyhq.com/example-a", "note": "SaaS, מגייסת תפקידי לקוחות"},
+        {"name": "חברה לדוגמה ב", "platform": "greenhouse", "url": "https://boards.greenhouse.io/example-b", "note": None},
+    ]
+
+    def fresh(items):
+        return [i for i in items if not tracked & set(i["url"].lower().split("/"))]
+
+    return {"from_jobs": fresh(from_jobs), "starter": fresh(starter)}
+
+
+@app.post("/api/discovery/roles")
+def suggest_discovery_roles():
+    if not PROFILE["resume"]["content"].strip():
+        raise HTTPException(422, detail="אין קורות חיים בפרופיל. צריך להוסיף אותם קודם.")
+    DISCOVERY["suggested_at"] = _iso(_now())
+    return {"roles": _discovery_roles(), "roles_suggested_at": DISCOVERY["suggested_at"]}
+
+
+@app.post("/api/discovery/run", status_code=202)
+def run_discovery():
+    blocked = _discovery_blocked()
+    if blocked:
+        raise HTTPException(422, detail={"disabled": "החיפוש כבוי.", "no_terms": "אין מילות חיפוש או כיווני תפקיד.",
+                                         "no_companies": "אין חברות פעילות במעקב."}[blocked])
+    if _discovery_running():
+        raise HTTPException(409, detail="החיפוש כבר רץ.")
+    retry_at = datetime.fromtimestamp(DISCOVERY["run_at"], timezone.utc) + timedelta(minutes=10)
+    if retry_at > _now():
+        raise HTTPException(429, detail={"message": "החיפוש רץ לפני פחות מ-10 דקות.", "retry_at": _iso(retry_at)})
+    DISCOVERY.update(run_at=time.time(), run_seconds=_MOCK_RUN_SECONDS, counts={"scanned": 59, "new": 0, "matched": 6, "selected": 0},
+                     note="המשרות של היום כבר מוינו. משרות חדשות ימוינו מחר.")
+    return {"message": "Discovery run queued"}
+
+
+def _pick_public(pick: dict) -> dict:
+    job = JOBS.get(pick["_job"]) if pick["_job"] else None
+    if job:
+        _tick(job)
+    analysis = (job["_analysis"] or {}) if job else {}
+    return {**_hidden(pick), "agent_apply_approved": bool(job and job["agent_apply_approved"]), "job": job and {
+        **{k: job[k] for k in ("id", "url", "status", "application_status", "is_archived")},
+        "provisional": False, "conditions": analysis.get("conditions", []),
+        **{k: analysis.get(k) for k in ("suitability_score", "recommendation", "career_step", "career_step_reason", "salary_quote")},
+    }}
+
+
+@app.get("/api/discovery/picks")
+def discovery_picks(days: int = Query(30, ge=1, le=90), include_skipped: bool = False):
+    since = _iso(_now() - timedelta(days=days))
+    picks = [p for p in DISCOVERY["picks"] if p["decided_at"] >= since and (include_skipped or p["state"] == "selected")]
+    return [_pick_public(p) for p in sorted(picks, key=lambda p: (p["decided_at"], p["chance"] or 0), reverse=True)]
+
+
+@app.post("/api/jobs/{job_id}/agent-approval")
+def set_agent_approval(job_id: int, body: ApprovalBody):
+    job = JOBS.get(job_id)
+    if not job:
+        raise _not_found()
+    job["agent_apply_approved"] = body.approved
+    return {"id": job_id, "agent_apply_approved": body.approved}
 
 
 # --- טוקני סוכן (T37) ---
@@ -624,6 +988,8 @@ def _agent_job(job: dict) -> dict:
         "application_status": job["application_status"],
         "user_action": job["user_action"],
         "sent_by_agent": job["source"] == "agent",
+        "origin": "discovery" if job["is_discovery"] else "agent" if job["source"] == "agent" else "user",
+        "approved_by_user": job["agent_apply_approved"] if job["is_discovery"] else None,
         "agent_reason": job["agent_reason"],
         "created_at": job["created_at"],
         "analyzed_at": job["analyzed_at"],
@@ -633,7 +999,8 @@ def _agent_job(job: dict) -> dict:
 @app.get("/agent/v1/jobs")
 def agent_list_jobs(request: Request, ids: Optional[str] = None, sent_by_agent: Optional[bool] = None,
                     since: Optional[datetime] = None, min_score: Optional[int] = Query(None, ge=0, le=100),
-                    not_applied: bool = False, limit: int = Query(50, ge=1, le=200)):
+                    not_applied: bool = False, origin: Optional[Literal["user", "agent", "discovery"]] = None,
+                    limit: int = Query(50, ge=1, le=200)):
     _require_mock_agent_token(request)
     wanted = None
     if ids is not None:
@@ -650,6 +1017,8 @@ def agent_list_jobs(request: Request, ids: Optional[str] = None, sent_by_agent: 
         if wanted is not None and item["id"] not in wanted:
             continue
         if sent_by_agent is not None and item["sent_by_agent"] != sent_by_agent:
+            continue
+        if origin is not None and item["origin"] != origin:
             continue
         if since is not None and datetime.fromisoformat(item["created_at"]) < since:
             continue

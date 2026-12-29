@@ -121,6 +121,38 @@ AGENT_TOKEN_DEFAULT_SCOPES = ("applications:read", "applications:write", "jobs:w
 AGENT_TOKEN_DEFAULT_SCOPES_SQL = "ARRAY[" + ", ".join(f"'{s}'" for s in AGENT_TOKEN_DEFAULT_SCOPES) + "]"
 
 
+# מי שינה את סטטוס ההגשה (application_events.source). טריגר לא יודע מי הקורא, ולכן ה-repository מעביר
+# סוכן / תחזוקה במשתנה session מקומי לטרנזקציה (_status_change). בלי המשתנה: המשתמש (הדשבורד).
+EVENT_SOURCE_SETTING = "jobmatch.event_source"
+EVENT_USER, EVENT_AGENT, EVENT_AUTO, EVENT_BACKFILL = "user", "agent", "auto", "backfill"
+
+
+# המצב של משרה שנמצאה בלוח של חברה במעקב (discovered_postings.state, T61). רק משרות שעברו את הסינון נשמרות:
+#   new      - עוד לא הוחלט. skip_reason (over_limit / unranked): דורגה ולא נבחרה, ותתמודד שוב בהרצה הבאה
+#   selected - נבחרה ונכנסה לצינור (job_id. NULL = המשתמש מחק אותה, והיא לא תיבחר שוב)
+#   skipped  - סופי: skip_reason הוא blocker / low_chance / low_interest / duplicate
+DISCOVERY_STATES = ("new", "selected", "skipped")
+STATE_NEW, STATE_SELECTED, STATE_SKIPPED = DISCOVERY_STATES
+
+# נעילת ה-migrations: שני שרתים שעולים יחד מחכים זה לזה (T58, T61)
+_MIGRATION_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('jobmatch.application_events'))"
+
+
+def analysis_int_sql(
+    key: str, low: int = -(2**31), high: int = 2**31 - 1, column: str = "analysis_result"
+) -> str:
+    """
+    מספר מתוך ניתוח שהוא אובייקט (נתונים ישנים, פגומים או מחוץ לטווח -> NULL). הטווח נבדק ב-CASE נפרד: רק
+    אחרי שידוע שזה מספר, וכדי שמספר ענק לא יפיל את השאילתה בהמרה ל-int.
+    """
+    value = f"({column} ->> '{key}')::numeric"
+    return (
+        f"(CASE WHEN jsonb_typeof({column}) = 'object' "
+        f"AND jsonb_typeof({column} -> '{key}') = 'number' "
+        f"THEN CASE WHEN {value} BETWEEN {low} AND {high} THEN round({value})::int END END)"
+    )
+
+
 async def _migrate_applied_at(conn):
     """
     applied_at = מתי הוגשה המועמדות (הארכוב האוטומטי סופר ממנו 30 יום, ולא מ-created_at).
@@ -147,6 +179,195 @@ async def _migrate_applied_at(conn):
         """,
         list(APPLIED_STATUSES),
     )
+
+
+async def _migrate_application_events(conn):
+    """
+    T58: זיכרון ההגשות - שורה לכל שינוי אמיתי של application_status, עם הציון ברגע המעבר.
+    טריגר ולא כתיבה ב-repository: הוא רץ בתוך ה-UPDATE עצמו (אטומי, וה-from נכון גם במקביל), ואף מסלול,
+    קיים או עתידי, לא יכול לשכוח אותו. עדכון לאותו סטטוס (NULL = pending) לא יוצר אירוע.
+
+    הגשות מלפני הטבלה נרשמות פעם אחת, כשהטבלה נוצרת: applied ב-applied_at, ואם מאז השתנה הסטטוס, הסטטוס
+    הנוכחי ב-updated_at (זמן משוער), עם הציון הנוכחי. הכל בטרנזקציה אחת: נפילה באמצע לא משאירה טבלה בלי
+    ה-backfill, והנעילה של jobs (מה-FK והטריגר) מונעת שינוי סטטוס שנופל בין ה-backfill לטריגר.
+    """
+    async with conn.transaction():
+        # שני שרתים שעולים יחד: השני מחכה, ואז רואה שהטבלה כבר קיימת
+        await conn.execute(_MIGRATION_LOCK_SQL)
+        exists = await conn.fetchval("SELECT to_regclass('application_events') IS NOT NULL")
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS application_events (
+                id BIGSERIAL PRIMARY KEY,
+                job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                from_status TEXT NOT NULL,
+                to_status TEXT NOT NULL,
+                score INTEGER,
+                source TEXT NOT NULL,
+                created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_application_events_job_id ON application_events(job_id)"
+        )
+        # clock_timestamp ולא NOW(): טרנזקציה שחיכתה לנעילה של השורה התחילה לפני האירוע שקדם לה
+        await conn.execute(
+            f"""
+            CREATE OR REPLACE FUNCTION log_application_event()
+            RETURNS TRIGGER AS $$
+            BEGIN
+                INSERT INTO application_events (job_id, from_status, to_status, score, source, created_at)
+                VALUES (
+                    NEW.id,
+                    COALESCE(OLD.application_status, 'pending'),
+                    COALESCE(NEW.application_status, 'pending'),
+                    {analysis_int_sql("suitability_score", 0, 100, "NEW.analysis_result")},
+                    COALESCE(NULLIF(current_setting('{EVENT_SOURCE_SETTING}', TRUE), ''), '{EVENT_USER}'),
+                    clock_timestamp()
+                );
+                RETURN NULL;
+            END;
+            $$ LANGUAGE plpgsql;
+            """
+        )
+        await conn.execute(
+            """
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_trigger
+                    WHERE tgname = 'log_jobs_application_event' AND tgrelid = 'jobs'::regclass
+                ) THEN
+                    CREATE TRIGGER log_jobs_application_event
+                    AFTER UPDATE OF application_status ON jobs
+                    FOR EACH ROW
+                    WHEN (COALESCE(OLD.application_status, 'pending')
+                          IS DISTINCT FROM COALESCE(NEW.application_status, 'pending'))
+                    EXECUTE FUNCTION log_application_event();
+                END IF;
+            END $$;
+            """
+        )
+        if exists:
+            return
+        score = analysis_int_sql("suitability_score", 0, 100)
+        # applied_at חסר = דחייה / ללא מענה שסומנה בלי "הגשתי" לפניה: אין זמן הגשה, ולא ממציאים אירוע
+        await conn.execute(
+            f"""
+            INSERT INTO application_events (job_id, from_status, to_status, score, source, created_at)
+            SELECT job_id, from_status, to_status, score, '{EVENT_BACKFILL}', created_at
+            FROM (
+                SELECT id AS job_id, 1 AS step, 'pending' AS from_status, 'applied' AS to_status,
+                       {score} AS score, COALESCE(applied_at, updated_at, created_at, NOW()) AS created_at
+                FROM jobs
+                WHERE application_status = 'applied'
+                   OR (application_status = ANY($1::text[]) AND applied_at IS NOT NULL)
+                UNION ALL
+                SELECT id, 2, CASE WHEN applied_at IS NULL THEN 'pending' ELSE 'applied' END, application_status,
+                       {score}, COALESCE(GREATEST(updated_at, applied_at), created_at, NOW())
+                FROM jobs
+                WHERE application_status = ANY($1::text[]) AND application_status <> 'applied'
+            ) AS past
+            ORDER BY job_id, step
+            """,
+            list(APPLIED_STATUSES),
+        )
+
+
+async def _migrate_discovery(conn):
+    """
+    T61: משרות נבחרות. חברות במעקב, המשרות שנמצאו אצלן, והגדרות (שורה אחת, id = 1, עם מצב ההרצה).
+    - tracked_companies.ref: BoardRef כ-JSON, כולל הטוקן הציבורי של Comeet. לא יוצא ב-API.
+    - discovered_postings.description: רק עד ההחלטה (state = new), כדי לא להוריד שוב את התיאור.
+    - discovery_settings.run_*: ההרצה הנוכחית או האחרונה. run_lock_at = סימן החיים שלה (NULL = לא רצה),
+      run_claim עולה בכל תפיסה, כך שהרצה שאיבדה את הנעילה לא כותבת על זו שהחליפה אותה.
+    - jobs.is_discovery: המערכת מצאה את המשרה. לא נשענים על source, כי עריכה ידנית הופכת אותו ל-manual,
+      והסוכן היה יכול להגיש בלי אישור (agent_apply_approved).
+    """
+    async with conn.transaction():
+        await conn.execute(_MIGRATION_LOCK_SQL)
+        await conn.execute(
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS agent_apply_approved BOOLEAN NOT NULL DEFAULT FALSE"
+        )
+        await conn.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS is_discovery BOOLEAN NOT NULL DEFAULT FALSE")
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS tracked_companies (
+                id SERIAL PRIMARY KEY,
+                name TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                board_key TEXT UNIQUE NOT NULL,
+                ref JSONB NOT NULL,
+                active BOOLEAN NOT NULL DEFAULT TRUE,
+                open_count INTEGER,
+                matched_count INTEGER,
+                last_scan_at TIMESTAMP WITH TIME ZONE,
+                last_ok_at TIMESTAMP WITH TIME ZONE,
+                last_error TEXT,
+                created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        await conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS discovered_postings (
+                id SERIAL PRIMARY KEY,
+                company_id INTEGER NOT NULL REFERENCES tracked_companies(id) ON DELETE CASCADE,
+                external_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                location TEXT,
+                url TEXT NOT NULL,
+                published_at TIMESTAMP WITH TIME ZONE,
+                first_seen_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                last_seen_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                description TEXT,
+                state TEXT NOT NULL DEFAULT '{STATE_NEW}',
+                skip_reason TEXT,
+                chance INTEGER,
+                interest INTEGER,
+                career_step TEXT,
+                reason TEXT,
+                decided_at TIMESTAMP WITH TIME ZONE,
+                job_id INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
+                UNIQUE (company_id, external_id)
+            )
+            """
+        )
+        # job_id: בלי אינדקס כל מחיקת משרה סורקת את הטבלה (ON DELETE SET NULL)
+        await conn.execute("CREATE INDEX IF NOT EXISTS idx_discovered_postings_job_id ON discovered_postings(job_id)")
+        await conn.execute("CREATE INDEX IF NOT EXISTS idx_discovered_postings_state ON discovered_postings(state)")
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS discovery_settings (
+                id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+                enabled BOOLEAN NOT NULL DEFAULT FALSE,
+                include TEXT[] NOT NULL DEFAULT '{}',
+                exclude TEXT[] NOT NULL DEFAULT '{}',
+                locations TEXT[] NOT NULL DEFAULT ARRAY['ישראל'],
+                allow_remote BOOLEAN NOT NULL DEFAULT FALSE,
+                daily_limit INTEGER NOT NULL DEFAULT 5,
+                roles TEXT[] NOT NULL DEFAULT '{}',
+                role_suggestions JSONB NOT NULL DEFAULT '[]',
+                roles_model TEXT,
+                roles_suggested_at TIMESTAMP WITH TIME ZONE,
+                changed_at TIMESTAMP WITH TIME ZONE,
+                run_claim INTEGER NOT NULL DEFAULT 0,
+                run_requested_at TIMESTAMP WITH TIME ZONE,
+                run_started_at TIMESTAMP WITH TIME ZONE,
+                run_finished_at TIMESTAMP WITH TIME ZONE,
+                run_lock_at TIMESTAMP WITH TIME ZONE,
+                run_scanned INTEGER NOT NULL DEFAULT 0,
+                run_new INTEGER NOT NULL DEFAULT 0,
+                run_matched INTEGER NOT NULL DEFAULT 0,
+                run_selected INTEGER NOT NULL DEFAULT 0,
+                run_error TEXT,
+                run_note TEXT,
+                last_triage_at TIMESTAMP WITH TIME ZONE
+            )
+            """
+        )
+        await conn.execute("INSERT INTO discovery_settings (id) VALUES (1) ON CONFLICT DO NOTHING")
 
 
 async def init_db(conn):
@@ -192,6 +413,8 @@ async def init_db(conn):
             agent_note TEXT,
             agent_updated_at TIMESTAMP WITH TIME ZONE,
             agent_reason TEXT,
+            agent_apply_approved BOOLEAN NOT NULL DEFAULT FALSE,
+            is_discovery BOOLEAN NOT NULL DEFAULT FALSE,
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             scraped_at TIMESTAMP WITH TIME ZONE,
@@ -333,6 +556,11 @@ async def init_db(conn):
         END $$;
         """
     )
+
+    # T58: application_events (טבלה, טריגר, והגשות קיימות). אחרי כל העמודות של jobs שהיא קוראת
+    await _migrate_application_events(conn)
+    # T61: חברות במעקב, המשרות שלהן, הגדרות, והאישור לסוכן על jobs
+    await _migrate_discovery(conn)
 
     # 5. אינדקסים
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status)")

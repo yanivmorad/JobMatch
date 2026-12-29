@@ -771,7 +771,7 @@ async def test_submit_jobs_validation(db):
 AGENT_JOB_FIELDS = {
     "id", "title", "company", "url", "status", "score", "recommendation", "summary", "applied",
     "application_status", "user_action", "sent_by_agent", "agent_reason", "created_at", "analyzed_at",
-    "acceptance_probability", "blockers", "provisional", "ready_to_apply", "score_status",
+    "acceptance_probability", "blockers", "provisional", "ready_to_apply", "score_status", "origin", "approved_by_user",
 }
 # ערכים שנשמרים במשרה ואסור שיופיעו בתשובה לסוכן (תיאור, ניתוח מלא, פערים, הודעה מעוצבת, שגיאה פנימית)
 SECRET_DESCRIPTION = "SECRET-DESCRIPTION-TEXT"

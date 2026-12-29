@@ -264,6 +264,9 @@ AGENT_JOBS_MAX_LIMIT = 200
 AgentScoreStatus = Literal["final", "provisional", "in_progress", "failed", "duplicate"]
 
 
+AgentJobOrigin = Literal["user", "agent", "discovery"]
+
+
 class AgentJob(BaseModel):
     id: int = Field(..., description="Job id in JobMatch (the id returned by POST /agent/v1/jobs)")
     title: Optional[str] = Field(None, description="Job title ('Identifying...' until the job is scanned)")
@@ -323,7 +326,8 @@ class AgentJob(BaseModel):
         ...,
         description=(
             "True only if the analysis cleared the job for applying (recommended, not provisional, no hard blocker), score_status is final, and the user did not apply to it, "
-            "mark it as not relevant or archive it. Without it, never apply on your own by a standing rule: ask the user. "
+            "mark it as not relevant or archive it. A job with origin discovery also needs approved_by_user. "
+            "Without it, never apply on your own by a standing rule: ask the user. "
             "Always false for jobs that were analyzed before this field existed, or before the user's last change to "
             "their resume or preferences"
         ),
@@ -346,6 +350,20 @@ class AgentJob(BaseModel):
         ),
     )
     sent_by_agent: bool = Field(..., description="True if an agent sent this job with POST /agent/v1/jobs")
+    origin: AgentJobOrigin = Field(
+        ...,
+        description=(
+            "Who brought the job. discovery: JobMatch found it on its own, on the job board of a company the user follows. "
+            "agent: an agent sent it. user: everything else"
+        ),
+    )
+    approved_by_user: Optional[bool] = Field(
+        None,
+        description=(
+            "Only for origin discovery: whether the user approved, in JobMatch, that you apply to this job. false: do not apply, "
+            "the user may not have seen it yet. You cannot approve it. null for any other origin (no approval needed)"
+        ),
+    )
     agent_reason: Optional[str] = Field(None, description="Why an agent sent this job (the note from POST /agent/v1/jobs); null if none")
     created_at: Optional[datetime] = Field(None, description="When the job was added to JobMatch (ISO 8601)")
     analyzed_at: Optional[datetime] = Field(None, description="When the analysis finished (ISO 8601); null until analyzed")

@@ -5,9 +5,11 @@ T17: מחיקה אוטומטית מהארכיון אחרי ARCHIVE_RETENTION_DAY
 והכניסה לארכיון (is_archived = TRUE) היא UPDATE. לכן updated_at של משרה בארכיון תמיד >= זמן
 הכניסה לארכיון, ו-"updated_at לפני N ימים" מבטיח שהיא בארכיון לפחות N ימים. נגיעה מאוחרת בשורה
 רק דוחה את המחיקה (הכיוון הבטוח), אף פעם לא מקדימה אותה.
+הגשות (APPLIED_STATUSES) לא נמחקות מהארכיון בכלל (T58, ראו גם test_application_events.py).
 """
 import asyncio
 import logging
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -56,7 +58,7 @@ async def test_deletes_only_archived_jobs_older_than_retention(db, raw_conn):
                   application_status="ghosted")
     await _insert(raw_conn, "https://x/archived-new", archived=True, days_ago=10)
     await _insert(raw_conn, "https://x/archived-89", archived=True, days_ago=89)
-    # ארכוב "שומר את השלב הנוכחי": גם משרה שנכנסה לארכיון בשלב הראיון נמחקת אחרי N ימים
+    # הגשות בארכיון נשמרות, בכל שלב (T58)
     await _insert(raw_conn, "https://x/interview-archived-old", archived=True, days_ago=120,
                   application_status="interview")
     # לא בארכיון: לא נמחקות לעולם, גם אם ישנות מאוד (כולל הגשה / ראיון שלא הועברו לארכיון)
@@ -66,9 +68,11 @@ async def test_deletes_only_archived_jobs_older_than_retention(db, raw_conn):
     await _insert(raw_conn, "https://x/interview-old", archived=False, days_ago=400,
                   application_status="interview")
 
-    assert await delete_archived_older_than(90) == 3
+    assert await delete_archived_older_than(90) == 1
 
     assert await _urls(raw_conn) == {
+        "https://x/ghosted-old",
+        "https://x/interview-archived-old",
         "https://x/archived-new",
         "https://x/archived-89",
         "https://x/active-old",
@@ -135,6 +139,8 @@ async def test_archiving_sets_updated_at_without_the_trigger(db, raw_conn, archi
 
     job = await get_job_by_url(url)
     assert job["is_archived"] is True
+    # updated_at ישירות: דחייה / ללא מענה לא נמחקות בכל מקרה (T58)
+    assert datetime.now(timezone.utc) - job["updated_at"] < timedelta(hours=1)
     assert await delete_archived_older_than(90) == 0
 
 
@@ -258,6 +264,7 @@ async def test_deletion_error_does_not_stop_the_rest_of_the_round(monkeypatch):
     monkeypatch.setattr(worker_manager, "auto_archive_stale_feed_jobs", lambda _days: _zero())
     monkeypatch.setattr(worker_manager, "delete_archived_older_than", failing_delete)
     monkeypatch.setattr(worker_manager, "prune_inbound_messages", fake_prune)
+    monkeypatch.setattr(worker_manager, "prune_postings", zero)
     monkeypatch.setattr(worker_manager.asyncio, "sleep", stop)
     monkeypatch.setattr(worker_manager, "_state", {})
 

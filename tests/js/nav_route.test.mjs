@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { HOME, createNavRouter, navPlan, parseRoute, routeHash, startupPlan } from '../../dashboard/src/utils/navRoute.js';
+import { HOME, createNavRouter, navPlan, parseRoute, rootTab, routeHash, startupPlan } from '../../dashboard/src/utils/navRoute.js';
 
 // window מזויף: location + history עם מחסנית, כמו בדפדפן. go/back מפעילים popstate (כאן סינכרוני).
 // הרשומה הראשונה מייצגת את מה שהיה לפני האפליקציה (outside), כדי לראות אם back יוצא.
@@ -52,6 +52,7 @@ const setup = (hash = '', state = null) => {
     tab: (t) => { route = r.navigate(t); },
     open: (id) => { route = r.open(id); },
     close: () => { route = r.close(); },
+    sub: (t) => { route = r.openSub(t); },
     back: () => win.history.back(),
   };
 };
@@ -247,4 +248,63 @@ test('an unknown hash (skip link #main) does not change the screen', () => {
   s.win.history.pushState(null, '', '/#main');
   s.r.onPop();
   assert.equal(s.r.onPop().tab, 'history');
+});
+
+// T59: הגשה שנסגרה נפתחת ממסך ההגשות (לא מהארכיון), וחזרה מובילה לשם ואז לבית
+test('home -> applications -> a closed application -> back -> applications -> back -> home', () => {
+  const s = setup();
+  s.tab('applied');
+  s.open(12);
+  assert.equal(s.win.location.hash, '#/job/12');
+  s.back();
+  assert.deepEqual(s.route(), { depth: 1, tab: 'applied', jobId: null });
+  assert.equal(s.win.location.hash, '#/applications');
+  s.back();
+  assert.equal(s.route().tab, HOME);
+});
+
+// --- מסך משנה (T62): הגדרות של "נבחרות" ---
+
+test('sub screen: opens above its screen, and back / close return to it', () => {
+  const app = setup();
+  app.tab('picks');
+  assert.equal(app.win.location.hash, '#/picks');
+  app.sub('picks_settings');
+  assert.equal(app.win.location.hash, '#/picks/settings');
+  assert.deepEqual(app.route(), { depth: 2, tab: 'picks_settings', jobId: null });
+  app.back();
+  assert.deepEqual(app.route(), { depth: 1, tab: 'picks', jobId: null });
+  app.sub('picks_settings');
+  app.close();
+  assert.equal(app.win.location.hash, '#/picks');
+  app.back();
+  assert.equal(app.route().tab, HOME);
+});
+
+test('sub screen: the navigation bar replaces it, also with its own tab', () => {
+  const app = setup();
+  app.tab('picks');
+  app.sub('picks_settings');
+  app.tab('picks');
+  assert.deepEqual([app.win.location.hash, app.win.depth()], ['#/picks', 2]);
+  app.sub('picks_settings');
+  app.tab('applied');
+  assert.equal(app.win.location.hash, '#/applications');
+  app.back();
+  assert.equal(app.route().tab, HOME); // בלי שרשרת מסכים מאחור
+});
+
+test('sub screen: a direct link has its screen and the home below it', () => {
+  const app = setup('#/picks/settings');
+  assert.deepEqual(app.route(), { depth: 2, tab: 'picks_settings', jobId: null });
+  app.back();
+  assert.equal(app.win.location.hash, '#/picks');
+  app.back();
+  assert.equal(app.route().tab, HOME);
+  assert.equal(app.win.left(), false);
+});
+
+test('rootTab: the sub screen belongs to its screen in the navigation bar', () => {
+  assert.equal(rootTab('picks_settings'), 'picks');
+  assert.equal(rootTab('applied'), 'applied');
 });

@@ -4,6 +4,7 @@
 // מהשרת), לא חוזרת לפיד - גם אם is_archived או application_status עוד לא התעדכנו (למשל אחרי retry).
 // לוגיקה טהורה בלי React - נבדקת ב-tests/js/feed.test.mjs (מורץ מ-pytest).
 import { PIPELINE_STAGES, STATUS_CONFIG } from '../constants/statusConfig.js';
+import { verdictOf } from './jobView.js';
 
 export const STALE_REASON = 'ירדה מהפיד – 7 ימים בלי סימון';
 
@@ -12,7 +13,10 @@ const DECIDED_ACTIONS = ['applied', 'ignored', 'stale'];
 const undecided = (job) =>
   (!job.application_status || job.application_status === 'pending') && !DECIDED_ACTIONS.includes(job.user_action);
 
-export const isInFeed = (job) => Boolean(job) && job.status === 'COMPLETED' && !job.is_archived && undecided(job);
+// משרה שהמערכת מצאה לבד (T62) נכנסת לפיד רק כשההמלצה "להגיש". השאר נשארות להשוואה במסך "נבחרות"
+const onlyInPicks = (job) => Boolean(job.is_discovery) && verdictOf(job) !== 'yes';
+
+export const isInFeed = (job) => Boolean(job) && job.status === 'COMPLETED' && !job.is_archived && undecided(job) && !onlyInPicks(job);
 
 // למה משרה שהושלמה לא בפיד: תווית קצרה לשורה בריצה. null = בפיד, או שעוד לא הושלמה
 export const feedExclusion = (job) => {
@@ -24,6 +28,7 @@ export const feedExclusion = (job) => {
     return { kind: 'ignored', label: 'סומנה לא רלוונטית' };
   }
   if (STATUS_CONFIG[s]?.closed) return { kind: 'closed', label: `נסגרה: ${STATUS_CONFIG[s].label}` };
+  if (!job.is_archived && onlyInPicks(job)) return { kind: 'picks', label: 'בנבחרות' };
   return { kind: 'archived', label: 'בארכיון' };
 };
 
@@ -31,5 +36,6 @@ export const feedExclusion = (job) => {
 export const feedRunCounts = (runJobs) => {
   const done = runJobs.filter((j) => j.status === 'COMPLETED');
   const fresh = done.filter(isInFeed).length;
-  return { fresh, handled: done.length - fresh };
+  const onlyPicks = done.filter((j) => feedExclusion(j)?.kind === 'picks').length; // מחכות להחלטה, לא "טופלו"
+  return { fresh, handled: done.length - fresh - onlyPicks };
 };

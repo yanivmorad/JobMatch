@@ -97,11 +97,11 @@ export const Rail = ({ activeTab, onNavigate, badges, footer }) => (
   </nav>
 );
 
-// סרגל תחתון (נייד וטאבלט)
+// סרגל תחתון (נייד וטאבלט). 7 לשוניות (T62): ב-360px כל אחת 51px, וגם ב-320px מעל 44px, בלי תווית קטועה
 export const BottomNav = ({ activeTab, onNavigate, badges }) => (
   <nav
     aria-label="ניווט ראשי"
-    className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-surface border-t border-line grid grid-cols-6 pb-safe px-safe"
+    className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-surface border-t border-line grid grid-cols-7 pb-safe px-safe"
   >
     {TABS.map((t) => {
       const active = activeTab === t.id;

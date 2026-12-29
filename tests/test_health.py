@@ -41,6 +41,7 @@ def _workers_detailed():
             "running": True, "jobs": 1, "last_job_at": 2.0, "last_error": None,
             "models": [{"model": "gemini-x", "paused_until": None}],
         },
+        "discovery_worker": {"running": True, "jobs": 0, "last_job_at": None, "last_error": None},
         "maintenance_worker": {"running": True, "jobs": 0, "last_job_at": None, "last_error": None},
     }
 

@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { RefreshCw, WifiOff } from 'lucide-react';
+import { RefreshCw, Settings2, WifiOff } from 'lucide-react';
 import { Rail, BottomNav } from './layout/Navigation';
 import { TABS } from '../constants/navigation';
 import TopBar from './layout/TopBar';
 import OverviewScreen from './screens/OverviewScreen';
 import ReviewScreen from './screens/ReviewScreen';
 import IntakeScreen from './screens/IntakeScreen';
+import PicksScreen from './screens/PicksScreen';
 import ApplicationsScreen from './screens/ApplicationsScreen';
 import ArchiveScreen from './screens/ArchiveScreen';
 import ProfileScreen from './screens/ProfileScreen';
@@ -26,6 +27,9 @@ import { describeError } from '../utils/errorLog';
 import { verdictOf, relativeTime, sortForReview } from '../utils/jobView';
 import { findJob } from '../utils/jobRoute';
 import { isInFeed } from '../utils/feed';
+import { isApplication, isInArchive, isOpen } from '../utils/applications';
+import { discoveryError, isOpenPick } from '../utils/discovery';
+import { rootTab } from '../utils/navRoute';
 import { DEV_SERVER_COMMAND, connectionErrorHint } from '../utils/screenView';
 import { aiPauseText } from '../utils/aiPause';
 
@@ -53,7 +57,8 @@ const Dashboard = () => {
   const [searchQuery, setSearchQuery] = useState('');
   // המסך הפעיל ודף המשרה (T28, T30): ב-hash ובהיסטוריה, כך ש"חזור" של הטלפון עובד כמו באפליקציה.
   // כל מסך פותח משרה דרך openJob; מעבר מסך דרך navigate
-  const { activeTab, openId, navigate: goTo, openJob, closeJob } = useNavigation();
+  const { activeTab: screen, openId, navigate: goTo, openSub, openJob, closeJob } = useNavigation();
+  const activeTab = rootTab(screen); // הלשונית: מסך משנה שייך למסך שמתחתיו (T62)
   useKeyboardInset();
   const isDesktop = useIsDesktop();
   // תור ה-AI מחכה למודל (מכסה / עומס) - עד מתי, ולמה
@@ -169,6 +174,7 @@ const Dashboard = () => {
       user_action: action === 'manual_update' ? j.user_action : action,
       is_archived: action === 'applied' || action === 'ignored',
       application_status: action === 'none' ? 'pending' : j.application_status,
+      applied_at: action === 'none' ? null : j.applied_at, // כמו בשרת: אחרת היא עוד נחשבת הגשה עד הרענון
       job_title: manualData?.title || j.job_title,
       company: manualData?.company || j.company,
     } : j)));
@@ -203,7 +209,7 @@ const Dashboard = () => {
       if (j.url !== url) return j;
       const autoArchived = AUTO_ARCHIVE_STATUSES.includes(newStatus);
       const nextArchived = isArchived !== null ? isArchived : autoArchived;
-      return { ...j, application_status: newStatus, is_archived: nextArchived };
+      return { ...j, application_status: newStatus, is_archived: nextArchived, applied_at: newStatus === 'pending' ? null : j.applied_at };
     }));
 
     try {
@@ -233,6 +239,24 @@ const Dashboard = () => {
     }
   };
 
+  // אישור לסוכן להגיש למשרה שהמערכת מצאה (T62). זה לא "הגשתי": הסטטוס לא משתנה
+  const handleAgentApproval = async (job, approved) => {
+    const set = (value) => setJobsOptimistic((prev) => prev.map((j) => (j.id === job.id ? { ...j, agent_apply_approved: value } : j)));
+    set(approved);
+    try {
+      await taskService.setAgentApproval(job.id, approved);
+      refreshAfterChange();
+      toast(approved ? 'אישרת. הסוכן יכול להגיש למשרה הזו' : 'האישור בוטל. הסוכן לא יגיש למשרה הזו');
+      return true;
+    } catch (err) {
+      console.error('Agent approval failed', describeError(err));
+      set(!approved);
+      toast(isNotFound(err) ? actionErrorMessage(err) : discoveryError(err, 'האישור לא נשמר. אפשר לנסות שוב.').message, 'danger');
+      await fetchJobs();
+      return false;
+    }
+  };
+
   const handleRetryJob = async (url) => {
     try {
       await taskService.retryJob(url);
@@ -252,7 +276,7 @@ const Dashboard = () => {
     try {
       await taskService.clearHistory();
       await fetchJobs();
-      toast('הארכיון נוקה');
+      toast('הארכיון נוקה. ההגשות נשמרו');
     } catch (err) {
       console.error('Clear history failed', describeError(err));
       toast('ניקוי הארכיון נכשל', 'danger');
@@ -276,30 +300,41 @@ const Dashboard = () => {
   // הפיד: רק משרות חדשות שעוד לא הוחלט עליהן (T27, כלל אחד ב-utils/feed.js)
   const activeJobs = filteredJobs.filter(isInFeed).sort(byRecent);
 
-  const appliedJobs = filteredJobs
-    .filter((j) => !j.is_archived && j.application_status && !['pending', 'not_relevant'].includes(j.application_status))
-    .sort(byRecent);
+  // כל מה שהוגש, גם סגור ובארכיון (T59). הארכיון: רק מה שלא הוגש. כלל אחד ב-utils/applications.js
+  const appliedJobs = filteredJobs.filter(isApplication).sort(byRecent);
+  const allApplications = jobs.filter(isApplication);
+  const openCount = allApplications.filter(isOpen).length;
 
-  const historyJobs = filteredJobs.filter((j) => j.is_archived).sort(byRecent);
+  const historyJobs = filteredJobs.filter(isInArchive).sort(byRecent);
 
   const failedCount = jobs.filter((j) => isFailed(j.status)).length;
   const processingCount = jobs.filter((j) => isProcessing(j.status)).length;
   const allActive = jobs.filter(isInFeed);
   const recommendedCount = allActive.filter((j) => verdictOf(j) === 'yes').length;
 
+  const pickCount = jobs.filter(isOpenPick).length;
   const badges = {
+    picks: pickCount ? { text: pickCount } : null,
     active: allActive.length ? { text: allActive.length, tone: 'strong' } : null,
-    applied: { text: jobs.filter((j) => !j.is_archived && j.application_status && !['pending', 'not_relevant'].includes(j.application_status)).length },
+    applied: { text: openCount },
     add: failedCount ? { text: `${failedCount} נכשל${failedCount > 1 ? 'ו' : ''}`, tone: 'danger' } : processingCount ? { text: `${processingCount} בעיבוד` } : null,
-    history: { text: jobs.filter((j) => j.is_archived).length },
+    history: { text: jobs.filter(isInArchive).length },
   };
 
   const mainRef = useRef(null);
+  const scrollToTop = () => {
+    window.scrollTo({ top: 0 });
+    if (mainRef.current) mainRef.current.scrollTop = 0;
+  };
   // מעבר מסך: גם סוגר משרה פתוחה (הפאנל של "לבדיקה" בדסקטופ). המחסנית ב-utils/navRoute.js
   const navigate = (tab) => {
     goTo(tab);
-    window.scrollTo({ top: 0 });
-    if (mainRef.current) mainRef.current.scrollTop = 0;
+    scrollToTop();
+  };
+  const inPickSettings = screen === 'picks_settings';
+  const openPickSettings = () => {
+    openSub('picks_settings');
+    scrollToTop();
   };
 
   // דף המשרה. בדסקטופ, משרה מהרשימה של "לבדיקה" מוצגת בפאנל של המסך עצמו (רשימה + פרטים)
@@ -321,7 +356,7 @@ const Dashboard = () => {
     return ok;
   };
   // "ביטול" בהודעה שאחרי "הגשתי" / "לא רלוונטי" (T31a): המשרה חוזרת ל-pending (action 'none', כמו
-  // "החזרה ללוח"). אם דף משרה עדיין פתוח (בלבדיקה כבר עברנו לבאה) - חוזרים אליה כדי להחליט שוב.
+  // "החזרה לבדיקה" בארכיון). אם דף משרה עדיין פתוח (בלבדיקה כבר עברנו לבאה) - חוזרים אליה כדי להחליט שוב.
   // openId נקרא מ-ref: ההודעה נוצרה ב-render קודם
   const openIdRef = useRef(openId);
   useEffect(() => { openIdRef.current = openId; });
@@ -329,7 +364,7 @@ const Dashboard = () => {
     const ok = await handleCardAction(job, 'none');
     if (ok && openIdRef.current !== null && openIdRef.current !== job.id) openJob(job);
   };
-  // "החזרה ללוח" מהארכיון: הדף נסגר וחוזרים לארכיון
+  // "החזרה לבדיקה" מהארכיון: הדף נסגר וחוזרים לארכיון
   const onPageAction = async (job, action, data) => {
     const ok = await handleCardAction(job, action, data);
     if (ok && action === 'none' && job.is_archived) closeJob();
@@ -341,9 +376,10 @@ const Dashboard = () => {
   const subtitles = {
     dashboard: `${syncedLabel}${hasProcessing ? ' · מתעדכן כל 5 שניות' : ''}`,
     active: `${activeJobs.length} משרות מחכות להחלטה${recommendedCount ? ` · ${recommendedCount} מומלצות להגשה` : ''}${filtered}`,
-    applied: `${appliedJobs.length} תהליכים פתוחים${filtered}`,
+    picks: inPickSettings ? 'מה לחפש, איפה ובאילו חברות' : 'משרות שהמערכת מצאה ובחרה לך',
+    applied: s ? `${appliedJobs.length === 1 ? 'הגשה אחת' : `${appliedJobs.length} הגשות`}${filtered}` : `${openCount} פתוחות מתוך ${allApplications.length} הגשות`,
     add: 'מדביקים הודעות או קישורים. המערכת מוצאת את המשרות ומנתחת כל אחת מהן.',
-    history: `משרות שסגרת. אפשר להחזיר כל אחת ללוח.${filtered}`,
+    history: `משרות שלא הגשת אליהן. אפשר להחזיר כל אחת לבדיקה.${filtered}`,
     profile: 'על זה הניתוח נשען. שינוי משפיע רק על משרות שינותחו מעכשיו.',
   };
   const tab = TABS.find((t) => t.id === activeTab);
@@ -366,11 +402,15 @@ const Dashboard = () => {
       />
       <div className="flex-1 min-w-0 flex flex-col px-safe pb-[calc(var(--bottom-nav-h)+var(--safe-bottom))] lg:pb-0 lg:h-dvh">
         <TopBar
-          title={tab.label}
+          title={inPickSettings ? 'הגדרות החיפוש' : tab.label}
+          onBack={inPickSettings ? closeJob : null}
+          actions={activeTab === 'picks' && !inPickSettings && (
+            <Button size="icon" onClick={openPickSettings} aria-label="הגדרות החיפוש" title="הגדרות החיפוש"><Settings2 size={18} aria-hidden /></Button>
+          )}
           subtitle={subtitles[activeTab]}
           searchQuery={searchQuery}
           setSearchQuery={setSearchQuery}
-          showSearch={!['add', 'profile', 'dashboard'].includes(activeTab)}
+          showSearch={!['add', 'profile', 'dashboard', 'picks'].includes(activeTab)}
           onAdd={activeTab !== 'add' ? () => navigate('add') : null}
         />
         {offline && loadState === 'ready' && (
@@ -417,6 +457,7 @@ const Dashboard = () => {
                   onUpdateStatus={handleUpdateApplicationStatus}
                   onRetry={handleRetryJob}
                   onUndo={undoDecision}
+                  onAgentApproval={handleAgentApproval}
                   onNavigate={navigate}
                   searching={Boolean(s)}
                 />
@@ -424,16 +465,30 @@ const Dashboard = () => {
               {activeTab === 'add' && (
                 <IntakeScreen
                   {...screenProps}
+                  jobs={jobs}
                   pendingJobs={pendingJobs}
                   runJobs={runJobs}
                   onJobAdded={fetchJobs}
                   onOpenJob={openJob}
                 />
               )}
+              {activeTab === 'picks' && (
+                <PicksScreen
+                  view={inPickSettings ? 'settings' : 'picks'}
+                  jobs={jobs}
+                  now={now}
+                  onOpenJob={openJob}
+                  onSettings={openPickSettings}
+                  onNavigate={navigate}
+                  onNewJobs={fetchJobs}
+                />
+              )}
               {activeTab === 'applied' && (
                 <ApplicationsScreen
                   {...screenProps}
                   jobs={appliedJobs}
+                  allJobs={jobs}
+                  applications={allApplications}
                   onUpdateStatus={handleUpdateApplicationStatus}
                   onOpenJob={openJob}
                   onNavigate={navigate}
@@ -467,6 +522,7 @@ const Dashboard = () => {
         onUpdateStatus={handleUpdateApplicationStatus}
         onRetry={handleRetryJob}
         onUndo={undoDecision}
+        onAgentApproval={handleAgentApproval}
         onDecided={onPageDecided}
       />
     </div>

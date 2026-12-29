@@ -13,7 +13,10 @@ import { useJobDetails } from '../../hooks/useJobDetails';
 import { PIPELINE_STEPS, stepStates } from '../../utils/pipeline';
 import ApplicationStepper from './ApplicationStatus';
 import AgentNote from './AgentNote';
+import AgentApproval from './AgentApproval';
 import AgentReason from './AgentReason';
+import ApplicationTimeline from './ApplicationTimeline';
+import CareerFacts from './CareerFacts';
 import {
   FAILED_STATUS_LABELS, isFailed, isProcessing, needsManualContent,
 } from '../../constants/jobStatus';
@@ -21,6 +24,7 @@ import {
   blockersOf, decisionPrimary, gapsOf, isManualJob, jobHeading, jobHost, relativeTime, verdictOf,
 } from '../../utils/jobView';
 import { mergeJobDetails } from '../../utils/jobDetails';
+import { isApplication } from '../../utils/applications';
 
 // --- חלקים ---
 
@@ -54,7 +58,7 @@ const VerdictBlock = ({ job }) => {
     <div className="grid grid-cols-[1.3fr_1fr_1fr] max-md:grid-cols-2 rounded-lg shadow-[0_0_0_1px_var(--line)] overflow-hidden">
       <div className="p-5 max-sm:p-4 max-md:col-span-2 max-md:border-b border-line"><HeroScore score={job.suitability_score} /></div>
       <div className="p-5 max-sm:p-4 flex flex-col gap-2 md:border-s border-line">
-        <span className="text-xs font-semibold text-ink-2">סיכוי קבלה</span>
+        <span className="text-xs font-semibold text-ink-2">סיכוי לראיון</span>
         <span className="flex items-baseline gap-0.5">
           <span className="num text-[32px] max-sm:text-[28px] font-semibold leading-none">{p ?? '—'}</span>
           {p !== null && p !== undefined && <span className="text-ink-3">%</span>}
@@ -282,9 +286,10 @@ const FailedState = ({ job, onAction, onRetry, descLoading = false, descError = 
 };
 
 // --- הפרט כולו ---
-// context: review (החלטה) / applied (מעקב) / archive (החזרה)
+// context: review (החלטה) / applied (מעקב) / archive (החזרה לבדיקה)
+// onAgentApproval(job, approved): אישור לסוכן להגיש למשרה שהמערכת מצאה (T62)
 // onUndo(job): ביטול "הגשתי" / "לא רלוונטי" מתוך ההודעה (T31a). בלעדיו ההודעה בלי "ביטול"
-const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus, onRetry, onDecided, onUndo, layout = 'pane' }) => {
+const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus, onRetry, onDecided, onUndo, onAgentApproval, layout = 'pane' }) => {
   const toast = useToast();
   const [confirm, confirmEl] = useConfirm();
   const [busy, setBusy] = useState(null);
@@ -296,6 +301,7 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
   const failed = isFailed(job.status);
   const completed = !processing && !failed;
   const pending = !job.application_status || job.application_status === 'pending';
+  const submitted = isApplication(job);
   const manual = isManualJob(job);
   const external = job.url?.startsWith('http');
 
@@ -329,7 +335,9 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
   const remove = async () => {
     const ok = await confirm({
       title: 'למחוק את המשרה?',
-      body: 'המשרה והניתוח שלה יימחקו לצמיתות. אי אפשר לבטל.',
+      body: submitted
+        ? 'זו משרה שהגשת אליה. גם ההגשה וההיסטוריה שלה יימחקו לצמיתות, והיא לא תיספר בסיכום. אי אפשר לבטל.'
+        : 'המשרה והניתוח שלה יימחקו לצמיתות. אי אפשר לבטל.',
       confirmLabel: 'מחיקה',
       danger: true,
     });
@@ -337,6 +345,11 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
     const done = await onDelete?.(job);
     if (done) onDecided?.(job);
   };
+
+  // ההיסטוריה של ההגשה (T59) מגיעה עם הפרטים. בהגשה תמיד יש אירוע: בזמן הטעינה נשמר לו מקום
+  const timeline = detailsStatus === 'loading' && submitted
+    ? <div className="skeleton h-5 w-52" aria-hidden />
+    : <ApplicationTimeline events={view.events} />;
 
   const verdict = verdictOf(job);
   const deciding = completed && pending;
@@ -350,7 +363,7 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
     if (primary === status) return status === 'applied' ? 'goSolid' : 'primary';
     return status === 'applied' && primary === null ? 'go' : 'secondary';
   };
-  const decisionCls = 'max-sm:flex-1 justify-center sm:min-w-32';
+  const decisionCls = 'max-sm:flex-1 max-sm:px-2 justify-center sm:min-w-32'; // ריפוד צר בנייד: כל הפס בשורה אחת גם ב-360px
   // משני בנייד: אייקון מעל תווית קצרה, ברוחב קבוע, כדי שלשני כפתורי ההחלטה יישאר רוב הפס
   const stackedCls = 'max-sm:flex-col max-sm:gap-0.5 max-sm:w-14 max-sm:px-0 max-sm:text-xs';
 
@@ -389,14 +402,19 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
                 <span className="text-xs font-semibold text-ink-2">שלב ההגשה</span>
                 <ApplicationStepper job={job} onUpdateStatus={onUpdateStatus} />
                 <AgentNote job={job} />
+                {timeline}
               </section>
             )}
             <VerdictBlock job={job} />
+            {onAgentApproval && <AgentApproval job={job} onApprove={onAgentApproval} />}
+            <CareerFacts job={view} />
             <Blockers job={job} />
             <Gaps job={job} />
             <AnalysisTexts job={view} status={detailsStatus} onRetry={retryDetails} />
           </>
         )}
+        {/* בלי שלב הגשה למעלה (למשל "הגשתי" שבוטל, או הגשה שחזרה לצינור): ההיסטוריה בסוף */}
+        {!gone && !(completed && showStepper) && timeline}
       </div>
 
       {/* פס הפעולות (T31a): "הגשתי" / "לא רלוונטי" הם הפעולה היומית - ראשונים, ובנייד ברוחב שווה.
@@ -423,7 +441,7 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
         )}
         {context === 'archive' && (
           <Button variant="secondary" onClick={() => onAction(job, 'none')}>
-            <RotateCcw size={16} aria-hidden />החזרה ללוח
+            <RotateCcw size={16} aria-hidden />החזרה לבדיקה
           </Button>
         )}
         <span className="flex-1 max-sm:hidden" />
@@ -451,7 +469,8 @@ const JobDetail = ({ job, context = 'review', onAction, onDelete, onUpdateStatus
           label="עוד פעולות"
           align="end"
           placement="up"
-          triggerClassName={`h-10 touch:h-11 inline-flex items-center justify-center gap-1.5 px-3 rounded-md border border-line-strong bg-surface text-sm font-medium text-ink-2 hover:bg-hover ${secondaryStacked ? stackedCls : 'max-sm:ms-auto'}`}
+          className={secondaryStacked ? '' : 'max-sm:ms-auto'} // בקצה השורה גם בלי "לאתר המשרה": אחרת התפריט נחתך
+          triggerClassName={`h-10 touch:h-11 inline-flex items-center justify-center gap-1.5 px-3 rounded-md border border-line-strong bg-surface text-sm font-medium text-ink-2 hover:bg-hover ${secondaryStacked ? stackedCls : ''}`}
           trigger={<><MoreHorizontal size={18} aria-hidden /><span aria-hidden>עוד</span></>}
         >
           {(close) => (

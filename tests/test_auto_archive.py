@@ -221,7 +221,7 @@ async def test_start_background_workers_schedules_maintenance(monkeypatch):
         return {}
 
     monkeypatch.setattr(worker_manager, "pending_retry_times", no_pending)
-    for name in ("resolver_worker", "scrape_worker", "ai_worker", "maintenance_worker"):
+    for name in ("resolver_worker", "scrape_worker", "ai_worker", "discovery_worker", "maintenance_worker"):
         monkeypatch.setattr(worker_manager, name, fake_worker(name))
 
     await worker_manager.start_background_workers()
@@ -229,7 +229,9 @@ async def test_start_background_workers_schedules_maintenance(monkeypatch):
 
     assert started[0] == "reset"
     # בלי משתני WHATSAPP_* אין בוט, ולכן גם אין notifier_worker
-    assert set(started[1:]) == {"resolver_worker", "scrape_worker", "ai_worker", "maintenance_worker"}
+    assert set(started[1:]) == {
+        "resolver_worker", "scrape_worker", "ai_worker", "discovery_worker", "maintenance_worker",
+    }
 
 
 async def test_notifier_worker_starts_only_when_a_bot_is_configured(monkeypatch):
@@ -246,7 +248,9 @@ async def test_notifier_worker_starts_only_when_a_bot_is_configured(monkeypatch)
 
     monkeypatch.setattr(worker_manager, "reset_stuck_jobs", noop)
     monkeypatch.setattr(worker_manager, "pending_retry_times", noop)
-    for name in ("resolver_worker", "scrape_worker", "ai_worker", "maintenance_worker", "notifier_worker"):
+    for name in (
+        "resolver_worker", "scrape_worker", "ai_worker", "discovery_worker", "maintenance_worker", "notifier_worker",
+    ):
         monkeypatch.setattr(worker_manager, name, fake_worker(name))
     monkeypatch.setattr(worker_manager, "enabled_channels", lambda: ["whatsapp"])
     monkeypatch.setattr(worker_manager, "_tasks", {})  # שלא יישאר notifier_worker לבדיקות הבאות

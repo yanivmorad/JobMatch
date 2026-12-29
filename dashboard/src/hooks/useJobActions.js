@@ -134,16 +134,19 @@ export const useJobActions = (onJobAdded) => {
     } catch (err) { console.error(describeError(err)); }
   };
 
+  // מחזיר true רק אם הבקשה התקבלה
   const handleRetry = async (url) => {
     try {
       await taskService.retryJob(url);
       onJobAdded();
+      return true;
     } catch (err) {
       if (isNotFound(err)) {
         // המשרה כבר לא קיימת: מרעננים כדי שתרד מהרשימה, ואומרים למה
         onJobAdded();
         toast(JOB_GONE_MESSAGE, 'danger');
       } else console.error(describeError(err));
+      return false;
     }
   };
 

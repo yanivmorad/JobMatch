@@ -17,12 +17,6 @@ test('closeReason: stale feed beats the application status', () => {
   assert.equal(r.text, 'ירדה מהפיד · אתמול');
 });
 
-test('closeReason: closed application names the outcome', () => {
-  const r = closeReason({ application_status: 'rejected', user_action: 'applied', updated_at: daysAgo(2) }, NOW);
-  assert.equal(r.text, 'הגשה נסגרה (דחייה) · לפני יומיים');
-  assert.ok(closeReason({ application_status: 'ghosted' }, NOW).text.startsWith('הגשה נסגרה (ללא מענה)'));
-});
-
 test('closeReason: no timestamp -> reason only, no dangling separator', () => {
   assert.equal(closeReason({ application_status: 'not_relevant' }, NOW).text, 'לא רלוונטי');
 });

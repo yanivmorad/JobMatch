@@ -94,6 +94,7 @@ export const taskService = {
   },
 
   // משרה אחת, מלאה (כולל מה ש-getJobs לא מחזיר) - למסך הפרטים. לא קיימת -> 404 (isNotFound)
+  // events: היסטוריית סטטוס ההגשה, מהישן לחדש [{ from_status, to_status, score, source, created_at }]
   getJob: async (jobId) => {
     const response = await apiClient.get(`/jobs/${jobId}`);
     return response.data;
@@ -175,9 +176,80 @@ export const taskService = {
     return response.data;
   },
 
-  // ניקוי היסטוריה
+  // סיכום ההגשות (T58): { total, open, no_response, rejected, reached_phone_screen, reached_interview,
+  // last_30_days, median_days_to_response (null = אין נתונים), by_score: [{ band, total, responded_positive,
+  // rejected, no_response }], by_source: אותו מבנה עם source במקום band }
+  getApplicationStats: async () => {
+    const response = await apiClient.get('/applications/stats');
+    return response.data;
+  },
+
+  // ניקוי הארכיון. הגשות (הוגש, שיחה, ראיון, דחייה, ללא מענה) נשארות. מחזיר { deleted }
   clearHistory: async () => {
     const response = await apiClient.delete('/history');
+    return response.data;
+  },
+
+
+  // --- משרות נבחרות (T61). החוזה המלא ודוגמאות JSON: docs/handoff/T61.md ---
+  // שגיאות: detail הוא משפט בעברית להצגה. ב-429 הוא { message, retry_at }. אימות של שדה (422) מחזיר רשימה.
+
+  // { settings, roles: [{ title, tier, chance, why, gap, evidence, search_terms, selected }], roles_suggested_at,
+  //   companies, max_companies, last_run, next_run_at, running, blocked_by, selected_today }
+  getDiscovery: async () => {
+    const response = await apiClient.get('/discovery');
+    return response.data;
+  },
+
+  // רק השדות שנשלחו משתנים. roles = כותרות מתוך roles של getDiscovery. מחזיר את settings המעודכן
+  saveDiscoverySettings: async (changes) => {
+    const response = await apiClient.put('/discovery/settings', changes);
+    return response.data;
+  },
+
+  // קישור ללוח של חברה או לאחת המשרות שלה. נבדק מול הלוח (כמה שניות) -> החברה, או 422 / 409 / 502
+  addDiscoveryCompany: async (url, name = null) => {
+    const response = await apiClient.post('/discovery/companies', { url, ...(name ? { name } : {}) });
+    return response.data;
+  },
+
+  setDiscoveryCompanyActive: async (companyId, active) => {
+    const response = await apiClient.patch(`/discovery/companies/${companyId}`, { active });
+    return response.data;
+  },
+
+  deleteDiscoveryCompany: async (companyId) => {
+    const response = await apiClient.delete(`/discovery/companies/${companyId}`);
+    return response.data;
+  },
+
+  // { from_jobs: [{ name, platform, url, jobs_count, best_score, applied }], starter: [{ name, platform, url, note }] }
+  getDiscoverySuggestions: async () => {
+    const response = await apiClient.get('/discovery/suggestions');
+    return response.data;
+  },
+
+  // כיווני תפקיד מקורות החיים. קריאה ל-Gemini (עד כמה דקות): רק בלחיצת משתמש -> { roles, roles_suggested_at }
+  suggestDiscoveryRoles: async () => {
+    const response = await apiClient.post('/discovery/roles');
+    return response.data;
+  },
+
+  // הרצה עכשיו, ברקע (202). ההתקדמות: getDiscovery().running ו-last_run. חסר משהו -> 422, כבר רץ -> 409, מוקדם -> 429
+  runDiscovery: async () => {
+    const response = await apiClient.post('/discovery/run');
+    return response.data;
+  },
+
+  // המשרות שנבחרו, החדשות קודם. includeSkipped: גם מה שדורג ולא נבחר, עם skip_reason. job = null: המשרה נמחקה
+  getDiscoveryPicks: async ({ days = 30, includeSkipped = false } = {}) => {
+    const response = await apiClient.get('/discovery/picks', { params: { days, include_skipped: includeSkipped } });
+    return response.data;
+  },
+
+  // אישור (או ביטול) לסוכן החיצוני להגיש למשרה הזו -> { id, agent_apply_approved }
+  setAgentApproval: async (jobId, approved) => {
+    const response = await apiClient.post(`/jobs/${jobId}/agent-approval`, { approved });
     return response.data;
   },
 

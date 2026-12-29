@@ -7,11 +7,13 @@ from fastapi import APIRouter, Body, HTTPException
 from db.jobs_repository import (
     ApplicationStatus,
     add_new_job,
+    claim_for_user,
     clear_archived_jobs,
     delete_job_by_url,
     find_existing_job,
     get_all_jobs,
     get_job_by_id,
+    list_application_events,
     manual_update_job_content,
     queue_snapshot,
     retry_job,
@@ -42,10 +44,14 @@ def _job_not_found() -> HTTPException:
     return HTTPException(status_code=404, detail="Job not found")
 
 
-async def _raise_if_duplicate(url: str) -> None:
-    """קישור שכבר קיים (url או source_url) -> 409. הדשבורד מציג "נסרק בעבר" עם אפשרות לסריקה מחדש."""
+async def _raise_if_duplicate(url: str, source: str) -> None:
+    """
+    קישור שכבר קיים (url או source_url) -> 409. הדשבורד מציג "נסרק בעבר" עם אפשרות לסריקה מחדש.
+    source: מי שלח. משרה שהמערכת מצאה הופכת לבקשה של המשתמש, כמו ב-ingest_urls (claim_for_user).
+    """
     existing = await find_existing_job(url)
     if existing:
+        await claim_for_user(existing["id"], source)
         info = duplicate_info(url, existing)
         raise HTTPException(
             status_code=409,
@@ -72,12 +78,13 @@ async def get_job(job_id: JobId):
     משרה אחת, מלאה: סטטוס, ציון, התיאור והניתוח המלא. הדשבורד טוען כאן את פרטי המשרה כשפותחים
     אותה (מה ש-/results לא מחזיר). לערוצים כמו בוט: שולחים הודעה ל-/jobs/raw, מקבלים added_jobs
     עם id, ושואלים כאן עד ש-status הוא COMPLETED (או סטטוס כישלון).
+    events: ההיסטוריה של סטטוס ההגשה, מהישן לחדש (T58). רק כאן, לא ב-/results.
     לא קיימת -> 404. id מחוץ לטווח של int32 (או 0) -> 422 (JobId).
     """
     job = await get_job_by_id(job_id)
     if not job:
         raise _job_not_found()
-    return job
+    return {**job, "events": await list_application_events(job_id)}
 
 
 @router.get("/jobs/queue")
@@ -97,7 +104,7 @@ async def add_url_jobs(submission: JobSubmission):
     """Intake: רשימת קישורים מוכנה. רק מכניס ל-DB, הוורקרים יעשו את השאר."""
     # בדיקת כפילות ללינק בודד - מחזירה 409 (הדשבורד מציג "נסרק בעבר")
     if len(submission.urls) == 1:
-        await _raise_if_duplicate(normalize_job_url(submission.urls[0]))
+        await _raise_if_duplicate(normalize_job_url(submission.urls[0]), "extension")
 
     return await ingest_urls(submission.urls, source="extension")
 
@@ -133,7 +140,8 @@ async def add_text_job(submission: TextSubmission):
     """
     if submission.url:
         job_url = submission.url  # מנורמל ב-TextSubmission
-        await _raise_if_duplicate(job_url)
+        # web ולא manual: הטקסט שנשלח לא נשמר במשרה הקיימת, ו-manual היה מונע ממנה סריקה חוזרת
+        await _raise_if_duplicate(job_url, "web")
     else:
         job_url = f"manual://{uuid.uuid4().hex}"
     manual_meta = {"title": submission.title, "company": submission.company}
@@ -147,7 +155,7 @@ async def add_text_job(submission: TextSubmission):
     if not job_id:
         if submission.url:
             # נוסף במקביל עם אותו קישור, בין הבדיקה להכנסה
-            await _raise_if_duplicate(job_url)
+            await _raise_if_duplicate(job_url, "web")
         raise HTTPException(status_code=500, detail="Failed to add manual job")
     notify("WAITING_FOR_AI")
     return {"message": "Manual job added to AI queue", "url": job_url, "id": job_id}
@@ -177,7 +185,10 @@ async def update_action(req: ActionRequest):
 
 @router.delete("/history")
 async def clear_history():
-    """מחיקת כל המשרות שבארכיון. ארכיון ריק אינו שגיאה: 200 עם deleted=0."""
+    """
+    ניקוי הארכיון: מוחק את המשרות שבארכיון, חוץ מהגשות (הוגש, שיחה, ראיון, דחייה, ללא מענה), שנשארות
+    בזיכרון (T58). אין מה למחוק אינו שגיאה: 200 עם deleted=0.
+    """
     deleted = await clear_archived_jobs()
     return {"message": "History cleared from SQL", "deleted": deleted}
 

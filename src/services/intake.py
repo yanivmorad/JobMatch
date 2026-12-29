@@ -10,7 +10,7 @@
 """
 from typing import Dict, Iterable, Optional
 
-from db.jobs_repository import add_new_job, find_existing_job
+from db.jobs_repository import add_new_job, claim_for_user, find_existing_job
 from services.link_extractor import extract_job_links, normalize_job_url
 from workers.queue_signal import notify
 
@@ -38,6 +38,7 @@ async def ingest_urls(
     skipped_urls כוללים את ה-id של המשרה הקיימת (אפשר להחזיר מיד את הציון שכבר קיים).
     titles: url מנורמל -> כותרת מההודעה. נשמרת כשם המשרה ומשמשת את ה-AI כרמז
     (חשוב כשהקישור הוא עמוד "משרות פתוחות" עם כמה משרות).
+    משרה קיימת שהמערכת מצאה בעצמה, והמשתמש שלח עכשיו: היא הופכת לבקשה שלו (claim_for_user).
     """
     titles = titles or {}
     added_jobs, skipped_urls, seen = [], [], set()
@@ -56,6 +57,8 @@ async def ingest_urls(
             continue
         # קיים כבר (או נוסף במקביל ממקור אחר בין הבדיקה להכנסה)
         existing = existing or await find_existing_job(url)
+        if existing:
+            await claim_for_user(existing["id"], source)
         skipped_urls.append(duplicate_info(url, existing or {}))
 
     if added_jobs:
