@@ -89,6 +89,34 @@ def _affected(result: str) -> int:
 
 # --- פונקציות יצירה וניהול תור (Pipeline) ---
 
+DISCOVERY_SOURCE = "discovery"  # jobs.source של משרה שהמערכת מצאה בעצמה (T61)
+# סוף התור. לפי source ולא לפי is_discovery: משרה שהמשתמש ערך (source = manual) היא כבר בקשה שלו
+_QUEUE_LAST_SQL = f"(source IS NOT DISTINCT FROM '{DISCOVERY_SOURCE}')"
+
+
+async def insert_job(
+    conn, url: str, source: str, text: Optional[str] = None, company: Optional[str] = None, title: Optional[str] = None
+) -> Optional[int]:
+    """
+    משרה חדשה, על חיבור או pool קיים: משרות נבחרות (T61) נכנסות באותה טרנזקציה עם הרישום שלהן.
+    עם text היא נכנסת ישר לתור ה-AI, ובלי - לפענוח הקישור. None = הקישור כבר קיים.
+    """
+    return await conn.fetchval(
+        """
+        INSERT INTO jobs (url, source_url, status, source, full_description, company, job_title, is_discovery)
+        VALUES ($1, $1, $2, $3, $4, $5, $6, $7)
+        ON CONFLICT (url) DO NOTHING
+        RETURNING id
+        """,
+        url,
+        "WAITING_FOR_AI" if text else "PENDING_RESOLVE",
+        source,
+        text,
+        company,
+        title,
+        source == DISCOVERY_SOURCE,
+    )
+
 
 async def add_new_job(
     url: str, source: str = "web", manual_text: str = None, manual_meta: dict = None
@@ -99,25 +127,8 @@ async def add_new_job(
     או ישירות לניתוח AI (WAITING_FOR_AI) אם הטקסט כבר קיים.
     מחזיר את ה-id של המשרה החדשה, או None אם כבר קיימת (כך שאפשר להמשיך להשתמש בו כ-bool).
     """
-    pool = await get_pool()
-    status = "WAITING_FOR_AI" if manual_text else "PENDING_RESOLVE"
-    company = (manual_meta or {}).get("company", url)
-    title = (manual_meta or {}).get("title", url)
-
-    return await pool.fetchval(
-        """
-        INSERT INTO jobs (url, source_url, status, source, full_description, company, job_title)
-        VALUES ($1, $1, $2, $3, $4, $5, $6)
-        ON CONFLICT (url) DO NOTHING
-        RETURNING id
-        """,
-        url,
-        status,
-        source,
-        manual_text,
-        company,
-        title,
-    )
+    meta = manual_meta or {}
+    return await insert_job(await get_pool(), url, source, manual_text, meta.get("company", url), meta.get("title", url))
 
 
 async def fetch_next_job(current_status: str, next_status: str) -> Optional[dict]:
@@ -125,18 +136,19 @@ async def fetch_next_job(current_status: str, next_status: str) -> Optional[dict
     יכולת קריטית: ניהול תור העבודה של ה-Workers.
     זרימה: מוצאת משרה בסטטוס המבוקש, נועלת אותה כדי שוורקר אחר לא יקח אותה (SKIP LOCKED),
     ומעדכנת אותה מיד לסטטוס הבא כדי לסמן שהיא בטיפול.
+    הסדר: משרות שהמשתמש או הסוכן שלחו קודם, ומשרות שהמערכת מצאה (T61) רק אחריהן. בתוך כל קבוצה לפי created_at.
     """
     pool = await get_pool()
     async with pool.acquire() as conn:
         async with conn.transaction():
             row = await conn.fetchrow(
-                """
+                f"""
                 UPDATE jobs
                 SET status = $1, updated_at = NOW(), not_before = NULL
                 WHERE id = (
                     SELECT id FROM jobs
                     WHERE status = $2 AND (not_before IS NULL OR not_before <= NOW())
-                    ORDER BY created_at ASC
+                    ORDER BY {_QUEUE_LAST_SQL}, created_at ASC
                     LIMIT 1
                     FOR UPDATE SKIP LOCKED
                 )
@@ -834,8 +846,12 @@ _AGENT_READY_SQL = (
     "AND COALESCE(application_status, 'pending') = 'pending' "
     "AND COALESCE(user_action, 'none') = 'none' AND NOT COALESCE(is_archived, FALSE) "
     "AND jobs.analyzed_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM profile p "
-    "WHERE p.key IN ('resume', 'context') AND p.updated_at >= jobs.analyzed_at), FALSE)"
+    "WHERE p.key IN ('resume', 'context') AND p.updated_at >= jobs.analyzed_at) "
+    # משרה שהמערכת מצאה לבד: המשתמש עוד לא ראה אותה, ולכן הסוכן לא מגיש בלי אישור שלו (T61)
+    "AND (NOT is_discovery OR agent_apply_approved), FALSE)"
 )
+# מאיפה המשרה (T61): discovery = המערכת מצאה, agent = הסוכן שלח, user = כל השאר
+_AGENT_ORIGIN_SQL = f"(CASE WHEN is_discovery THEN 'discovery' WHEN source = '{AGENT_SOURCE}' THEN 'agent' ELSE 'user' END)"
 _AGENT_JOB_COLUMNS = (
     "id, job_title AS title, company, url, status::text AS status, "
     f"{_AGENT_SCORE_STATUS_SQL} AS score_status, "
@@ -849,6 +865,7 @@ _AGENT_JOB_COLUMNS = (
     "COALESCE(application_status = ANY($1::text[]), FALSE) AS applied, "
     "application_status, user_action, "
     f"(source IS NOT DISTINCT FROM '{AGENT_SOURCE}') AS sent_by_agent, "
+    f"{_AGENT_ORIGIN_SQL} AS origin, CASE WHEN is_discovery THEN agent_apply_approved END AS approved_by_user, "
     f"agent_reason, created_at, {_when_completed_sql('analyzed_at')} AS analyzed_at"
 )
 
@@ -880,6 +897,7 @@ async def list_agent_jobs(
     min_score: Optional[int] = None,
     not_applied: bool = False,
     ready_to_apply: bool = False,
+    origin: Optional[str] = None,
     limit: int = 50,
 ) -> List[dict]:
     """
@@ -887,7 +905,8 @@ async def list_agent_jobs(
     ids: רק המשרות האלה. sent_by_agent: True = רק משרות שסוכן שלח, False = רק משרות אחרות.
     since: נוצרו מהזמן הזה. min_score: ציון סופי (score_status = final) לפחות כזה.
     not_applied: רק משרות שלא הוגשו וגם לא סומנו "לא רלוונטי". ready_to_apply: רק משרות מוכנות להגשה
-    (_AGENT_READY_SQL). המערכת של משתמש יחיד: אין סינון לפי משתמש.
+    (_AGENT_READY_SQL). origin: discovery / agent / user (_AGENT_ORIGIN_SQL).
+    המערכת של משתמש יחיד: אין סינון לפי משתמש.
     """
     pool = await get_pool()
     rows = await pool.fetch(
@@ -901,8 +920,9 @@ async def list_agent_jobs(
                 COALESCE(application_status, 'pending') <> ALL($1::text[] || ARRAY['not_relevant'])
                 AND COALESCE(user_action, 'none') <> 'ignored'))
           AND (NOT $7::bool OR {_AGENT_READY_SQL})
+          AND ($8::text IS NULL OR {_AGENT_ORIGIN_SQL} = $8)
         ORDER BY created_at DESC NULLS LAST, id DESC
-        LIMIT $8
+        LIMIT $9
         """,
         list(APPLIED_STATUSES),
         ids,
@@ -911,6 +931,7 @@ async def list_agent_jobs(
         min_score,
         not_applied,
         ready_to_apply,
+        origin,
         limit,
     )
     return [_agent_job_row(r) for r in rows]
@@ -920,8 +941,8 @@ async def agent_queue(ids: Optional[List[int]] = None) -> dict:
     """
     מצב התור לסוכן (GET /agent/v1/queue, T55), בהגדרות של score_status (_AGENT_SCORE_STATUS_SQL).
     עם ids: counts לפי score_status, in_progress_ids לפי סדר התור, missing_ids (לא קיימות), all_waiting_for_ai
-    (כל המשרות שבתהליך כבר ב-WAITING_FOR_AI), ו-jobs_ahead: כמה משרות אחרות בתהליך נוצרו לפני האחרונה מהמבוקשות
-    שעוד בתהליך. זו הערכה: הסדר created_at ASC (fetch_next_job) הוא בתוך כל שלב, ולא בין השלבים.
+    (כל המשרות שבתהליך כבר ב-WAITING_FOR_AI), ו-jobs_ahead: כמה משרות אחרות בתהליך לפני האחרונה מהמבוקשות
+    שעוד בתהליך. זו הערכה: הסדר (כמו ב-fetch_next_job) הוא בתוך כל שלב, ולא בין השלבים.
     בלי ids: כל התור, ו-counts כולל רק in_progress. ספירת כל המשרות שהסתיימו אי פעם לא עוזרת לסוכן, ומחייבת
     לקרוא את analysis_result של כל הטבלה.
     המשרות שבתהליך נשלפות לפי status (idx_jobs_status), והמבוקשות לפי המפתח הראשי: לא צריך אינדקס נוסף.
@@ -930,9 +951,9 @@ async def agent_queue(ids: Optional[List[int]] = None) -> dict:
     pending_statuses = list(AGENT_IN_PROGRESS_STATUSES)
     if ids is None:
         rows = await pool.fetch(
-            """
+            f"""
             SELECT id, status::text AS status, 'in_progress' AS score_status FROM jobs
-            WHERE status = ANY($1::text[]::job_status[]) ORDER BY created_at, id
+            WHERE status = ANY($1::text[]::job_status[]) ORDER BY {_QUEUE_LAST_SQL}, created_at, id
             """,
             pending_statuses,
         )
@@ -940,7 +961,7 @@ async def agent_queue(ids: Optional[List[int]] = None) -> dict:
         rows = await pool.fetch(
             f"""
             SELECT id, status::text AS status, {_AGENT_SCORE_STATUS_SQL} AS score_status FROM jobs
-            WHERE id = ANY($1::int[]) ORDER BY created_at, id
+            WHERE id = ANY($1::int[]) ORDER BY {_QUEUE_LAST_SQL}, created_at, id
             """,
             ids,
         )
@@ -951,10 +972,11 @@ async def agent_queue(ids: Optional[List[int]] = None) -> dict:
     jobs_ahead = 0
     if ids is not None and pending:
         jobs_ahead = await pool.fetchval(
-            """
-            SELECT COUNT(*) FROM jobs j JOIN jobs last ON last.id = $1
-            WHERE j.status = ANY($2::text[]::job_status[]) AND j.id <> ALL($3::int[])
-              AND (j.created_at, j.id) < (last.created_at, last.id)
+            f"""
+            SELECT COUNT(*) FROM jobs
+            WHERE status = ANY($2::text[]::job_status[]) AND id <> ALL($3::int[])
+              AND ({_QUEUE_LAST_SQL}, created_at, id)
+                  < (SELECT {_QUEUE_LAST_SQL}, created_at, id FROM jobs WHERE id = $1)
             """,
             pending[-1]["id"],
             pending_statuses,
@@ -1054,6 +1076,41 @@ async def set_agent_reason(job_ids: List[int], reason: str) -> int:
         reason,
     )
     return _affected(result)
+
+
+async def set_agent_approval(job_id: int, approved: bool) -> bool:
+    """אישור המשתמש לסוכן להגיש למשרה שהמערכת מצאה (T61), או ביטולו. False = אין משרה כזו."""
+    pool = await get_pool()
+    result = await pool.execute("UPDATE jobs SET agent_apply_approved = $2 WHERE id = $1", job_id, approved)
+    return _affected(result) > 0
+
+
+_APPLIED_SQL = "(application_status = ANY($1::text[]) OR applied_at IS NOT NULL)"
+
+
+async def list_application_history(limit: int) -> List[dict]:
+    """ההגשות האחרונות, לכיווני התפקיד (T61): title, score ו-outcome (application_status, באנגלית)."""
+    pool = await get_pool()
+    rows = await pool.fetch(
+        f"""
+        SELECT job_title AS title, {_AGENT_SCORE_SQL} AS score, application_status AS outcome FROM jobs
+        WHERE {_APPLIED_SQL} AND job_title IS DISTINCT FROM url AND job_title IS NOT NULL
+        ORDER BY applied_at DESC NULLS LAST, id DESC LIMIT $2
+        """,
+        list(APPLIED_STATUSES),
+        limit,
+    )
+    return [dict(r) for r in rows]
+
+
+async def list_job_links() -> List[dict]:
+    """הקישורים של כל המשרות, להצעת חברות למעקב (T61): url, source_url, company, score, applied."""
+    pool = await get_pool()
+    rows = await pool.fetch(
+        f"SELECT url, source_url, company, {_AGENT_SCORE_SQL} AS score, {_APPLIED_SQL} AS applied FROM jobs ORDER BY id DESC",
+        list(APPLIED_STATUSES),
+    )
+    return [dict(r) for r in rows]
 
 
 async def update_manual_job(url: str, company: str, title: str, description: str) -> bool:
